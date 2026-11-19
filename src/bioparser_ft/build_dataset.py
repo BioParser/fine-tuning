@@ -54,7 +54,7 @@ from .blocks import (
     prune_cells,
     split_blocks,
 )
-from .coverage import label_coverage, numbers_in, row_support
+from .coverage import SUPPORT_COLUMNS, label_coverage, numbers_in, row_support
 from .linking import Pair, link
 from .markdown import clean_markdown
 from .rowformat import to_model_text, traits_text
@@ -178,6 +178,7 @@ class ExampleInfo:
     rows_not_in_block: int = 0  # Removed: the values or the taxon name are not in the block of the row
     cells_not_in_block: dict[str, int] = field(default_factory=dict)  # Emptied cells (blocks.prune_cells)
     duplicate_rows_after_pruning: int = 0
+    rows_without_values_after_pruning: int = 0  # Removed: prune_cells emptied all their values
     n_blocks: int = 0  # The number of examples of the article (blocks.split_blocks)
     blocks_without_rows: int = 0  # Blocks of text without label rows: the target is only the header
     table_blocks_without_rows: int = 0  # Not used: blocks with a table but without label rows
@@ -335,6 +336,7 @@ def build(
         not_in_block = 0
         cells_removed: Counter[str] = Counter()
         pruned_duplicates = 0
+        no_values_left = 0
         if reason is None:
             blocks = split_blocks(markdown, block_chars)
             head = article_head(markdown) if len(blocks) > 1 else ""
@@ -349,9 +351,16 @@ def build(
                     # numbers), then remove the rows that became equal
                     seen: set[tuple[int, tuple[str, ...]]] = set()
                     pruned_records, pruned_blocks = [], []
-                    for rec, b in zip(records, block_of_row, strict=True):
-                        rec, removed = prune_cells(rec, blocks[b], head)
+                    for original, b in zip(records, block_of_row, strict=True):
+                        rec, removed = prune_cells(original, blocks[b], head)
                         cells_removed.update(removed)
+                        if any(original.get(c) for c in SUPPORT_COLUMNS) and not any(
+                            rec.get(c) for c in SUPPORT_COLUMNS
+                        ):
+                            # All the values of the row were emptied: a row with a taxon and a trait
+                            # but no value teaches the model to write rows without values
+                            no_values_left += 1
+                            continue
                         key = (b, tuple(rec.get(c, "") for c in MODEL_COLUMNS))
                         if key in seen:
                             pruned_duplicates += 1
@@ -400,6 +409,7 @@ def build(
                 rows_not_in_block=not_in_block,
                 cells_not_in_block=dict(cells_removed),
                 duplicate_rows_after_pruning=pruned_duplicates,
+                rows_without_values_after_pruning=no_values_left,
                 n_blocks=len(blocks),
                 blocks_without_rows=sum(
                     not rows and not has_table(b) for b, rows in zip(blocks, rows_of_block, strict=True)
@@ -496,6 +506,7 @@ def build(
             "unsupported_rows": sum(i.unsupported_rows for i in used),
             "rows_not_in_block": sum(i.rows_not_in_block for i in used),
             "cells_not_in_block": sum(sum(i.cells_not_in_block.values()) for i in used),
+            "rows_without_values_after_pruning": sum(i.rows_without_values_after_pruning for i in used),
             "partly_supported_rows": sum(i.partly_supported_rows for i in used),
         },
         "excluded": {i.id: i.excluded_reason for i in excluded},

@@ -38,9 +38,9 @@ from .schema import (
     DEFAULT_FORMAT,
     DEFAULT_PROMPT,
     PROMPT_VERSION,
+    TRAITS_PROMPT,
     article_blocks,
     block_messages,
-    traits_messages,
 )
 
 log = logging.getLogger(__name__)
@@ -258,20 +258,48 @@ def generate_article(
     """
     gens: list[Generation] = []
     for where in article_blocks(markdown, block_chars=block_chars):
-        traits = None
         if two_step:
-            step1 = generate_from_messages(model, processor, traits_messages(**where), **kwargs)
-            traits = step1.text
-        gen = generate_from_messages(
-            model,
-            processor,
-            block_messages(**where, prompt=prompt, traits=traits, output_format=output_format),
-            **kwargs,
-        )
-        if two_step:
-            gen.seconds += step1.seconds
-        gens.append(gen)
+            # The <traits> placeholder is replaced by the list that the model writes in step 1
+            messages = block_messages(**where, prompt=prompt, traits="", output_format=output_format)
+            gens.append(generate_two_steps(model, processor, messages, **kwargs))
+        else:
+            messages = block_messages(**where, prompt=prompt, output_format=output_format)
+            gens.append(generate_from_messages(model, processor, messages, **kwargs))
     return gens
+
+
+def step1_messages(messages: Sequence[dict[str, str]]) -> list[dict[str, str]]:
+    """The step-1 messages (the list of taxa and traits) of a step-2 example of two steps."""
+    user = next(m["content"] for m in messages if m["role"] == "user")
+    marker = "\n<traits>\n"
+    if marker not in user:
+        raise ValueError("the example has no <traits> list")
+    return [
+        {"role": "system", "content": TRAITS_PROMPT},
+        {"role": "user", "content": user[: user.index(marker)]},
+    ]
+
+
+def generate_two_steps(
+    model: Any, processor: Any, messages: Sequence[dict[str, str]], **kwargs: Any
+) -> Generation:
+    """Two steps for one block: generate the list of taxa and traits, then the records with that list.
+
+    messages are the step-2 messages (their <traits> list is replaced). The result has the text of
+    step 2, the time and the new tokens of both steps, and complete is False if one step was cut:
+    a cut list gives fewer records.
+    """
+    step1 = generate_from_messages(model, processor, step1_messages(messages), **kwargs)
+    if not step1.complete:
+        log.warning("step 1 (the list of traits) hit the token budget; step 2 gets a partial list")
+    gen = generate_from_messages(model, processor, with_traits(messages, step1.text), **kwargs)
+    return Generation(
+        text=gen.text,
+        complete=gen.complete and step1.complete,
+        prompt_tokens=gen.prompt_tokens,
+        new_tokens=gen.new_tokens + step1.new_tokens,
+        seconds=gen.seconds + step1.seconds,
+    )
 
 
 def with_traits(messages: Sequence[dict[str, str]], traits: str) -> list[dict[str, str]]:

@@ -40,6 +40,12 @@ TABLE_WEIGHT = 2
 _HEADING_BREAK = 0.6
 
 _HEADING = re.compile(r"#{1,6}[ \t]")
+# A paragraph that starts the text after the head of the article: a heading or a bold or plain label
+_HEAD_END = re.compile(
+    r"(?:#{1,6}[ \t]+)?[*_]*(?:\d+\.?\s*)?(?:abstract|summary|introduction|background|key ?words|"
+    r"resumen|resumo|r[ée]sum[ée]|materials? and methods|methods)\b",
+    re.IGNORECASE,
+)
 _CAPTION = re.compile(r"(?:\*\*)?(?:table|tab\.|tabla|tabela|tableau)\s*[A-Z]?\d*", re.IGNORECASE)
 _TABLE_ROW_START = re.compile(r"<tr[\s>]")
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
@@ -83,7 +89,7 @@ def _split_html_table(table: str, max_chars: int) -> list[str]:
         current.append(row)
         size += len(row)
     parts.append(start + header + "".join(current) + end)
-    return [p if len(p) <= max_chars else p[:max_chars] for p in parts]
+    return _no_longer_than(parts, max_chars)
 
 
 def _split_pipe_table(table: str, max_chars: int) -> list[str]:
@@ -100,7 +106,37 @@ def _split_pipe_table(table: str, max_chars: int) -> list[str]:
         current.append(line)
         size += len(line) + 1
     parts.append("\n".join(head + current))
-    return [p if len(p) <= max_chars else p[:max_chars] for p in parts]
+    return _no_longer_than(parts, max_chars)
+
+
+def _no_longer_than(parts: list[str], max_chars: int) -> list[str]:
+    """Split each part that is longer than max_chars (a table with one very long row) as text.
+
+    The table structure of such a part is lost, but its text stays: a cut would remove the text
+    from the model input and its label rows from the targets.
+    """
+    out: list[str] = []
+    for part in parts:
+        out += [part] if len(part) <= max_chars else _split_text(part, max_chars)
+    return out
+
+
+def _hard_cut(text: str, max_chars: int) -> list[str]:
+    """Cut a text without sentence ends into parts of max_chars or less, at a space if possible.
+
+    The cut goes at the last space of a part if that space is in the last fifth of the part, so a
+    word (or a number) is not split. The parts joined with one space give the text again.
+    """
+    parts: list[str] = []
+    while len(text) > max_chars:
+        cut = text.rfind(" ", 0, max_chars + 1)
+        if cut < max_chars * 4 // 5:
+            parts.append(text[:max_chars])
+            text = text[max_chars:]
+        else:
+            parts.append(text[:cut])
+            text = text[cut + 1 :]
+    return [*parts, text] if text else parts
 
 
 def _split_text(text: str, max_chars: int) -> list[str]:
@@ -111,7 +147,7 @@ def _split_text(text: str, max_chars: int) -> list[str]:
             pieces.append(line)
             continue
         for sentence in _SENTENCE_END.split(line):
-            pieces += [sentence[i : i + max_chars] for i in range(0, len(sentence), max_chars)] or [""]
+            pieces += _hard_cut(sentence, max_chars) or [""]
     parts: list[str] = []
     current = ""
     for piece in pieces:
@@ -184,19 +220,18 @@ def split_blocks(text: str, max_chars: int = DEFAULT_BLOCK_CHARS) -> list[str]:
 
 
 def article_head(text: str, max_chars: int = HEAD_CHARS) -> str:
-    """The start of the article (title, authors, journal) up to the first section after the title.
+    """The start of the article (title, authors, journal) up to the abstract or the first section.
 
-    The blocks after the first block get it, so the model can write the citation. It ends at the
-    end of a paragraph, and it is max_chars characters or less.
+    The blocks after the first block get it, so the model can write the citation. It ends before a
+    paragraph that starts a known section (_HEAD_END, for example "Abstract" or "# Introduction"),
+    at the end of a paragraph, and it is max_chars characters or less. MinerU can write a line such as
+    "Original Article" as a heading before the title, so the head does not stop at a heading as such.
     """
     head: list[str] = []
     size = 0
-    title_seen = False  # The first heading is usually the title, after a line such as "Original Article"
     for paragraph in text.strip().split("\n\n"):
-        if _HEADING.match(paragraph):
-            if title_seen:
-                break  # The first heading after the title, for example "Abstract"
-            title_seen = True
+        if head and _HEAD_END.match(paragraph):
+            break
         if size + len(paragraph) > max_chars:
             if not head:
                 head.append(paragraph[:max_chars])
@@ -311,12 +346,13 @@ KEEP_COLUMNS = frozenset(
 )
 _OWN_STUDY = frozenset({"original study", "this study"})
 # A controlled value of sex or lifeStage is in the text if one of these is in it (casefolded)
-_VOCABULARY_EVIDENCE: Mapping[str, tuple[str, ...]] = {
-    "male": ("male", "♂"),
-    "female": ("female", "♀"),
-    "adult": ("adult",),
-    "juvenile": ("juvenil", "young"),
-    "subadult": ("subadult", "sub-adult"),
+# Whole words: "male" is in "female", and "adult" is in "subadult".
+_VOCABULARY_EVIDENCE: Mapping[str, re.Pattern[str]] = {
+    "male": re.compile(r"\bmales?\b|♂"),
+    "female": re.compile(r"\bfemales?\b|♀"),
+    "adult": re.compile(r"\badults?\b"),
+    "juvenile": re.compile(r"\bjuveniles?\b|\byoung\b"),
+    "subadult": re.compile(r"\bsub-?adults?\b"),
 }
 _TEXT_WORD = re.compile(r"[a-zà-ÿ]{3,}")
 MIN_TEXT_SHARE = 0.5  # A text cell is in the block if this share of its words and numbers is in it
@@ -353,7 +389,7 @@ def prune_cells(record: Mapping[str, str], block: str, head: str = "") -> tuple[
                 ok = _text_share(value, words, numbers) >= MIN_TEXT_SHARE
         elif col in ("sex", "lifeStage"):
             evidence = _VOCABULARY_EVIDENCE.get(value.casefold())
-            ok = evidence is None or any(e in lower for e in evidence)
+            ok = evidence is None or evidence.search(lower) is not None
         elif col == "associatedReferences" and value.casefold() in _OWN_STUDY:
             ok = True
         else:

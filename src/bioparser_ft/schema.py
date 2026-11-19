@@ -359,17 +359,22 @@ def user_message(markdown: str, *, part: int = 1, parts: int = 1, head: str = ""
 
 
 def build_messages(
-    markdown: str, target: str | None = None, *, prompt: str = DEFAULT_PROMPT
+    markdown: str,
+    target: str | None = None,
+    *,
+    prompt: str = DEFAULT_PROMPT,
+    output_format: str = DEFAULT_FORMAT,
 ) -> list[dict[str, str]]:
     """Chat messages for a whole article in one block; add the assistant turn for training examples.
 
     Applies markdown.clean_markdown, so training, offline inference and the FastAPI
-    service cannot diverge on input preprocessing. For an article that can be longer than one
-    block, use article_blocks().
+    service cannot diverge on input preprocessing. Only for a short article: the model was trained
+    on blocks. For an article that can be longer than one block, use article_blocks() or
+    infer.generate_article.
     """
     from .markdown import clean_markdown  # local import keeps schema import-light
 
-    return block_messages(clean_markdown(markdown), target, prompt=prompt)
+    return block_messages(clean_markdown(markdown), target, prompt=prompt, output_format=output_format)
 
 
 def block_messages(

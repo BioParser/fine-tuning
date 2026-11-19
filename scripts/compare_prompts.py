@@ -3,8 +3,9 @@
     uv run python scripts/compare_prompts.py --model Qwen/Qwen3.5-4B \\
         --dataset data/processed/val.jsonl --prompts full compact guided --out outputs/prompts_base.json
 
-For each prompt, the model writes the table of each example with the system message of that prompt,
-and the script calculates the metrics of bioparser-evaluate. The user messages and the gold tables
+For each prompt, the model writes the records of each example with the system message of that prompt
+(for the output format and the steps of the example), and the script calculates the metrics of
+bioparser-evaluate. An adapter of bioparser-train loads on the base model commit of its training. The user messages and the gold tables
 of the dataset do not change, so the dataset can be built with any --prompt.
 
 With a base model, the result shows how well each prompt explains the task without training. After
@@ -23,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from bioparser_ft.evaluate import aggregate, format_summary, gold_tsv, scalar_metrics, score_output
-from bioparser_ft.schema import SYSTEM_PROMPTS
+from bioparser_ft.schema import DEFAULT_FORMAT, SYSTEM_PROMPTS, system_prompt
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -45,30 +46,43 @@ def main(argv: list[str] | None = None) -> None:
 
     from unsloth import FastLanguageModel  # Before transformers
 
-    from bioparser_ft.infer import generate_from_messages, use_memory_efficient_attention
+    from bioparser_ft.infer import (
+        base_model_of_adapter,
+        generate_from_messages,
+        generate_two_steps,
+        load_for_inference,
+        use_memory_efficient_attention,
+    )
     from bioparser_ft.train import MODEL_REVISIONS
 
-    model, processor = FastLanguageModel.from_pretrained(
-        model_name=args.model,
-        revision=args.model_revision or MODEL_REVISIONS.get(args.model),
-        max_seq_length=args.max_seq_length,
-        load_in_4bit=False,
-    )
-    use_memory_efficient_attention()
-    FastLanguageModel.for_inference(model)
+    if base_model_of_adapter(args.model) is not None:
+        # An adapter of bioparser-train: load it on the base model commit of its training
+        model, processor = load_for_inference(args.model, max_seq_length=args.max_seq_length)
+    else:
+        model, processor = FastLanguageModel.from_pretrained(
+            model_name=args.model,
+            revision=args.model_revision or MODEL_REVISIONS.get(args.model),
+            max_seq_length=args.max_seq_length,
+            load_in_4bit=False,
+        )
+        use_memory_efficient_attention()
+        FastLanguageModel.for_inference(model)
 
     results: dict[str, Any] = {"model": args.model, "dataset": str(args.dataset), "prompts": {}}
     for name in args.prompts:
         docs, outputs = [], []
         for ex in examples:
-            messages = [{"role": "system", "content": SYSTEM_PROMPTS[name]}, *ex["messages"][1:2]]
-            gen = generate_from_messages(
-                model,
-                processor,
-                messages,
-                max_new_tokens=args.max_new_tokens,
-                max_seq_length=args.max_seq_length,
+            # The prompt of this name, for the output format and the steps of the example
+            two_step = bool(ex.get("two_step"))
+            prompt = system_prompt(
+                name, two_step=two_step, output_format=ex.get("output_format", DEFAULT_FORMAT)
             )
+            messages = [{"role": "system", "content": prompt}, *ex["messages"][1:2]]
+            kwargs = {"max_new_tokens": args.max_new_tokens, "max_seq_length": args.max_seq_length}
+            if two_step:
+                gen = generate_two_steps(model, processor, messages, **kwargs)
+            else:
+                gen = generate_from_messages(model, processor, messages, **kwargs)
             docs.append(score_output(gen.text, gold_tsv(ex) or "", complete=gen.complete))
             outputs.append(
                 {"id": ex["id"], "new_tokens": gen.new_tokens, "complete": gen.complete, "output": gen.text}

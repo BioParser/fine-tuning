@@ -1,12 +1,19 @@
-"""Model output (rowformat key=value records) -> ETS records (JSON-ready dicts) for the FastAPI service. Stdlib only.
+"""Model output (rowformat records) -> ETS records (JSON-ready dicts) for the FastAPI service.
 
-Typical use in the API::
+Stdlib only. The model writes the records of one block of an article at a time (blocks.py). Use the
+settings of the training (infer.prompt_settings), generate each block, and join the outputs::
 
-    from bioparser_ft.postprocess import to_ets_records
-    result = to_ets_records(generated_text, complete=finished_with_eos, references=citation_or_None)
+    from bioparser_ft.infer import generate_article, prompt_settings
+    from bioparser_ft.postprocess import block_outputs_to_ets_records
+    gens = generate_article(model, processor, markdown, **prompt_settings(adapter_dir), max_new_tokens=16384)
+    result = block_outputs_to_ets_records([g.text for g in gens], [g.complete for g in gens],
+                                          references=citation_or_None)
     return {"records": result.records, "warnings": result.warnings}
 
-Deterministic fixes applied here instead of trusting a 0.8B model:
+to_ets_records reads the output of one block. Do not give it the output of a whole long article:
+the model was trained on blocks, not on long articles.
+
+Deterministic fixes applied here instead of trusting the model:
 * ``author`` is always "BioParser" (client rule; never generated);
 * ``references`` forward-filled from the first row, or replaced by a citation the
   caller already has (client: it comes from Google Scholar, not from the PDF);

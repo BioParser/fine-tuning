@@ -29,7 +29,7 @@ from transformers import TrainerCallback
 
 from . import distributed
 from .evaluate import aggregate, format_summary, gold_tsv, scalar_metrics, score_output
-from .infer import Generation, generate_from_messages
+from .infer import Generation, generate_from_messages, generate_two_steps
 
 ModelHook = Callable[[Any], object]
 
@@ -110,15 +110,17 @@ class ExtractionMetricsCallback(TrainerCallback):  # type: ignore[misc]  # mypy 
     def _score(self, model: Any, index: int) -> dict[str, Any]:
         example = self.examples[index]
         gold = gold_tsv(example) or ""
+        kwargs: dict[str, Any] = {
+            "max_new_tokens": self.max_new_tokens,
+            "max_seq_length": self.max_seq_length,
+            "inference_mode": False,  # Tensors of inference mode cannot go into the next training step
+        }
         try:
-            gen = generate_from_messages(
-                model,
-                self.processor,
-                example["messages"],
-                max_new_tokens=self.max_new_tokens,
-                max_seq_length=self.max_seq_length,
-                inference_mode=False,  # Tensors of inference mode cannot go into the next training step
-            )
+            if example.get("two_step") and example.get("task") == "records":
+                # As at inference: step 2 gets the list that the model writes, not the gold list
+                gen = generate_two_steps(model, self.processor, example["messages"], **kwargs)
+            else:
+                gen = generate_from_messages(model, self.processor, example["messages"], **kwargs)
         except torch.cuda.OutOfMemoryError:
             # Do not stop a training of many hours at the end of an epoch. The article counts as an
             # empty table, so the metrics are lower, and eval_gen_incomplete shows it.

@@ -97,18 +97,24 @@ def _to_json_lines(records: Sequence[Mapping[str, str]]) -> str:
     return "\n".join(lines)
 
 
-def _json_fields(line: str) -> list[tuple[str, str]] | None:
-    """The (key, value) pairs of a JSON object line, or None if the line is not a JSON object."""
+def _json_objects(line: str) -> list[list[tuple[str, str]]] | None:
+    """The (key, value) pairs of each JSON object on a line: one object, or an array of objects.
+
+    Returns None if the line is not JSON. Items of an array that are not objects are left out.
+    """
     text = line.strip().rstrip(",")
-    if not text.startswith("{"):
+    if not text.startswith(("{", "[")):
         return None
     try:
         obj = json.loads(text)
     except ValueError:
         return None
-    if not isinstance(obj, dict):
-        return None
-    return [(str(k), "" if v is None else str(v)) for k, v in obj.items()]
+    items = obj if isinstance(obj, list) else [obj]
+    return [
+        [(str(k), "" if v is None else str(v)) for k, v in item.items()]
+        for item in items
+        if isinstance(item, dict)
+    ]
 
 
 def parse_model_text(text: str, *, complete: bool = True) -> ParsedTsv:
@@ -116,10 +122,14 @@ def parse_model_text(text: str, *, complete: bool = True) -> ParsedTsv:
 
     complete=False means that the generation stopped at the token budget: then the text after the
     last line break is a partial line, and the parser drops it. Unknown keys and fields without "="
-    are ignored and reported in the warnings.
+    are ignored and reported in the warnings. A line without a value of a known key (for example a
+    sentence) is not a record. The text after an unterminated <think> is ignored.
     """
     warnings: list[str] = []
     text = _THINK_BLOCK.sub("", text)
+    if "<think>" in text:  # For example, reasoning that the token budget cut
+        warnings.append("unterminated <think> block; text after it ignored")
+        text = text.split("<think>", 1)[0]
     lines = [ln.rstrip("\r") for ln in text.split("\n")]
     if not complete:
         if lines[-1].strip():
@@ -130,7 +140,8 @@ def parse_model_text(text: str, *, complete: bool = True) -> ParsedTsv:
     if any(_FENCE.match(ln) for ln in lines):
         warnings.append("code fences removed")
     records: list[Record] = []
-    unknown = 0
+    unknown = 0  # Fields without a known key
+    skipped = 0  # Lines without a field of a known key
     run, prev = 0, None
     for n, line in enumerate(lines, start=1):
         if not line.strip() or _FENCE.match(line) or line.strip().casefold() == NO_RECORDS:
@@ -138,14 +149,13 @@ def parse_model_text(text: str, *, complete: bool = True) -> ParsedTsv:
         stripped = line.strip()
         if stripped in ("[", "]"):
             continue  # The model wrote a JSON array around the objects
-        rec = dict.fromkeys(MODEL_COLUMNS, "")
-        pairs = _json_fields(line)
-        if pairs is None and stripped.startswith("{"):
+        objects = _json_objects(line)
+        if objects is None and stripped.startswith(("{", "[")):
             unknown += 1
             if unknown <= MAX_WARNINGS:
-                warnings.append(f"line {n}: not a valid JSON object")
+                warnings.append(f"line {n}: not valid JSON")
             continue
-        if pairs is None:  # The keyed format: key=value fields with TABs
+        if objects is None:  # The keyed format: key=value fields with TABs
             pairs = []
             for field_text in line.split("\t"):
                 key, sep, value = field_text.partition("=")
@@ -156,19 +166,29 @@ def parse_model_text(text: str, *, complete: bool = True) -> ParsedTsv:
                             warnings.append(f"line {n}: field {field_text[:40]!r} has no key")
                     continue
                 pairs.append((key, value))
-        for key, value in pairs:
-            col = COLUMN_OF_KEY.get(key.strip())
-            if col is None:
-                unknown += 1
-                if unknown <= MAX_WARNINGS:
-                    warnings.append(f"line {n}: unknown key {key[:40]!r}")
+            objects = [pairs]
+        for pairs in objects:
+            rec = dict.fromkeys(MODEL_COLUMNS, "")
+            known = False
+            for key, value in pairs:
+                col = COLUMN_OF_KEY.get(key.strip())
+                if col is None:
+                    unknown += 1
+                    if unknown <= MAX_WARNINGS:
+                        warnings.append(f"line {n}: unknown key {key[:40]!r}")
+                    continue
+                rec[col] = normalize_cell(value)
+                known = known or bool(rec[col])
+            if not known:
+                # Text that is not a record, e.g. "Here are the records:". An empty record would be a
+                # wrong row in the ETS output and a false positive in the metrics.
+                skipped += 1
                 continue
-            rec[col] = normalize_cell(value)
-        run = run + 1 if line == prev else 1
-        prev = line
-        if run == REPETITION_WARN_RUN:
-            warnings.append(f"line {n}: {run} identical consecutive lines (repetition loop?)")
-        records.append(rec)
+            run = run + 1 if line == prev else 1
+            prev = line
+            if run == REPETITION_WARN_RUN:
+                warnings.append(f"line {n}: {run} identical consecutive lines (repetition loop?)")
+            records.append(rec)
 
     last: dict[str, str] = {}
     above: dict[str, str] = {}
@@ -185,6 +205,8 @@ def parse_model_text(text: str, *, complete: bool = True) -> ParsedTsv:
                     first_dittos += 1
                 rec[col] = above.get(col, "")
             above[col] = rec[col]
+    if skipped:
+        warnings.append(f"{skipped} lines without a known key are not records; skipped")
     if first_dittos:
         warnings.append(f"{first_dittos} {DITTO} fields in the first line have no line above; left empty")
     return ParsedTsv(records=records, warnings=warnings, header_ok=True, malformed_rows=unknown)

@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .schema import NO_RECORDS, OUTPUT_KEYS, SYSTEM_PROMPT
+from .schema import NO_RECORDS, OUTPUT_KEYS, SYSTEM_PROMPT, TRAITS_PROMPT
 
 NO_THINK_PREFIX = "<think>\n\n</think>\n\n"
 OPEN_THINK = "<think>\n"
@@ -112,7 +112,11 @@ def check_prompt(processing_class: Any, messages: Sequence[Message]) -> list[str
 
 
 def check_label_masking(dataset: Any, processing_class: Any, n: int = 3) -> list[str]:
-    """After train_on_responses_only: the trained span must be the TSV only."""
+    """After train_on_responses_only: the trained span must be the target only.
+
+    The target is records in the keyed format (taxon=...) or the JSON format ("taxon": ...), the
+    list of step 1 of two steps (taxon=...), or NO_RECORDS.
+    """
     tok = text_tokenizer(processing_class)
     problems = []
     fully_masked = sum(all(t == -100 for t in ex["labels"]) for ex in dataset)
@@ -121,8 +125,10 @@ def check_label_masking(dataset: Any, processing_class: Any, n: int = 3) -> list
     for i in range(min(n, len(dataset))):
         kept = [t for t in dataset[i]["labels"] if t != -100]
         decoded = tok.decode(kept)
-        if not any(f"{k}=" in decoded for k in OUTPUT_KEYS.values()) and NO_RECORDS not in decoded:
+        keys = OUTPUT_KEYS.values()
+        has_records = any(f"{k}=" in decoded or f'"{k}":' in decoded for k in keys)
+        if not has_records and NO_RECORDS not in decoded:
             problems.append(f"example {i}: no records are in the trained span")
-        if SYSTEM_PROMPT[:60] in decoded or "<article" in decoded:
+        if any(p[:60] in decoded for p in (SYSTEM_PROMPT, TRAITS_PROMPT)) or "<article" in decoded:
             problems.append(f"example {i}: prompt tokens are being trained")
     return problems
