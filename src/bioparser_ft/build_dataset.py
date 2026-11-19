@@ -41,7 +41,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from .blocks import DEFAULT_BLOCK_CHARS, article_head, assign_rows, has_table, split_blocks
+from .blocks import DEFAULT_BLOCK_CHARS, article_head, assign_rows, has_table, in_block, split_blocks
 from .coverage import label_coverage, numbers_in, row_support
 from .linking import Pair, link
 from .markdown import clean_markdown
@@ -153,6 +153,7 @@ class ExampleInfo:
     duplicate_rows: int = 0  # Removed: equal to an earlier row
     unsupported_rows: int = 0  # Removed: no value of the row is in the parsed text
     partly_supported_rows: int = 0  # Kept: some values of the row are not in the parsed text
+    rows_not_in_block: int = 0  # Removed: the values or the taxon name are not in the block of the row
     n_blocks: int = 0  # The number of examples of the article (blocks.split_blocks)
     blocks_without_rows: int = 0  # Blocks of text without label rows: the target is only the header
     table_blocks_without_rows: int = 0  # Not used: blocks with a table but without label rows
@@ -297,6 +298,25 @@ def build(
                 if not records:
                     reason = "no label row has a value in the parsed text"
 
+        # Split into blocks, and give each row to a block. A row that its block does not support (no
+        # value, or a value without the name of the taxon) teaches the model to write a row that is
+        # not in its input: remove it, as the rows without a value above.
+        blocks: list[str] = []
+        block_of_row: list[int] = []
+        not_in_block = 0
+        if reason is None:
+            blocks = split_blocks(markdown, block_chars)
+            head = article_head(markdown) if len(blocks) > 1 else ""
+            block_of_row = assign_rows(blocks, records, head)
+            if not keep_unsupported_rows:
+                keep = [in_block(r, blocks[b], head) for r, b in zip(records, block_of_row, strict=True)]
+                not_in_block = keep.count(False)
+                records = [r for r, k in zip(records, keep, strict=True) if k]
+                block_of_row = [b for b, k in zip(block_of_row, keep, strict=True) if k]
+                if not records:
+                    reason = "no label row has its values and its taxon in one block"
+                    blocks, block_of_row = [], []
+
         citation = _citation_key(records)
         if citation:
             owner = citation_owner.setdefault(citation, example_id)
@@ -311,8 +331,6 @@ def build(
                 citation or example_id, val_fraction, test_fraction, salt, folds=folds, fold=fold
             )
         )
-        blocks = split_blocks(markdown, block_chars) if split else []
-        block_of_row = assign_rows(blocks, records) if blocks else []
         rows_of_block = [
             [r for r, b in zip(records, block_of_row, strict=True) if b == i] for i in range(len(blocks))
         ]
@@ -332,6 +350,7 @@ def build(
                 duplicate_rows=duplicate_rows,
                 unsupported_rows=unsupported,
                 partly_supported_rows=partly,
+                rows_not_in_block=not_in_block,
                 n_blocks=len(blocks),
                 blocks_without_rows=sum(
                     not rows and not has_table(b) for b, rows in zip(blocks, rows_of_block, strict=True)
@@ -345,7 +364,6 @@ def build(
             continue
         # The text is cleaned one time, as at inference (schema.article_messages). A second clean can
         # give a different text: for example, NFC runs before the code removes zero-width characters.
-        head = article_head(markdown) if len(blocks) > 1 else ""
         for part, (block, block_rows) in enumerate(zip(blocks, rows_of_block, strict=True), start=1):
             if not block_rows and has_table(block):
                 continue  # Possibly a table that the curator did not label. The part numbers stay.
@@ -400,6 +418,7 @@ def build(
             "same_text": len(same_text),
             "duplicate_rows": sum(i.duplicate_rows for i in used),
             "unsupported_rows": sum(i.unsupported_rows for i in used),
+            "rows_not_in_block": sum(i.rows_not_in_block for i in used),
             "partly_supported_rows": sum(i.partly_supported_rows for i in used),
         },
         "excluded": {i.id: i.excluded_reason for i in excluded},
@@ -437,7 +456,8 @@ def _print_summary(report: dict[str, Any], out_dir: Path) -> None:
     )
     print(
         f"  rows removed: {c['duplicate_rows']} duplicates, {c['unsupported_rows']} without a value in the "
-        f"parsed text; {c['partly_supported_rows']} rows have some values that are not in the text"
+        f"parsed text, {c['rows_not_in_block']} without their values and taxon in one block; "
+        f"{c['partly_supported_rows']} rows have some values that are not in the text"
     )
     by_reason: dict[str, list[str]] = defaultdict(list)
     for ex_id, reason in report["excluded"].items():

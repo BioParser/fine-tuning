@@ -84,6 +84,19 @@ def prompt_settings(model_path: str | Path) -> tuple[str, int]:
     return meta.get("prompt", DEFAULT_PROMPT), int(meta.get("block_chars") or DEFAULT_BLOCK_CHARS)
 
 
+def base_model_of_adapter(model_path: str | Path) -> tuple[str, str] | None:
+    """Return (base model name, commit) for a local adapter folder of the training, else None.
+
+    None for a merged model, a Hub id, or an adapter without bioparser_ft.json or without a commit.
+    """
+    config = Path(model_path) / "adapter_config.json"
+    commit = (read_training_metadata(model_path) or {}).get("base_model_commit")
+    if not config.is_file() or not commit:
+        return None
+    name = json.loads(config.read_text(encoding="utf-8")).get("base_model_name_or_path")
+    return (str(name), str(commit)) if name else None
+
+
 def check_base_model(model: Any, model_path: str | Path) -> bool:
     """Warn if the loaded base weights are not the base weights of the training. Return False then.
 
@@ -135,9 +148,21 @@ def load_for_inference(model_path: str | Path, *, max_seq_length: int = 32768) -
     check_prompt_version(model_path)  # A fast check before the slow model load
     from unsloth import FastLanguageModel  # import before transformers so patches apply
 
-    model, processor = FastLanguageModel.from_pretrained(
-        model_name=str(model_path), max_seq_length=max_seq_length, load_in_4bit=False
-    )
+    base = base_model_of_adapter(model_path)
+    if base is not None:
+        # Unsloth loads the base model of an adapter by name and ignores `revision`, so it gets the
+        # newest commit on the Hub (and fails offline, where only the commit of the training is in
+        # the cache). Load the base model of the training, then add the adapter.
+        from peft import PeftModel
+
+        model, processor = FastLanguageModel.from_pretrained(
+            model_name=base[0], revision=base[1], max_seq_length=max_seq_length, load_in_4bit=False
+        )
+        model = PeftModel.from_pretrained(model, str(model_path))
+    else:
+        model, processor = FastLanguageModel.from_pretrained(
+            model_name=str(model_path), max_seq_length=max_seq_length, load_in_4bit=False
+        )
     use_memory_efficient_attention()
     check_base_model(model, model_path)
     FastLanguageModel.for_inference(model)

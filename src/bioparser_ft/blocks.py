@@ -224,21 +224,43 @@ def _name_words(record: Mapping[str, str]) -> list[str]:
     return [w.casefold() for w in re.findall(r"[A-Za-z]{3,}", record.get("verbatimScientificName", ""))]
 
 
-def assign_rows(blocks: Sequence[str], records: Sequence[Mapping[str, str]]) -> list[int]:
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z]{3,}", text.casefold()))
+
+
+def in_block(record: Mapping[str, str], block: str, head: str = "") -> bool:
+    """True if the model can find the row in the block: a value of the row and the name of its taxon.
+
+    The model sees the head of the article before the block (schema.user_message), so a name in the
+    title also counts: an article about one species often does not repeat the name in its tables.
+    A row without a number that the check can use passes the value check; a row without a name
+    passes the name check. Small decimals such as 0.6 are in almost every large table, so the name
+    stops a row of another source from matching a table by chance.
+    """
+    numbers = _row_numbers(record)
+    if numbers and not numbers & numbers_in(block):
+        return False
+    names = _name_words(record)
+    return not names or bool(set(names) & (_words(block) | _words(head)))
+
+
+def assign_rows(blocks: Sequence[str], records: Sequence[Mapping[str, str]], head: str = "") -> list[int]:
     """Return the index of the block for each record: the block that contains most values of the row.
 
-    The values are the numbers of coverage.SUPPORT_COLUMNS, and also individualCount when two blocks
-    have the same number of values. Then the block with the name of the taxon wins, then the block
-    of the row before (the labels follow the tables of the article), then the first block. A row
-    without a value in any block goes to the block of the row before it (or after it, for the first
-    rows). Every record gets exactly one block, so no row is in two targets.
+    The values are the numbers of coverage.SUPPORT_COLUMNS. A block with the name of the taxon (in the
+    block or in the head of the article) wins over a block without it. Then individualCount decides,
+    then the block of the row before (the labels follow the tables of the article), then the first
+    block. A row without a value in any block goes to the block of the row before it (or after it, for
+    the first rows). Every record gets exactly one block, so no row is in two targets. Use in_block to
+    find the rows that their block does not support.
     """
     if not blocks:
         raise ValueError("no blocks")
     if len(blocks) == 1:
         return [0] * len(records)
     block_numbers = [numbers_in(b) for b in blocks]
-    block_words = [set(re.findall(r"[a-z]{3,}", b.casefold())) for b in blocks]
+    head_words = _words(head)
+    block_words = [_words(b) | head_words for b in blocks]
     chosen: list[int | None] = []
     previous: int | None = None
     for rec in records:
@@ -247,6 +269,8 @@ def assign_rows(blocks: Sequence[str], records: Sequence[Mapping[str, str]]) -> 
         names = _name_words(rec)
         keys = [
             (
+                int(bool(main & block_numbers[b]))
+                and int(not names or any(w in block_words[b] for w in names)),
                 len(main & block_numbers[b]),
                 len(count & block_numbers[b]),
                 sum(w in block_words[b] for w in names),
@@ -255,7 +279,7 @@ def assign_rows(blocks: Sequence[str], records: Sequence[Mapping[str, str]]) -> 
             )
             for b in range(len(blocks))
         ]
-        if not main or max(k[0] for k in keys) == 0:
+        if not main or max(k[1] for k in keys) == 0:
             chosen.append(None)  # Decided below, from the rows around it
             continue
         previous = max(range(len(blocks)), key=keys.__getitem__)

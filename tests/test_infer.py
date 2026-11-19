@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from bioparser_ft.infer import check_base_model, check_prompt_version
+from bioparser_ft.infer import base_model_of_adapter, check_base_model, check_prompt_version
 from bioparser_ft.schema import MODEL_COLUMNS, PROMPT_VERSION, build_messages
 
 
@@ -77,3 +77,11 @@ def test_predict_dataset_shows_running_metrics(
     assert "all articles: cell P 1.000 F1 1.000" in text  # After the first article
     assert "all articles: cell P 1.000 F1 0.667" in text  # The empty table finds nothing
     assert '"exact_match": 0.5' in text and '"documents": 2' in text  # The final summary
+
+
+def test_base_model_of_adapter(tmp_path: Path) -> None:
+    assert base_model_of_adapter(tmp_path) is None  # No adapter
+    (tmp_path / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": "Qwen/Qwen3.5-4B"}))
+    assert base_model_of_adapter(tmp_path) is None  # No commit of the training
+    (tmp_path / "bioparser_ft.json").write_text(json.dumps({"base_model_commit": "abc"}))
+    assert base_model_of_adapter(tmp_path) == ("Qwen/Qwen3.5-4B", "abc")

@@ -254,8 +254,12 @@ it: with 32,768 tokens, 21 of 100 articles were too long, and they had 56% of th
 - The blocks after the first block start with the head of the article (the title, the authors and
   the journal), then `[...]`. The model can then write the citation in each block.
 - The labels of a block are the ETS rows whose values are in that block (`blocks.assign_rows`). No
-  row is in two blocks, and the target of a block contains no row that the model cannot see. On
-  dataset v3, 36 of 18,351 rows have values in two blocks.
+  row is in two blocks. On dataset v3, 36 of 18,351 rows have values in two blocks.
+- The builder removes a row if its block (with the head of the article) does not contain a value
+  of the row and the name of its taxon (`blocks.in_block`). Small decimals such as `0.6` are in
+  almost every large table: without the name, 578 rows of 006 with values from other studies
+  matched a table of phylogeny nodes by chance. The target of a block then contains no row that
+  the model cannot see. `--keep-unsupported-rows` keeps all rows.
 - A block of text without label rows, for example the introduction, has a target with only the
   header. The model learns to write no rows for it.
 - A block with a table but without label rows is not used. Possibly the curator did not label that

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from conftest import CITATION_A, ets_row, write_ets
 
-from bioparser_ft.blocks import TABLE_WEIGHT, article_head, assign_rows, has_table, split_blocks
+from bioparser_ft.blocks import TABLE_WEIGHT, article_head, assign_rows, has_table, in_block, split_blocks
 from bioparser_ft.build_dataset import build
 from bioparser_ft.markdown import clean_markdown, remove_reference_runs
 from bioparser_ft.postprocess import block_outputs_to_ets_records
@@ -258,3 +258,36 @@ def test_build_writes_one_example_for_each_block(tmp_path: Path) -> None:
     )[:2]
     with pytest.raises(ValueError, match="unknown prompt"):
         build(ets_dir, parsed, out, prompt="nope")
+
+
+def test_in_block_needs_a_value_and_the_taxon() -> None:
+    row = {"verbatimScientificName": "Alces alces", "verbatimTraitValue": "0.02"}
+    assert in_block(row, "| Alces alces | 0.02 |")
+    assert not in_block(row, "| node 12 | 0.02 |")  # A small decimal of another table: not this row
+    assert in_block(row, "| 0.02 |", head="# The moose Alces alces")  # The name in the title counts
+    assert not in_block(row, "Alces alces 0.5")  # The name without the value
+    assert in_block({"verbatimTraitValue": "0.02"}, "0.02")  # No name: the value decides
+    assert in_block({"verbatimScientificName": "Alces alces", "sex": "Male"}, "Alces alces")
+
+
+def test_assign_rows_prefers_a_block_with_the_name_over_more_values() -> None:
+    blocks = ["node 0.02 0.6", "Alces alces 0.02"]
+    row = {"verbatimScientificName": "Alces alces", "verbatimTraitValue": "0.02", "dispersion": "0.6"}
+    assert assign_rows(blocks, [row]) == [1]
+
+
+def test_build_removes_rows_whose_taxon_is_not_in_their_block(tmp_path: Path) -> None:
+    ets_dir, parsed = tmp_path / "ets", tmp_path / "parsed"
+    ets_dir.mkdir()
+    parsed.mkdir()
+    (parsed / "Doe and Roe, 2020.md").write_text(_long_markdown(), encoding="utf-8")
+    rows = [
+        ets_row(references=CITATION_A, verbatimScientificName="Myotis ater", verbatimTraitValue="37.42"),
+        ets_row(references=CITATION_A, verbatimScientificName="Alces alces", verbatimTraitValue="37.42"),
+    ]
+    write_ets(ets_dir / "ETS_Doe and Roe, 2020.tsv", rows)
+    report = build(ets_dir, parsed, tmp_path / "out", val_fraction=0, test_fraction=0, block_chars=5_000)
+    assert report["counts"]["rows_not_in_block"] == 1 and report["examples"][0]["n_rows"] == 1
+    kept = build(ets_dir, parsed, tmp_path / "out2", val_fraction=0, test_fraction=0, block_chars=5_000,
+                 keep_unsupported_rows=True)  # fmt: skip
+    assert kept["examples"][0]["n_rows"] == 2
