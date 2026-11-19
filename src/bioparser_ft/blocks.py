@@ -23,6 +23,7 @@ import re
 from collections.abc import Mapping, Sequence
 
 from .coverage import SUPPORT_COLUMNS, numbers_in
+from .schema import MODEL_COLUMNS
 
 # Approximately 13,000 tokens of the Qwen3.5 tokenizer for typical parsed text (2.6 to 3.0 characters
 # for each token). With the system prompt, the head and the rows of the block, a block fits in 32,768
@@ -293,3 +294,77 @@ def assign_rows(blocks: Sequence[str], records: Sequence[Mapping[str, str]], hea
         out.append(b)
         last = b
     return out
+
+
+# The columns that prune_cells does not change. The model can write them without a copy in the text:
+# the citation of Google Scholar, the name and the trait of the row (its key), and controlled values
+# that follow from the text (taxonRank from the name, SD/SE, the unit convention "UNITLESS").
+KEEP_COLUMNS = frozenset(
+    {
+        "references",
+        "verbatimScientificName",
+        "taxonRank",
+        "verbatimTraitName",
+        "verbatimTraitUnit",
+        "statisticalMethod",
+    }
+)
+_OWN_STUDY = frozenset({"original study", "this study"})
+# A controlled value of sex or lifeStage is in the text if one of these is in it (casefolded)
+_VOCABULARY_EVIDENCE: Mapping[str, tuple[str, ...]] = {
+    "male": ("male", "♂"),
+    "female": ("female", "♀"),
+    "adult": ("adult",),
+    "juvenile": ("juvenil", "young"),
+    "subadult": ("subadult", "sub-adult"),
+}
+_TEXT_WORD = re.compile(r"[a-zà-ÿ]{3,}")
+MIN_TEXT_SHARE = 0.5  # A text cell is in the block if this share of its words and numbers is in it
+
+
+def prune_cells(record: Mapping[str, str], block: str, head: str = "") -> tuple[dict[str, str], list[str]]:
+    """Empty the cells of a row that are not in its block. Return the row and the emptied columns.
+
+    The curator added information from outside the article: methods ("digital calipers"),
+    remarks (URLs), the accuracy, ORCIDs, and numbers that the curator calculated (an SD from an
+    SE). The model cannot copy them from its input, so they teach it to invent values.
+
+    * A number column keeps its value if all its numbers are in the block (small integers too).
+    * sex and lifeStage keep a value if the block mentions it (e.g. "males", "♂", "adults").
+    * associatedReferences keeps "Original study" (the article's own data).
+    * Another text column keeps its value if MIN_TEXT_SHARE of its words and numbers are in the block.
+    * KEEP_COLUMNS do not change.
+    """
+    from .coverage import VALUE_COLUMNS
+
+    text = f"{block}\n{head}"
+    lower = text.casefold()
+    words = set(_TEXT_WORD.findall(lower))
+    numbers = numbers_in(text, min_value=0)
+    out = dict(record)
+    removed: list[str] = []
+    for col, value in record.items():
+        if not value or col in KEEP_COLUMNS or col not in MODEL_COLUMNS:
+            continue  # The model does not write the other columns, for example author
+        if col in VALUE_COLUMNS:
+            cell_numbers = numbers_in(value, min_value=0)
+            ok = not cell_numbers or cell_numbers <= numbers
+            if ok and not cell_numbers:  # A text value, e.g. "AEI, aerial insectivores"
+                ok = _text_share(value, words, numbers) >= MIN_TEXT_SHARE
+        elif col in ("sex", "lifeStage"):
+            evidence = _VOCABULARY_EVIDENCE.get(value.casefold())
+            ok = evidence is None or any(e in lower for e in evidence)
+        elif col == "associatedReferences" and value.casefold() in _OWN_STUDY:
+            ok = True
+        else:
+            ok = _text_share(value, words, numbers) >= MIN_TEXT_SHARE
+        if not ok:
+            out[col] = ""
+            removed.append(col)
+    return out, removed
+
+
+def _text_share(value: str, words: set[str], numbers: set[str]) -> float:
+    found = [w in words for w in _TEXT_WORD.findall(value.casefold())]
+    found += [n in numbers for n in numbers_in(value, min_value=0)]
+    return sum(found) / len(found) if found else 1.0

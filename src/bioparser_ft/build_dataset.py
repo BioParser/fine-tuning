@@ -13,7 +13,9 @@ Per article (one parsed PDF + all TSVs linked to it) this
 3. checks that the parsed PDF contains the labelled values (coverage.label_coverage)
    and excludes pairs below --min-coverage (wrong PDF, lost tables, supplement data),
 4. removes the rows that have no value in the parsed text (coverage.row_support): the model
-   cannot learn to copy a value that is not in its input. --keep-unsupported-rows keeps them,
+   cannot learn to copy a value that is not in its input. --keep-unsupported-rows keeps them.
+   Later, each row must have a value and its taxon in its block, and the cells that are not in
+   the block are emptied (blocks.prune_cells; --keep-all-cells keeps them),
 5. splits a long article into blocks of --block-chars characters (blocks.py) and gives each block
    the rows of the values in it, so the target of a block has only rows that the model can see.
    An article that fits in one block is one example. A block of text without label rows has a
@@ -39,11 +41,19 @@ import hashlib
 import json
 from collections import Counter, defaultdict
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .blocks import DEFAULT_BLOCK_CHARS, article_head, assign_rows, has_table, in_block, split_blocks
+from .blocks import (
+    DEFAULT_BLOCK_CHARS,
+    article_head,
+    assign_rows,
+    has_table,
+    in_block,
+    prune_cells,
+    split_blocks,
+)
 from .coverage import label_coverage, numbers_in, row_support
 from .linking import Pair, link
 from .markdown import clean_markdown
@@ -164,6 +174,8 @@ class ExampleInfo:
     unsupported_rows: int = 0  # Removed: no value of the row is in the parsed text
     partly_supported_rows: int = 0  # Kept: some values of the row are not in the parsed text
     rows_not_in_block: int = 0  # Removed: the values or the taxon name are not in the block of the row
+    cells_not_in_block: dict[str, int] = field(default_factory=dict)  # Emptied cells (blocks.prune_cells)
+    duplicate_rows_after_pruning: int = 0
     n_blocks: int = 0  # The number of examples of the article (blocks.split_blocks)
     blocks_without_rows: int = 0  # Blocks of text without label rows: the target is only the header
     table_blocks_without_rows: int = 0  # Not used: blocks with a table but without label rows
@@ -186,6 +198,7 @@ def build(
     block_chars: int = DEFAULT_BLOCK_CHARS,
     prompt: str = DEFAULT_PROMPT,
     two_step: bool = False,
+    keep_all_cells: bool = False,
 ) -> dict[str, Any]:
     if prompt not in SYSTEM_PROMPTS:
         raise ValueError(f"unknown prompt {prompt!r}; use one of {sorted(SYSTEM_PROMPTS)}")
@@ -315,6 +328,8 @@ def build(
         blocks: list[str] = []
         block_of_row: list[int] = []
         not_in_block = 0
+        cells_removed: Counter[str] = Counter()
+        pruned_duplicates = 0
         if reason is None:
             blocks = split_blocks(markdown, block_chars)
             head = article_head(markdown) if len(blocks) > 1 else ""
@@ -324,6 +339,22 @@ def build(
                 not_in_block = keep.count(False)
                 records = [r for r, k in zip(records, keep, strict=True) if k]
                 block_of_row = [b for b, k in zip(block_of_row, keep, strict=True) if k]
+                if not keep_all_cells:
+                    # Empty the cells that are not in the block (curator methods, URLs, calculated
+                    # numbers), then remove the rows that became equal
+                    seen: set[tuple[int, tuple[str, ...]]] = set()
+                    pruned_records, pruned_blocks = [], []
+                    for rec, b in zip(records, block_of_row, strict=True):
+                        rec, removed = prune_cells(rec, blocks[b], head)
+                        cells_removed.update(removed)
+                        key = (b, tuple(rec.get(c, "") for c in MODEL_COLUMNS))
+                        if key in seen:
+                            pruned_duplicates += 1
+                            continue
+                        seen.add(key)
+                        pruned_records.append(rec)
+                        pruned_blocks.append(b)
+                    records, block_of_row = pruned_records, pruned_blocks
                 if not records:
                     reason = "no label row has its values and its taxon in one block"
                     blocks, block_of_row = [], []
@@ -362,6 +393,8 @@ def build(
                 unsupported_rows=unsupported,
                 partly_supported_rows=partly,
                 rows_not_in_block=not_in_block,
+                cells_not_in_block=dict(cells_removed),
+                duplicate_rows_after_pruning=pruned_duplicates,
                 n_blocks=len(blocks),
                 blocks_without_rows=sum(
                     not rows and not has_table(b) for b, rows in zip(blocks, rows_of_block, strict=True)
@@ -453,6 +486,7 @@ def build(
             "duplicate_rows": sum(i.duplicate_rows for i in used),
             "unsupported_rows": sum(i.unsupported_rows for i in used),
             "rows_not_in_block": sum(i.rows_not_in_block for i in used),
+            "cells_not_in_block": sum(sum(i.cells_not_in_block.values()) for i in used),
             "partly_supported_rows": sum(i.partly_supported_rows for i in used),
         },
         "excluded": {i.id: i.excluded_reason for i in excluded},
@@ -462,6 +496,9 @@ def build(
         "same_text": same_text,
         "manifest_suggestions": suggestions,
         "warnings": linked.warnings + cross_pair_citations,
+        "cells_not_in_block": dict(
+            sum((Counter(i.cells_not_in_block) for i in used), Counter()).most_common()
+        ),
         "examples": [asdict(i) for i in infos],
     }
     (out_dir / "build_report.json").write_text(
@@ -491,6 +528,7 @@ def _print_summary(report: dict[str, Any], out_dir: Path) -> None:
     print(
         f"  rows removed: {c['duplicate_rows']} duplicates, {c['unsupported_rows']} without a value in the "
         f"parsed text, {c['rows_not_in_block']} without their values and taxon in one block; "
+        f"{c['cells_not_in_block']} cells emptied (not in the block of the row); "
         f"{c['partly_supported_rows']} rows have some values that are not in the text"
     )
     by_reason: dict[str, list[str]] = defaultdict(list)
@@ -549,6 +587,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="the system prompt (schema.SYSTEM_PROMPTS, default: %(default)s). The training records it.",
     )
     ap.add_argument(
+        "--keep-all-cells",
+        action="store_true",
+        help="keep the label cells that are not in the block of the row (default: empty them, see "
+        "blocks.prune_cells). --keep-unsupported-rows also keeps them.",
+    )
+    ap.add_argument(
         "--two-step",
         action="store_true",
         help="two examples for each block: first the taxa and their traits, then the records with that "
@@ -583,6 +627,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         block_chars=args.block_chars,
         prompt=args.prompt,
         two_step=args.two_step,
+        keep_all_cells=args.keep_all_cells,
     )
     _print_summary(report, args.out_dir)
 

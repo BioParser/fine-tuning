@@ -9,7 +9,15 @@ from pathlib import Path
 import pytest
 from conftest import CITATION_A, ets_row, write_ets
 
-from bioparser_ft.blocks import TABLE_WEIGHT, article_head, assign_rows, has_table, in_block, split_blocks
+from bioparser_ft.blocks import (
+    TABLE_WEIGHT,
+    article_head,
+    assign_rows,
+    has_table,
+    in_block,
+    prune_cells,
+    split_blocks,
+)
 from bioparser_ft.build_dataset import build
 from bioparser_ft.evaluate import gold_tsv
 from bioparser_ft.infer import with_traits
@@ -353,3 +361,44 @@ def test_build_two_steps(tmp_path: Path) -> None:
     assert with_traits(step2, "taxon=B\ttraits=X")[1]["content"].endswith(
         "<traits>\ntaxon=B\ttraits=X\n</traits>"
     )
+
+
+def test_prune_cells_empties_what_the_block_does_not_contain() -> None:
+    block = "Myotis ater (males, adults): forearm 37.42 mm, SD 0.83, measured with a ruler at Cave X."
+    row = {
+        "references": "Doe 2020",  # Kept: the citation of Google Scholar
+        "verbatimScientificName": "Myotis ater",
+        "verbatimTraitName": "Forearm length (FA)",  # Kept: the key of the row
+        "verbatimTraitValue": "37.42",
+        "dispersion": "0.84",  # Calculated by the curator: not in the text
+        "statisticalMethod": "SD",
+        "sex": "Male",
+        "lifeStage": "Juvenile",  # Not in the text
+        "measurementMethod": "digital calipers",  # The text says "a ruler"
+        "measurementRemarks": "http://example.org/x",
+        "verbatimLocality": "Cave X",
+        "associatedReferences": "Original study",
+        "author": "0000-0001-9627-8821",  # Not a model column: not changed
+    }
+    pruned, removed = prune_cells(row, block)
+    assert sorted(removed) == ["dispersion", "lifeStage", "measurementMethod", "measurementRemarks"]
+    assert pruned["verbatimTraitValue"] == "37.42" and pruned["sex"] == "Male"
+    assert pruned["verbatimLocality"] == "Cave X" and pruned["associatedReferences"] == "Original study"
+    assert pruned["references"] == "Doe 2020" and pruned["author"] == row["author"]
+    assert prune_cells({"sex": "Female"}, "1 ♀ caught")[1] == []
+    assert prune_cells({"associatedReferences": "Smith 1999"}, "text", head="as in Smith (1999)")[1] == []
+
+
+def test_build_empties_the_cells_that_are_not_in_the_block(tmp_path: Path) -> None:
+    ets_dir, parsed = tmp_path / "ets", tmp_path / "parsed"
+    ets_dir.mkdir()
+    parsed.mkdir()
+    (parsed / "Doe and Roe, 2020.md").write_text(_long_markdown(), encoding="utf-8")
+    row = ets_row(references=CITATION_A, verbatimScientificName="Myotis ater", verbatimTraitName="FA",
+                  verbatimTraitValue="37.42", measurementMethod="digital calipers")  # fmt: skip
+    write_ets(ets_dir / "ETS_Doe and Roe, 2020.tsv", [row])
+    report = build(ets_dir, parsed, tmp_path / "out", val_fraction=0, test_fraction=0, block_chars=5_000)
+    assert report["cells_not_in_block"] == {"measurementMethod": 1}
+    kept = build(ets_dir, parsed, tmp_path / "o2", val_fraction=0, test_fraction=0, block_chars=5_000,
+                 keep_all_cells=True)  # fmt: skip
+    assert kept["counts"]["cells_not_in_block"] == 0
