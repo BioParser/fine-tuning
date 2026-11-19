@@ -34,7 +34,14 @@ from typing import Any
 from .blocks import DEFAULT_BLOCK_CHARS
 from .chat import render_prompt, text_tokenizer
 from .evaluate import aggregate, format_summary, gold_tsv, score_output
-from .schema import DEFAULT_PROMPT, PROMPT_VERSION, article_blocks, block_messages, traits_messages
+from .schema import (
+    DEFAULT_FORMAT,
+    DEFAULT_PROMPT,
+    PROMPT_VERSION,
+    article_blocks,
+    block_messages,
+    traits_messages,
+)
 
 log = logging.getLogger(__name__)
 
@@ -78,7 +85,7 @@ def check_prompt_version(model_path: str | Path) -> None:
 
 
 def prompt_settings(model_path: str | Path) -> dict[str, Any]:
-    """Return the keyword arguments of generate_article for the model: prompt, block_chars, two_step.
+    """Return the keyword arguments of generate_article: prompt, block_chars, two_step, output_format.
 
     The model must get the prompt, the blocks and the steps that it learned (bioparser_ft.json). A
     model folder without the file (for example a Hub id) gets the defaults.
@@ -88,6 +95,7 @@ def prompt_settings(model_path: str | Path) -> dict[str, Any]:
         "prompt": meta.get("prompt", DEFAULT_PROMPT),
         "block_chars": int(meta.get("block_chars") or DEFAULT_BLOCK_CHARS),
         "two_step": bool(meta.get("two_step")),
+        "output_format": meta.get("output_format", DEFAULT_FORMAT),
     }
 
 
@@ -239,6 +247,7 @@ def generate_article(
     prompt: str = DEFAULT_PROMPT,
     block_chars: int = DEFAULT_BLOCK_CHARS,
     two_step: bool = False,
+    output_format: str = DEFAULT_FORMAT,
     **kwargs: Any,
 ) -> list[Generation]:
     """Write the records of each block of a parsed article. Use the settings of the training
@@ -254,7 +263,10 @@ def generate_article(
             step1 = generate_from_messages(model, processor, traits_messages(**where), **kwargs)
             traits = step1.text
         gen = generate_from_messages(
-            model, processor, block_messages(**where, prompt=prompt, traits=traits), **kwargs
+            model,
+            processor,
+            block_messages(**where, prompt=prompt, traits=traits, output_format=output_format),
+            **kwargs,
         )
         if two_step:
             gen.seconds += step1.seconds

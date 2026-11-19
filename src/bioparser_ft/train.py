@@ -188,24 +188,33 @@ def read_split(dataset_dir: Path, split: str) -> list[dict[str, Any]]:
     return rows
 
 
-def prompt_settings(rows: Sequence[Mapping[str, Any]]) -> tuple[str, int, bool]:
-    """Return the system prompt name, the block size and two_step of the dataset rows.
+def prompt_settings(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Return the settings of the dataset rows that inference needs: prompt, block_chars, two_step and
+    output_format (the keyword arguments of infer.generate_article).
 
     All the rows must have the same values: inference uses them for each article. Raises ValueError.
     """
     from .blocks import DEFAULT_BLOCK_CHARS
-    from .schema import DEFAULT_PROMPT
+    from .schema import DEFAULT_FORMAT, DEFAULT_PROMPT
 
     settings = {
-        (r.get("prompt", DEFAULT_PROMPT), r.get("block_chars", DEFAULT_BLOCK_CHARS), bool(r.get("two_step")))
+        (
+            str(r.get("prompt", DEFAULT_PROMPT)),
+            int(r.get("block_chars", DEFAULT_BLOCK_CHARS)),
+            bool(r.get("two_step")),
+            str(r.get("output_format", DEFAULT_FORMAT)),
+        )
         for r in rows
     }
     if len(settings) != 1:
-        raise ValueError(
-            f"the dataset splits have different prompts, block sizes or steps: {sorted(settings)}"
-        )
-    prompt, block_chars, two_step = settings.pop()
-    return str(prompt), int(block_chars), two_step
+        raise ValueError(f"the dataset splits have different settings: {sorted(settings)}")
+    prompt, block_chars, two_step, output_format = settings.pop()
+    return {
+        "prompt": prompt,
+        "block_chars": block_chars,
+        "two_step": two_step,
+        "output_format": output_format,
+    }
 
 
 def last_checkpoint(folder: Path) -> Path | None:
@@ -389,12 +398,13 @@ def run(cfg: TrainConfig) -> Path:
     if not train_raw:
         raise SystemExit(f"no training data in {cfg.dataset_dir}; run bioparser-build-dataset first")
     try:
-        prompt, block_chars, two_step = prompt_settings(train_raw + val_raw)
+        settings = prompt_settings(train_raw + val_raw)
     except ValueError as exc:
         raise SystemExit(f"{cfg.dataset_dir}: {exc}. Build the dataset again.") from exc
     _info(
-        f"system prompt: {prompt}; blocks of {block_chars} characters or less"
-        + ("; two steps (traits, then records)" if two_step else "")
+        f"system prompt: {settings['prompt']}; format: {settings['output_format']}; blocks of "
+        f"{settings['block_chars']} characters or less"
+        + ("; two steps (traits, then records)" if settings["two_step"] else "")
     )
     if cfg.model_revision is None:
         _info(f"WARNING: no --model-revision. The Hub gives the newest commit of {cfg.model_name}.")
@@ -446,9 +456,7 @@ def run(cfg: TrainConfig) -> Path:
             dropped + val_dropped,
             stats.metrics,
             trainer.state,
-            prompt=prompt,
-            block_chars=block_chars,
-            two_step=two_step,
+            settings=settings,
         )
     distributed.destroy_process_group()
     return adapter_dir
@@ -464,28 +472,21 @@ def save_artifacts(
     metrics: dict[str, Any],
     trainer_state: Any = None,
     *,
-    prompt: str | None = None,
-    block_chars: int | None = None,
-    two_step: bool = False,
+    settings: Mapping[str, Any] | None = None,
 ) -> Path:
     """Save adapter + processor + provenance (prompt version, dataset hashes, ids, metrics).
 
     trainer_state (trainer.state) adds the validation metrics of each epoch and the best checkpoint.
-    prompt and block_chars are the settings of the dataset (prompt_settings). Inference reads them
-    (infer.prompt_settings), so that the model gets the prompt and the blocks of the training.
+    settings are the settings of the dataset (prompt_settings). Inference reads them
+    (infer.prompt_settings), so that the model gets the prompt, the blocks and the format of the training.
     """
-    from .blocks import DEFAULT_BLOCK_CHARS
-    from .schema import DEFAULT_PROMPT
-
     adapter_dir = cfg.output_dir / "lora_adapter"
     model.save_pretrained(str(adapter_dir))
     processor.save_pretrained(str(adapter_dir))
     meta = {
         "bioparser_ft": __version__,
         "prompt_version": PROMPT_VERSION,
-        "prompt": prompt or DEFAULT_PROMPT,
-        "block_chars": block_chars or DEFAULT_BLOCK_CHARS,
-        "two_step": two_step,
+        **(settings or prompt_settings([{}])),
         "model_columns": list(MODEL_COLUMNS),
         # The commit that the Hub gave. transformers sets config._commit_hash, also without a revision.
         "base_model_commit": getattr(getattr(model, "config", None), "_commit_hash", None),

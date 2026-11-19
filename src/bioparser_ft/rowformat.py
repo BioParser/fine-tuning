@@ -1,4 +1,6 @@
-"""The output format of the model: one record per line, key=value fields. Stdlib only.
+"""The output formats of the model: one record per line. Stdlib only.
+
+keyed (key=value fields with TABs):
 
     taxon=Myotis ater<TAB>rank=Species<TAB>trait=Forearm length (FA)<TAB>unit=mm<TAB>n=12<TAB>value=37.42
     taxon="<TAB>rank="<TAB>trait=Body mass<TAB>unit=g<TAB>n=12<TAB>value=5.8
@@ -15,14 +17,31 @@ Rules (schema.OUTPUT_KEYS gives the keys, in the order of MODEL_COLUMNS):
 * In the text columns (schema.DITTO_COLUMNS), the value DITTO means "the value of the line above".
 * The citation (ref) is written on the first line only. The parser copies it to the other lines.
 * A block without measurements is the line NO_RECORDS.
+
+json (JSON Lines, schema.OUTPUT_FORMATS): one object for each record, with the same keys, all values
+in full (no DITTO), ref in the first object only:
+
+    {"taxon": "Myotis ater", "rank": "Species", "trait": "Forearm length (FA)", "value": "37.42"}
+
+parse_model_text reads both: a line that starts with "{" is a JSON object.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping, Sequence
 
-from .schema import DITTO, DITTO_COLUMNS, DOCUMENT_COLUMNS, MODEL_COLUMNS, NO_RECORDS, OUTPUT_KEYS
+from .schema import (
+    DEFAULT_FORMAT,
+    DITTO,
+    DITTO_COLUMNS,
+    DOCUMENT_COLUMNS,
+    MODEL_COLUMNS,
+    NO_RECORDS,
+    OUTPUT_FORMATS,
+    OUTPUT_KEYS,
+)
 from .tsv import MAX_WARNINGS, REPETITION_WARN_RUN, ParsedTsv, Record, normalize_cell
 
 COLUMN_OF_KEY: dict[str, str] = {key: col for col, key in OUTPUT_KEYS.items()}
@@ -30,10 +49,14 @@ _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S)
 _FENCE = re.compile(r"^\s*```")
 
 
-def to_model_text(records: Sequence[Mapping[str, str]]) -> str:
-    """Write records as the training target (no line break at the end)."""
+def to_model_text(records: Sequence[Mapping[str, str]], output_format: str = DEFAULT_FORMAT) -> str:
+    """Write records as the training target (no line break at the end), in schema.OUTPUT_FORMATS."""
+    if output_format not in OUTPUT_FORMATS:
+        raise ValueError(f"unknown output format {output_format!r}; use one of {OUTPUT_FORMATS}")
     if not records:
         return NO_RECORDS
+    if output_format == "json":
+        return _to_json_lines(records)
     lines: list[str] = []
     last: dict[str, str] = {}  # The last value of each document column
     above: dict[str, str] = {}  # The values of the line above
@@ -54,6 +77,38 @@ def to_model_text(records: Sequence[Mapping[str, str]]) -> str:
                 fields.append(f"{OUTPUT_KEYS[col]}={cell}")
         lines.append("\t".join(fields))
     return "\n".join(lines)
+
+
+def _to_json_lines(records: Sequence[Mapping[str, str]]) -> str:
+    """One JSON object for each record, with the fields that have a value. ref in the first line only."""
+    lines: list[str] = []
+    citation = ""
+    for rec in records:
+        obj: dict[str, str] = {}
+        for col in MODEL_COLUMNS:
+            value = normalize_cell(rec.get(col, ""))
+            if col in DOCUMENT_COLUMNS:
+                if not value or value == citation:
+                    continue
+                citation = value
+            if value:
+                obj[OUTPUT_KEYS[col]] = value
+        lines.append(json.dumps(obj, ensure_ascii=False))
+    return "\n".join(lines)
+
+
+def _json_fields(line: str) -> list[tuple[str, str]] | None:
+    """The (key, value) pairs of a JSON object line, or None if the line is not a JSON object."""
+    text = line.strip().rstrip(",")
+    if not text.startswith("{"):
+        return None
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    return [(str(k), "" if v is None else str(v)) for k, v in obj.items()]
 
 
 def parse_model_text(text: str, *, complete: bool = True) -> ParsedTsv:
@@ -80,15 +135,33 @@ def parse_model_text(text: str, *, complete: bool = True) -> ParsedTsv:
     for n, line in enumerate(lines, start=1):
         if not line.strip() or _FENCE.match(line) or line.strip().casefold() == NO_RECORDS:
             continue
+        stripped = line.strip()
+        if stripped in ("[", "]"):
+            continue  # The model wrote a JSON array around the objects
         rec = dict.fromkeys(MODEL_COLUMNS, "")
-        for field_text in line.split("\t"):
-            key, sep, value = field_text.partition("=")
+        pairs = _json_fields(line)
+        if pairs is None and stripped.startswith("{"):
+            unknown += 1
+            if unknown <= MAX_WARNINGS:
+                warnings.append(f"line {n}: not a valid JSON object")
+            continue
+        if pairs is None:  # The keyed format: key=value fields with TABs
+            pairs = []
+            for field_text in line.split("\t"):
+                key, sep, value = field_text.partition("=")
+                if not sep:
+                    if field_text.strip():
+                        unknown += 1
+                        if unknown <= MAX_WARNINGS:
+                            warnings.append(f"line {n}: field {field_text[:40]!r} has no key")
+                    continue
+                pairs.append((key, value))
+        for key, value in pairs:
             col = COLUMN_OF_KEY.get(key.strip())
-            if not sep or col is None:
-                if field_text.strip():
-                    unknown += 1
-                    if unknown <= MAX_WARNINGS:
-                        warnings.append(f"line {n}: field {field_text[:40]!r} has no known key")
+            if col is None:
+                unknown += 1
+                if unknown <= MAX_WARNINGS:
+                    warnings.append(f"line {n}: unknown key {key[:40]!r}")
                 continue
             rec[col] = normalize_cell(value)
         run = run + 1 if line == prev else 1

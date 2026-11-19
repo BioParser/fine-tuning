@@ -25,6 +25,8 @@ from bioparser_ft.markdown import clean_markdown, remove_reference_runs
 from bioparser_ft.postprocess import block_outputs_to_ets_records
 from bioparser_ft.rowformat import parse_model_text, to_model_text, traits_text
 from bioparser_ft.schema import (
+    CURATOR_COLUMNS,
+    MODEL_COLUMNS,
     NO_RECORDS,
     OUTPUT_KEYS,
     SYSTEM_PROMPTS,
@@ -193,9 +195,16 @@ def test_block_outputs_are_parsed_separately() -> None:
 
 def test_prompt_settings_of_the_dataset() -> None:
     rows = [{"prompt": "full", "block_chars": 9000, "two_step": True}] * 2
-    assert prompt_settings(rows) == ("full", 9000, True)
-    assert prompt_settings([{}]) == ("compact", 36_000, False)  # A row without the keys: the defaults
-    with pytest.raises(ValueError, match="different prompts"):
+    rows = [dict(r, output_format="json") for r in rows]
+    assert prompt_settings(rows) == {
+        "prompt": "full",
+        "block_chars": 9000,
+        "two_step": True,
+        "output_format": "json",
+    }
+    default = {"prompt": "compact", "block_chars": 36_000, "two_step": False, "output_format": "keyed"}
+    assert prompt_settings([{}]) == default  # A row without the keys: the defaults
+    with pytest.raises(ValueError, match="different settings"):
         prompt_settings([{"prompt": "compact"}, {"prompt": "full"}])
 
 
@@ -381,7 +390,8 @@ def test_prune_cells_empties_what_the_block_does_not_contain() -> None:
         "author": "0000-0001-9627-8821",  # Not a model column: not changed
     }
     pruned, removed = prune_cells(row, block)
-    assert sorted(removed) == ["dispersion", "lifeStage", "measurementMethod", "measurementRemarks"]
+    # measurementMethod and measurementRemarks are CURATOR_COLUMNS: the model does not write them
+    assert sorted(removed) == ["dispersion", "lifeStage"]
     assert pruned["verbatimTraitValue"] == "37.42" and pruned["sex"] == "Male"
     assert pruned["verbatimLocality"] == "Cave X" and pruned["associatedReferences"] == "Original study"
     assert pruned["references"] == "Doe 2020" and pruned["author"] == row["author"]
@@ -395,10 +405,48 @@ def test_build_empties_the_cells_that_are_not_in_the_block(tmp_path: Path) -> No
     parsed.mkdir()
     (parsed / "Doe and Roe, 2020.md").write_text(_long_markdown(), encoding="utf-8")
     row = ets_row(references=CITATION_A, verbatimScientificName="Myotis ater", verbatimTraitName="FA",
-                  verbatimTraitValue="37.42", measurementMethod="digital calipers")  # fmt: skip
+                  verbatimTraitValue="37.42", lifeStage="Juvenile")  # fmt: skip
     write_ets(ets_dir / "ETS_Doe and Roe, 2020.tsv", [row])
     report = build(ets_dir, parsed, tmp_path / "out", val_fraction=0, test_fraction=0, block_chars=5_000)
-    assert report["cells_not_in_block"] == {"measurementMethod": 1}
+    assert report["cells_not_in_block"] == {"lifeStage": 1}
     kept = build(ets_dir, parsed, tmp_path / "o2", val_fraction=0, test_fraction=0, block_chars=5_000,
                  keep_all_cells=True)  # fmt: skip
     assert kept["counts"]["cells_not_in_block"] == 0
+
+
+def test_the_curator_columns_are_not_generated() -> None:
+    assert set(CURATOR_COLUMNS) == {"measurementMethod", "measurementRemarks", "measurementAccuracy"}
+    assert not set(CURATOR_COLUMNS) & set(MODEL_COLUMNS) and not set(CURATOR_COLUMNS) & set(OUTPUT_KEYS)
+    text = to_model_text([{"verbatimScientificName": "Mus", "measurementMethod": "digital calipers"}])
+    assert "calipers" not in text
+    (rec,) = block_outputs_to_ets_records(["taxon=Mus\tvalue=1.5"], [True]).records
+    assert rec["measurementMethod"] == "" and rec["author"] == "BioParser"  # The ETS output has 20 columns
+
+
+def test_the_json_format() -> None:
+    records = [
+        {"references": "Doe 2020", "verbatimScientificName": "Myotis ater", "verbatimTraitName": "FA",
+         "verbatimTraitValue": "37.40", "verbatimLocality": 'Cave "X"'},
+        {"references": "Doe 2020", "verbatimScientificName": "Myotis ater", "verbatimTraitName": "Mass",
+         "verbatimTraitValue": "5.8", "verbatimLocality": 'Cave "X"'},
+    ]  # fmt: skip
+    text = to_model_text(records, "json")
+    lines = text.split("\n")
+    assert json.loads(lines[0]) == {"ref": "Doe 2020", "taxon": "Myotis ater", "trait": "FA", "value": "37.40",
+                                    "locality": 'Cave "X"'}  # fmt: skip
+    assert json.loads(lines[1]) == {
+        "taxon": "Myotis ater",
+        "trait": "Mass",
+        "value": "5.8",
+        "locality": 'Cave "X"',
+    }
+    parsed = parse_model_text(text).records
+    assert [{k: v for k, v in r.items() if v} for r in parsed] == records  # ref is copied to each record
+    assert to_model_text([], "json") == NO_RECORDS
+    # A JSON array around the objects, a comma at the end, a broken line and a number value
+    odd = parse_model_text('[\n{"taxon": "Mus", "value": 1.5},\n{"taxon": "Mus", "val\n]')
+    assert [r["verbatimTraitValue"] for r in odd.records] == ["1.5"] and odd.malformed_rows == 1
+    with pytest.raises(ValueError, match="unknown output format"):
+        to_model_text(records, "xml")
+    assert "JSON object" in system_prompt("compact", output_format="json")
+    assert "JSON" not in system_prompt("compact", output_format="keyed")

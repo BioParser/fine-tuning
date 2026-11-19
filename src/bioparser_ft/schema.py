@@ -22,7 +22,9 @@ from typing import Any
 # one of SYSTEM_PROMPTS.
 # v4: the model writes key=value fields (rowformat.py), not a TSV with 19 positions: 55% of the
 # generated v3 rows had a wrong number of TABs. Optional two steps: first the traits, then the records.
-PROMPT_VERSION = "ets-v4"
+# v5: the model does not write CURATOR_COLUMNS, the builder empties the label cells that are not in
+# the block (blocks.prune_cells), and the output format is keyed or json (OUTPUT_FORMATS).
+PROMPT_VERSION = "ets-v5"
 
 # Column order of the client's ETS TSV exports (identical header in all delivered files).
 ETS_COLUMNS: tuple[str, ...] = (
@@ -60,7 +62,17 @@ CONSTANT_COLUMNS: Mapping[str, str] = MappingProxyType({"author": "BioParser"})
 DOCUMENT_COLUMNS: tuple[str, ...] = ("references",)
 
 # What the model emits: header line + one line per record, in this order.
-MODEL_COLUMNS: tuple[str, ...] = tuple(c for c in ETS_COLUMNS if c not in CONSTANT_COLUMNS)
+# Columns the model does not generate, because the curator mostly wrote them from outside the
+# article. Measured on dataset v3: of the filled cells, 55% of measurementMethod (e.g. "digital
+# calipers"), 47% of measurementRemarks (e.g. URLs) and 29% of measurementAccuracy are not in the
+# block of the row, and they are free text that the model cannot match exactly. They stay empty in
+# the ETS output (postprocess.to_ets_records). The other columns are mostly in the text, and
+# blocks.prune_cells empties their other cells.
+CURATOR_COLUMNS: tuple[str, ...] = ("measurementMethod", "measurementRemarks", "measurementAccuracy")
+
+MODEL_COLUMNS: tuple[str, ...] = tuple(
+    c for c in ETS_COLUMNS if c not in CONSTANT_COLUMNS and c not in CURATOR_COLUMNS
+)
 
 # The columns with numbers. The model writes each number in full, also when it repeats.
 NUMBER_COLUMNS: tuple[str, ...] = (
@@ -163,9 +175,6 @@ FIELD_DEFINITIONS: Mapping[str, str] = MappingProxyType(
         "verbatimTraitValue": "the reported value (usually the mean), as written.",
         "sex": "Male, Female, Mixed or Unknown.",
         "lifeStage": "e.g. Adult, Juvenile, Subadult.",
-        "measurementMethod": "how the trait was measured, as written.",
-        "measurementRemarks": "other notes on the measurement or the specimens.",
-        "measurementAccuracy": "stated precision of the measurement, e.g. 0.1 mm.",
         "measurementDeterminedBy": "who took the measurement, if stated.",
         "verbatimLocality": "sampling locality as written.",
         "associatedReferences": (
@@ -196,9 +205,6 @@ OUTPUT_KEYS: Mapping[str, str] = MappingProxyType(
         "verbatimTraitValue": "value",
         "sex": "sex",
         "lifeStage": "stage",
-        "measurementMethod": "method",
-        "measurementRemarks": "remarks",
-        "measurementAccuracy": "accuracy",
         "measurementDeterminedBy": "by",
         "verbatimLocality": "locality",
         "associatedReferences": "source",
@@ -234,19 +240,42 @@ _TRAITS_RULE = (
 )
 
 
-def _output_rules() -> str:
+# The output formats that bioparser-build-dataset --format can use (rowformat.py). The training
+# records the format, and inference uses the format of the training.
+#   keyed: key=value fields with TABs between them, and DITTO for a text field that repeats
+#   json:  JSON Lines, one object for each record, all values in full (about 1.9 times the tokens)
+OUTPUT_FORMATS: tuple[str, ...] = ("keyed", "json")
+DEFAULT_FORMAT = "keyed"
+
+
+def _output_rules(output_format: str = DEFAULT_FORMAT) -> str:
     numbers = ", ".join(OUTPUT_KEYS[c] for c in NUMBER_COLUMNS)
+    keys = " ".join(OUTPUT_KEYS.values())
+    if output_format == "json":
+        fields = (
+            "- Write each record as one JSON object on one line, with the fields that have a value. "
+            "Leave out a field when the article does not state it. Write each value as a JSON "
+            "string, exactly as the article writes it. Use the keys in this order:\n"
+            f"{keys}\n"
+            "- Write ref in the first record only. Write all the other values in full in each record.\n"
+        )
+    elif output_format == "keyed":
+        fields = (
+            "- Write each field that has a value as key=value, and separate the fields with one TAB. "
+            "Leave out a field when the article does not state it. Use the keys in this order:\n"
+            f"{keys}\n"
+            "- Never put a TAB or a line break inside a value.\n"
+            f"- Write ref on the first line only. When a text field has the same value as in the line "
+            f"above, write key={DITTO}. Not for {numbers}: write each number in full.\n"
+        )
+    else:
+        raise ValueError(f"unknown output format {output_format!r}; use one of {OUTPUT_FORMATS}")
     return (
         "\n"
         "Output rules:\n"
         "- One line per record: one taxon, one trait, one reported value group "
         "(e.g. per sex, life stage or locality as reported).\n"
-        "- Write each field that has a value as key=value, and separate the fields with one TAB. "
-        "Leave out a field when the article does not state it. Use the keys in this order:\n"
-        f"{' '.join(OUTPUT_KEYS.values())}\n"
-        "- Never put a TAB or a line break inside a value.\n"
-        f"- Write ref on the first line only. When a text field has the same value as in the line "
-        f"above, write key={DITTO}. Not for {numbers}: write each number in full.\n"
+        f"{fields}"
         f"{_PARTS_RULE}"
         "- Output only the records: no Markdown, no code fences, no comments.\n"
     )
@@ -258,6 +287,17 @@ def _definitions() -> str:
     )
 
 
+def _prompts(output_format: str) -> Mapping[str, str]:
+    rules = _output_rules(output_format)
+    return MappingProxyType(
+        {
+            "full": _TASK + rules + _definitions(),
+            "compact": _TASK + rules.rstrip("\n"),
+            "guided": _TASK + rules + _GUIDANCE + _definitions(),
+        }
+    )
+
+
 # The system prompts that bioparser-build-dataset --prompt can use. The training records the name
 # (bioparser_ft.json), and inference uses the prompt of the training. scripts/compare_prompts.py
 # compares them.
@@ -266,13 +306,10 @@ def _definitions() -> str:
 #            the labels, and each example is approximately 500 tokens shorter. With dataset v3,
 #            compact gave a better cell F1 than full (0.067 and 0.050, 4B, 2 epochs).
 #   guided:  full, and the extraction rules of the labels (copy, do not calculate)
-SYSTEM_PROMPTS: Mapping[str, str] = MappingProxyType(
-    {
-        "full": _TASK + _output_rules() + _definitions(),
-        "compact": _TASK + _output_rules().rstrip("\n"),
-        "guided": _TASK + _output_rules() + _GUIDANCE + _definitions(),
-    }
+PROMPTS_OF_FORMAT: Mapping[str, Mapping[str, str]] = MappingProxyType(
+    {f: _prompts(f) for f in OUTPUT_FORMATS}
 )
+SYSTEM_PROMPTS: Mapping[str, str] = PROMPTS_OF_FORMAT[DEFAULT_FORMAT]
 DEFAULT_PROMPT = "compact"
 SYSTEM_PROMPT: str = SYSTEM_PROMPTS[DEFAULT_PROMPT]
 
@@ -291,10 +328,14 @@ TRAITS_PROMPT = (
 )
 
 
-def system_prompt(name: str = DEFAULT_PROMPT, *, two_step: bool = False) -> str:
+def system_prompt(
+    name: str = DEFAULT_PROMPT, *, two_step: bool = False, output_format: str = DEFAULT_FORMAT
+) -> str:
     """The system prompt of the records. two_step: the user message also has the <traits> list."""
+    if output_format not in PROMPTS_OF_FORMAT:
+        raise ValueError(f"unknown output format {output_format!r}; use one of {OUTPUT_FORMATS}")
     try:
-        prompt = SYSTEM_PROMPTS[name]
+        prompt = PROMPTS_OF_FORMAT[output_format][name]
     except KeyError:
         raise ValueError(f"unknown system prompt {name!r}; use one of {sorted(SYSTEM_PROMPTS)}") from None
     if two_step:
@@ -339,6 +380,7 @@ def block_messages(
     head: str = "",
     prompt: str = DEFAULT_PROMPT,
     traits: str | None = None,
+    output_format: str = DEFAULT_FORMAT,
 ) -> list[dict[str, str]]:
     """Chat messages of the records of one block of cleaned text (see user_message).
 
@@ -349,7 +391,10 @@ def block_messages(
     if traits is not None:
         user += f"\n<traits>\n{traits.strip()}\n</traits>"
     messages = [
-        {"role": "system", "content": system_prompt(prompt, two_step=traits is not None)},
+        {
+            "role": "system",
+            "content": system_prompt(prompt, two_step=traits is not None, output_format=output_format),
+        },
         {"role": "user", "content": user},
     ]
     if target is not None:
@@ -388,7 +433,14 @@ def article_blocks(markdown: str, *, block_chars: int | None = None) -> list[dic
 
 
 def article_messages(
-    markdown: str, *, block_chars: int | None = None, prompt: str = DEFAULT_PROMPT
+    markdown: str,
+    *,
+    block_chars: int | None = None,
+    prompt: str = DEFAULT_PROMPT,
+    output_format: str = DEFAULT_FORMAT,
 ) -> list[list[dict[str, str]]]:
     """The chat messages of the records of each block of a parsed article (one step, no assistant turn)."""
-    return [block_messages(**b, prompt=prompt) for b in article_blocks(markdown, block_chars=block_chars)]
+    return [
+        block_messages(**b, prompt=prompt, output_format=output_format)
+        for b in article_blocks(markdown, block_chars=block_chars)
+    ]

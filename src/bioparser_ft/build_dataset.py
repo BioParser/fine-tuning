@@ -59,8 +59,10 @@ from .linking import Pair, link
 from .markdown import clean_markdown
 from .rowformat import to_model_text, traits_text
 from .schema import (
+    DEFAULT_FORMAT,
     DEFAULT_PROMPT,
     MODEL_COLUMNS,
+    OUTPUT_FORMATS,
     PROMPT_VERSION,
     SYSTEM_PROMPTS,
     block_messages,
@@ -199,7 +201,10 @@ def build(
     prompt: str = DEFAULT_PROMPT,
     two_step: bool = False,
     keep_all_cells: bool = False,
+    output_format: str = DEFAULT_FORMAT,
 ) -> dict[str, Any]:
+    if output_format not in OUTPUT_FORMATS:
+        raise ValueError(f"unknown output format {output_format!r}; use one of {OUTPUT_FORMATS}")
     if prompt not in SYSTEM_PROMPTS:
         raise ValueError(f"unknown prompt {prompt!r}; use one of {sorted(SYSTEM_PROMPTS)}")
     if folds and not (folds >= 2 and 0 <= fold < folds):
@@ -426,6 +431,7 @@ def build(
                         "split": split,
                         "prompt_version": PROMPT_VERSION,
                         "prompt": prompt,
+                        "output_format": output_format,
                         "two_step": True,
                         "block_chars": block_chars,
                         "n_rows": len(block_rows),
@@ -443,6 +449,7 @@ def build(
                     "split": split,
                     "prompt_version": PROMPT_VERSION,
                     "prompt": prompt,
+                    "output_format": output_format,
                     "block_chars": block_chars,
                     "source_markdown": pair.markdown.path.name,
                     "source_tsvs": [p.name for p in pair.tsv_paths],
@@ -451,8 +458,9 @@ def build(
                     "value_coverage": cov.value_ratio,
                     "messages": block_messages(
                         **where,
-                        target=to_model_text(block_rows),
+                        target=to_model_text(block_rows, output_format),
                         prompt=prompt,
+                        output_format=output_format,
                         traits=traits_text(block_rows) if two_step else None,
                     ),
                 }
@@ -470,6 +478,7 @@ def build(
     report = {
         "prompt_version": PROMPT_VERSION,
         "prompt": prompt,
+        "output_format": output_format,
         "two_step": two_step,
         "block_chars": block_chars,
         "manifest": str(manifest) if manifest else None,
@@ -519,7 +528,7 @@ def _print_summary(report: dict[str, Any], out_dir: Path) -> None:
         f"  examples (blocks of {report['block_chars']} characters or less): train={c['train']} "
         f"val={c['val']} test={c['test']}; {c['blocks_without_rows']} blocks of text have no rows; "
         f"{c['table_blocks_without_rows']} blocks with a table but no rows are not used; "
-        f"system prompt: {report['prompt']}"
+        f"system prompt: {report['prompt']}; format: {report['output_format']}"
     )
     print(
         f"  TSVs joined by citation: {c['joined_by_citation']}; parsed files with the same text: "
@@ -587,6 +596,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="the system prompt (schema.SYSTEM_PROMPTS, default: %(default)s). The training records it.",
     )
     ap.add_argument(
+        "--format",
+        choices=OUTPUT_FORMATS,
+        default=DEFAULT_FORMAT,
+        help="the output format of the model (rowformat.py, default: %(default)s). The training records it.",
+    )
+    ap.add_argument(
         "--keep-all-cells",
         action="store_true",
         help="keep the label cells that are not in the block of the row (default: empty them, see "
@@ -628,6 +643,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         prompt=args.prompt,
         two_step=args.two_step,
         keep_all_cells=args.keep_all_cells,
+        output_format=args.format,
     )
     _print_summary(report, args.out_dir)
 
