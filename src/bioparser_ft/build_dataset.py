@@ -20,7 +20,9 @@ Per article (one parsed PDF + all TSVs linked to it) this
    target with only the header: the model learns to write no rows for the introduction or the
    discussion. A block with a table but without label rows is not used: possibly the curator did
    not label that table (e.g. the 67 appendix blocks of a compilation without labels),
-6. serialises the target in the model TSV dialect (tsv.to_model_tsv),
+6. serialises the target in the key=value format of the model (rowformat.to_model_text). With
+   --two-step, each block also gets a step-1 example (the taxa and their traits), and the records
+   example gets the gold list of step 1 after the article,
 7. assigns train/val/test by a hash of the citation, so multi-file papers
    (e.g. "Abraham et al., 2022" + "... part 2") never straddle splits and adding
    new papers later does not reshuffle existing ones. All the blocks of an article are
@@ -45,8 +47,16 @@ from .blocks import DEFAULT_BLOCK_CHARS, article_head, assign_rows, has_table, i
 from .coverage import label_coverage, numbers_in, row_support
 from .linking import Pair, link
 from .markdown import clean_markdown
-from .schema import DEFAULT_PROMPT, MODEL_COLUMNS, PROMPT_VERSION, SYSTEM_PROMPTS, block_messages
-from .tsv import Record, read_ets_tsv, to_model_tsv
+from .rowformat import to_model_text, traits_text
+from .schema import (
+    DEFAULT_PROMPT,
+    MODEL_COLUMNS,
+    PROMPT_VERSION,
+    SYSTEM_PROMPTS,
+    block_messages,
+    traits_messages,
+)
+from .tsv import Record, read_ets_tsv
 
 SPLITS = ("train", "val", "test")
 MIN_VALUES_TO_JUDGE = 5  # distinct labelled numbers needed before value coverage decides
@@ -175,6 +185,7 @@ def build(
     fold: int = 0,
     block_chars: int = DEFAULT_BLOCK_CHARS,
     prompt: str = DEFAULT_PROMPT,
+    two_step: bool = False,
 ) -> dict[str, Any]:
     if prompt not in SYSTEM_PROMPTS:
         raise ValueError(f"unknown prompt {prompt!r}; use one of {sorted(SYSTEM_PROMPTS)}")
@@ -367,9 +378,32 @@ def build(
         for part, (block, block_rows) in enumerate(zip(blocks, rows_of_block, strict=True), start=1):
             if not block_rows and has_table(block):
                 continue  # Possibly a table that the curator did not label. The part numbers stay.
+            block_id = example_id if len(blocks) == 1 else f"{example_id}#{part}"
+            where: dict[str, Any] = {"block": block, "part": part, "parts": len(blocks), "head": head}
+            if two_step:
+                # Step 1: the taxa and the traits. Step 2 gets the gold list (at inference: the list
+                # that the model wrote in step 1).
+                rows_by_split[split].append(
+                    {
+                        "id": f"{block_id}:traits",
+                        "task": "traits",
+                        "article_id": example_id,
+                        "part": part,
+                        "parts": len(blocks),
+                        "split": split,
+                        "prompt_version": PROMPT_VERSION,
+                        "prompt": prompt,
+                        "two_step": True,
+                        "block_chars": block_chars,
+                        "n_rows": len(block_rows),
+                        "messages": traits_messages(**where, target=traits_text(block_rows)),
+                    }
+                )
             rows_by_split[split].append(
                 {
-                    "id": example_id if len(blocks) == 1 else f"{example_id}#{part}",
+                    "id": block_id,
+                    "task": "records",
+                    "two_step": two_step,
                     "article_id": example_id,
                     "part": part,
                     "parts": len(blocks),
@@ -383,12 +417,10 @@ def build(
                     "n_rows": len(block_rows),
                     "value_coverage": cov.value_ratio,
                     "messages": block_messages(
-                        block,
-                        to_model_tsv(block_rows),
-                        part=part,
-                        parts=len(blocks),
-                        head=head,
+                        **where,
+                        target=to_model_text(block_rows),
                         prompt=prompt,
+                        traits=traits_text(block_rows) if two_step else None,
                     ),
                 }
             )
@@ -396,7 +428,8 @@ def build(
     out_dir.mkdir(parents=True, exist_ok=True)
     for split, rows in rows_by_split.items():
         with (out_dir / f"{split}.jsonl").open("w", encoding="utf-8") as fh:
-            for row in sorted(rows, key=lambda r: (r["article_id"], r["part"])):
+            # Step 1 of a block before its step 2: inference needs the list of step 1
+            for row in sorted(rows, key=lambda r: (r["article_id"], r["part"], r["task"] != "traits")):
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
     excluded = [i for i in infos if i.excluded_reason]
@@ -404,6 +437,7 @@ def build(
     report = {
         "prompt_version": PROMPT_VERSION,
         "prompt": prompt,
+        "two_step": two_step,
         "block_chars": block_chars,
         "manifest": str(manifest) if manifest else None,
         "folds": {"folds": folds, "fold": fold} if folds else None,
@@ -514,6 +548,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=DEFAULT_PROMPT,
         help="the system prompt (schema.SYSTEM_PROMPTS, default: %(default)s). The training records it.",
     )
+    ap.add_argument(
+        "--two-step",
+        action="store_true",
+        help="two examples for each block: first the taxa and their traits, then the records with that "
+        "list after the article. Inference then generates the two steps.",
+    )
     ap.add_argument("--salt", default="bioparser-split-v1", help="change only to draw a new split")
     ap.add_argument(
         "--folds",
@@ -542,6 +582,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         fold=args.fold,
         block_chars=args.block_chars,
         prompt=args.prompt,
+        two_step=args.two_step,
     )
     _print_summary(report, args.out_dir)
 

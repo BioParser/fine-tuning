@@ -9,7 +9,8 @@ from types import SimpleNamespace
 import pytest
 
 from bioparser_ft.infer import base_model_of_adapter, check_base_model, check_prompt_version
-from bioparser_ft.schema import MODEL_COLUMNS, PROMPT_VERSION, build_messages
+from bioparser_ft.rowformat import to_model_text
+from bioparser_ft.schema import PROMPT_VERSION, build_messages
 
 
 def test_check_prompt_version(tmp_path: Path) -> None:
@@ -46,11 +47,7 @@ def test_predict_dataset_shows_running_metrics(
     """The GPU parts are stubs: the test examines the loop, the output file and the metrics."""
     from bioparser_ft import infer
 
-    gold = (
-        "\t".join(MODEL_COLUMNS)
-        + "\n"
-        + "\t".join("1.5" if c == "verbatimTraitValue" else "" for c in MODEL_COLUMNS)
-    )
+    gold = to_model_text([{"verbatimTraitValue": "1.5"}])
     ds = tmp_path / "test.jsonl"
     rows = [
         {"id": "right", "messages": build_messages("x", gold)},

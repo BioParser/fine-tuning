@@ -12,17 +12,10 @@ pytest.importorskip("transformers")
 pytest.importorskip("tokenizers")
 
 from bioparser_ft.callbacks import ExtractionMetricsCallback  # noqa: E402
-from bioparser_ft.schema import MODEL_COLUMNS, SYSTEM_PROMPT, build_messages  # noqa: E402
+from bioparser_ft.rowformat import to_model_text  # noqa: E402
+from bioparser_ft.schema import SYSTEM_PROMPT, build_messages  # noqa: E402
 
-GOLD = "\n".join(
-    [
-        "\t".join(MODEL_COLUMNS),
-        "\t".join(
-            {"verbatimScientificName": "Mus spretus", "verbatimTraitValue": "66.2"}.get(c, "")
-            for c in MODEL_COLUMNS
-        ),
-    ]
-)
+GOLD = to_model_text([{"verbatimScientificName": "Mus spretus", "verbatimTraitValue": "66.2"}])
 
 
 def _tokenizer() -> Any:

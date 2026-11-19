@@ -10,7 +10,8 @@ from bioparser_ft.postprocess import (
     records_from_json,
     to_ets_records,
 )
-from bioparser_ft.schema import ETS_COLUMNS, MODEL_COLUMNS
+from bioparser_ft.rowformat import to_model_text
+from bioparser_ft.schema import ETS_COLUMNS
 
 
 @pytest.mark.parametrize(
@@ -51,9 +52,7 @@ def test_expand_abbreviated_genera() -> None:
 
 
 def _model_output(*rows: dict[str, str]) -> str:
-    lines = ["\t".join(MODEL_COLUMNS)]
-    lines += ["\t".join(r.get(c, "") for c in MODEL_COLUMNS) for r in rows]
-    return "\n".join(lines)
+    return to_model_text(rows)
 
 
 def test_to_ets_records_fills_deterministic_columns() -> None:

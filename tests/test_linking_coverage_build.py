@@ -18,8 +18,9 @@ from bioparser_ft.build_dataset import assign_split, build
 from bioparser_ft.coverage import label_coverage, numbers_in, row_support
 from bioparser_ft.linking import MarkdownSource, discover_markdown, link, paper_key
 from bioparser_ft.markdown import clean_markdown
-from bioparser_ft.schema import ETS_COLUMNS, MODEL_HEADER, SYSTEM_PROMPT
-from bioparser_ft.tsv import normalize_record, parse_model_tsv
+from bioparser_ft.rowformat import parse_model_text
+from bioparser_ft.schema import ETS_COLUMNS, SYSTEM_PROMPT
+from bioparser_ft.tsv import normalize_record
 
 
 def test_paper_key_normalisation() -> None:
@@ -110,8 +111,8 @@ def test_build_end_to_end(ets_dir: Path, parsed_dir: Path, manifest: Path, tmp_p
     system, user, assistant = doe["messages"]
     assert system["content"] == SYSTEM_PROMPT
     assert user["content"].startswith("<article>") and "![](" not in user["content"]  # images dropped
-    assert assistant["content"].split("\n")[0] == MODEL_HEADER
-    assert len(parse_model_tsv(assistant["content"]).records) == 3 == doe["n_rows"]
+    assert assistant["content"].startswith("ref=")
+    assert len(parse_model_text(assistant["content"]).records) == 3 == doe["n_rows"]
 
 
 def test_split_is_stable_and_grouped() -> None:
@@ -206,7 +207,7 @@ def test_build_aligns_the_labels_with_the_text(ets_dir: Path, parsed_dir: Path, 
     assert any("2 citations for one article" in w for w in smith["warnings"])
     assert (smith["duplicate_rows"], smith["unsupported_rows"], smith["n_rows"]) == (3, 1, 2)
     train = [json.loads(line) for line in (out / "train.jsonl").read_text(encoding="utf-8").splitlines()]
-    target = parse_model_tsv(next(r for r in train if r["id"] == "smith, 2021")["messages"][-1]["content"])
+    target = parse_model_text(next(r for r in train if r["id"] == "smith, 2021")["messages"][-1]["content"])
     assert {r["references"] for r in target.records} == {paper_b_rows()[0][0]}
     assert "71.9" not in {r["verbatimTraitValue"] for r in target.records}
 

@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .schema import MODEL_HEADER, SYSTEM_PROMPT
+from .schema import NO_RECORDS, OUTPUT_KEYS, SYSTEM_PROMPT
 
 NO_THINK_PREFIX = "<think>\n\n</think>\n\n"
 OPEN_THINK = "<think>\n"
@@ -121,8 +121,8 @@ def check_label_masking(dataset: Any, processing_class: Any, n: int = 3) -> list
     for i in range(min(n, len(dataset))):
         kept = [t for t in dataset[i]["labels"] if t != -100]
         decoded = tok.decode(kept)
-        if MODEL_HEADER not in decoded:
-            problems.append(f"example {i}: TSV header is not in the trained span")
+        if not any(f"{k}=" in decoded for k in OUTPUT_KEYS.values()) and NO_RECORDS not in decoded:
+            problems.append(f"example {i}: no records are in the trained span")
         if SYSTEM_PROMPT[:60] in decoded or "<article" in decoded:
             problems.append(f"example {i}: prompt tokens are being trained")
     return problems

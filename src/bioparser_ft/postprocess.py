@@ -1,4 +1,4 @@
-"""Model TSV -> ETS records (JSON-ready dicts) for the FastAPI service. Stdlib only.
+"""Model output (rowformat key=value records) -> ETS records (JSON-ready dicts) for the FastAPI service. Stdlib only.
 
 Typical use in the API::
 
@@ -22,8 +22,9 @@ import re
 from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
 
+from .rowformat import parse_model_text
 from .schema import CONSTANT_COLUMNS, ETS_COLUMNS
-from .tsv import Record, canonicalize, parse_model_tsv
+from .tsv import Record, canonicalize
 
 _PARENTHESES = re.compile(r"\([^)]*\)")  # "(Subgenus)" or "(Linnaeus, 1758)"
 _QUALIFIERS = frozenset({"cf.", "cf", "aff.", "aff", "nr.", "nr", "?"})
@@ -150,7 +151,7 @@ def block_outputs_to_ets_records(
     warnings: list[str] = []
     rows: list[Record] = []
     for part, (output, complete) in enumerate(zip(outputs, completes, strict=True), start=1):
-        parsed = parse_model_tsv(output, complete=complete)
+        parsed = parse_model_text(output, complete=complete)
         prefix = f"part {part}: " if len(outputs) > 1 else ""
         warnings += [prefix + w for w in parsed.warnings]
         rows += parsed.records

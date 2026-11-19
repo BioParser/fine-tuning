@@ -14,6 +14,7 @@ from bioparser_ft.chat import (
     render_training_text,
 )
 from bioparser_ft.evaluate import aggregate, evaluate_files, scalar_metrics, score_document
+from bioparser_ft.rowformat import to_model_text
 from bioparser_ft.schema import MODEL_COLUMNS, build_messages
 
 
@@ -78,7 +79,7 @@ def test_scores_survive_extreme_numbers() -> None:
 
 
 def test_evaluate_files(tmp_path: Path) -> None:
-    tsv = "\n".join(["\t".join(MODEL_COLUMNS)] + ["\t".join(r[c] for c in MODEL_COLUMNS) for r in GOLD])
+    tsv = to_model_text(GOLD)
     ds = tmp_path / "test.jsonl"
     ds.write_text(json.dumps({"id": "p1", "messages": build_messages("x", tsv)}) + "\n", encoding="utf-8")
     preds = tmp_path / "preds.jsonl"
@@ -88,7 +89,7 @@ def test_evaluate_files(tmp_path: Path) -> None:
 
 
 def _gold_tsv() -> str:
-    return "\n".join(["\t".join(MODEL_COLUMNS)] + ["\t".join(r[c] for c in MODEL_COLUMNS) for r in GOLD])
+    return to_model_text(GOLD)
 
 
 def _write_jsonl(path: Path, rows: list[dict[str, object]]) -> Path:

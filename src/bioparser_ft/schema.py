@@ -13,13 +13,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from types import MappingProxyType
+from typing import Any
 
 # v2: clean_markdown removes the references and the back matter, and joins the digits in formulas.
 # The model writes DITTO for a text cell that repeats the cell above.
 # v3: a long article is split into blocks (blocks.py), and the labels of a block are the rows of its
 # values. clean_markdown also removes the reference lists without a heading. The system prompt is
 # one of SYSTEM_PROMPTS.
-PROMPT_VERSION = "ets-tsv-v3"
+# v4: the model writes key=value fields (rowformat.py), not a TSV with 19 positions: 55% of the
+# generated v3 rows had a wrong number of TABs. Optional two steps: first the traits, then the records.
+PROMPT_VERSION = "ets-v4"
 
 # Column order of the client's ETS TSV exports (identical header in all delivered files).
 ETS_COLUMNS: tuple[str, ...] = (
@@ -174,18 +177,46 @@ FIELD_DEFINITIONS: Mapping[str, str] = MappingProxyType(
 
 assert set(FIELD_DEFINITIONS) == set(MODEL_COLUMNS), "every generated column needs a definition"
 
-MODEL_HEADER = "\t".join(MODEL_COLUMNS)
+MODEL_HEADER = "\t".join(MODEL_COLUMNS)  # The header of the TSV dialect (tsv.to_model_tsv)
+
+# The keys of the output format (rowformat.py), in the order of MODEL_COLUMNS. Short keys: each
+# line of the output repeats them.
+OUTPUT_KEYS: Mapping[str, str] = MappingProxyType(
+    {
+        "references": "ref",
+        "verbatimScientificName": "taxon",
+        "taxonRank": "rank",
+        "verbatimTraitName": "trait",
+        "verbatimTraitUnit": "unit",
+        "individualCount": "n",
+        "measurementValue_min": "min",
+        "measurementValue_max": "max",
+        "dispersion": "disp",
+        "statisticalMethod": "stat",
+        "verbatimTraitValue": "value",
+        "sex": "sex",
+        "lifeStage": "stage",
+        "measurementMethod": "method",
+        "measurementRemarks": "remarks",
+        "measurementAccuracy": "accuracy",
+        "measurementDeterminedBy": "by",
+        "verbatimLocality": "locality",
+        "associatedReferences": "source",
+    }
+)
+assert tuple(OUTPUT_KEYS) == MODEL_COLUMNS, "one key for each generated column, in the same order"
+NO_RECORDS = "no records"  # The output for a block without measurements
 
 _TASK = (
     "You are BioParser. Extract every trait measurement reported in the scientific "
-    "article (Markdown converted from a PDF) into a TSV table.\n"
+    "article (Markdown converted from a PDF) as records.\n"
 )
 # The model gets a long article in blocks (blocks.py). The blocks after the first start with the
 # head of the article.
 _PARTS_RULE = (
     '- A long article comes in parts, for example <article part="2/5">. A part after the first '
     "starts with the title and the authors of the article, then [...]. Extract only the "
-    "measurements in this part. If this part has no measurements, write only the header.\n"
+    f"measurements in this part. If this part has no measurements, write only: {NO_RECORDS}\n"
 )
 # Rules from the labels of the client. The labels copy the values. They do not calculate them.
 _GUIDANCE = (
@@ -193,41 +224,47 @@ _GUIDANCE = (
     "Extraction rules:\n"
     "- Copy each number exactly as the article writes it. Do not convert units, round or "
     "calculate values.\n"
-    '- "mean ± SD (n)" -> verbatimTraitValue, dispersion, statisticalMethod and individualCount. '
-    '"min–max" -> measurementValue_min and measurementValue_max.\n'
-    "- Also extract the values that the article cites from other sources, with the source in "
-    "associatedReferences.\n"
+    '- "mean ± SD (n)" -> value, disp, stat and n. "min–max" -> min and max.\n'
+    "- Also extract the values that the article cites from other sources, with the source in source.\n"
     "- Measurements only: no statistics such as P values, correlations or model coefficients.\n"
+)
+_TRAITS_RULE = (
+    "- After the article, <traits> lists the taxa and the traits of this part, one taxon on each "
+    "line. Write the records of these traits.\n"
 )
 
 
 def _output_rules() -> str:
+    numbers = ", ".join(OUTPUT_KEYS[c] for c in NUMBER_COLUMNS)
     return (
         "\n"
         "Output rules:\n"
-        f"- The first line is exactly this header ({len(MODEL_COLUMNS)} tab-separated columns):\n"
-        f"{MODEL_HEADER}\n"
-        "- Then one line per record: one taxon, one trait, one reported value group "
+        "- One line per record: one taxon, one trait, one reported value group "
         "(e.g. per sex, life stage or locality as reported).\n"
-        "- Separate cells with one TAB. Never put a TAB or line break inside a cell. "
-        "Leave a cell empty when the article does not state it.\n"
-        f"- When a cell has the same value as the cell above, write only {DITTO} in it. Not in the "
-        f"columns {', '.join(NUMBER_COLUMNS)}: write each number in full.\n"
+        "- Write each field that has a value as key=value, and separate the fields with one TAB. "
+        "Leave out a field when the article does not state it. Use the keys in this order:\n"
+        f"{' '.join(OUTPUT_KEYS.values())}\n"
+        "- Never put a TAB or a line break inside a value.\n"
+        f"- Write ref on the first line only. When a text field has the same value as in the line "
+        f"above, write key={DITTO}. Not for {numbers}: write each number in full.\n"
         f"{_PARTS_RULE}"
-        "- Output only the TSV: no Markdown, no code fences, no comments.\n"
+        "- Output only the records: no Markdown, no code fences, no comments.\n"
     )
 
 
 def _definitions() -> str:
-    return "\nColumns:\n" + "\n".join(f"- {col}: {FIELD_DEFINITIONS[col]}" for col in MODEL_COLUMNS)
+    return "\nKeys:\n" + "\n".join(
+        f"- {OUTPUT_KEYS[col]} ({col}): {FIELD_DEFINITIONS[col]}" for col in MODEL_COLUMNS
+    )
 
 
 # The system prompts that bioparser-build-dataset --prompt can use. The training records the name
 # (bioparser_ft.json), and inference uses the prompt of the training. scripts/compare_prompts.py
 # compares them.
-#   full:    the task, the output rules and a definition of each column (the prompt of v2)
-#   compact: the task and the output rules. After the fine-tuning, the model knows the columns from
-#            the labels, and each example is approximately 600 tokens shorter.
+#   full:    the task, the output rules and a definition of each key
+#   compact: the task and the output rules. After the fine-tuning, the model knows the keys from
+#            the labels, and each example is approximately 500 tokens shorter. With dataset v3,
+#            compact gave a better cell F1 than full (0.067 and 0.050, 4B, 2 epochs).
 #   guided:  full, and the extraction rules of the labels (copy, do not calculate)
 SYSTEM_PROMPTS: Mapping[str, str] = MappingProxyType(
     {
@@ -236,15 +273,33 @@ SYSTEM_PROMPTS: Mapping[str, str] = MappingProxyType(
         "guided": _TASK + _output_rules() + _GUIDANCE + _definitions(),
     }
 )
-DEFAULT_PROMPT = "full"
+DEFAULT_PROMPT = "compact"
 SYSTEM_PROMPT: str = SYSTEM_PROMPTS[DEFAULT_PROMPT]
 
+# Two steps (build_dataset --two-step): first the model lists the taxa and the traits of the block,
+# then it writes the records with that list after the article (step 2 uses the prompt + _TRAITS_RULE).
+TRAITS_PROMPT = (
+    "You are BioParser. List every taxon with trait measurements in the scientific article "
+    "(Markdown converted from a PDF), and the measured traits of each taxon.\n"
+    "\n"
+    "Output rules:\n"
+    "- One line per taxon: taxon=<full scientific name><TAB>traits=<trait>; <trait>; ...\n"
+    "- Write each trait name as the article writes it, with its abbreviation, e.g. "
+    '"Forearm length (FA)".\n'
+    f"{_PARTS_RULE}"
+    "- Output only these lines."
+)
 
-def system_prompt(name: str = DEFAULT_PROMPT) -> str:
+
+def system_prompt(name: str = DEFAULT_PROMPT, *, two_step: bool = False) -> str:
+    """The system prompt of the records. two_step: the user message also has the <traits> list."""
     try:
-        return SYSTEM_PROMPTS[name]
+        prompt = SYSTEM_PROMPTS[name]
     except KeyError:
         raise ValueError(f"unknown system prompt {name!r}; use one of {sorted(SYSTEM_PROMPTS)}") from None
+    if two_step:
+        prompt = prompt.replace(_PARTS_RULE, _PARTS_RULE + _TRAITS_RULE)
+    return prompt
 
 
 def user_message(markdown: str, *, part: int = 1, parts: int = 1, head: str = "") -> str:
@@ -262,45 +317,64 @@ def user_message(markdown: str, *, part: int = 1, parts: int = 1, head: str = ""
 
 
 def build_messages(
-    markdown: str, target_tsv: str | None = None, *, prompt: str = DEFAULT_PROMPT
+    markdown: str, target: str | None = None, *, prompt: str = DEFAULT_PROMPT
 ) -> list[dict[str, str]]:
     """Chat messages for a whole article in one block; add the assistant turn for training examples.
 
     Applies markdown.clean_markdown, so training, offline inference and the FastAPI
     service cannot diverge on input preprocessing. For an article that can be longer than one
-    block, use article_messages().
+    block, use article_blocks().
     """
     from .markdown import clean_markdown  # local import keeps schema import-light
 
-    return block_messages(clean_markdown(markdown), target_tsv, prompt=prompt)
+    return block_messages(clean_markdown(markdown), target, prompt=prompt)
 
 
 def block_messages(
     block: str,
-    target_tsv: str | None = None,
+    target: str | None = None,
     *,
     part: int = 1,
     parts: int = 1,
     head: str = "",
     prompt: str = DEFAULT_PROMPT,
+    traits: str | None = None,
 ) -> list[dict[str, str]]:
-    """Chat messages for one block of cleaned text (see user_message for part, parts and head)."""
+    """Chat messages of the records of one block of cleaned text (see user_message).
+
+    traits: the list of step 1 of two steps (traits_messages). It follows the article in <traits>.
+    target: the records (rowformat.to_model_text), for a training example.
+    """
+    user = user_message(block, part=part, parts=parts, head=head)
+    if traits is not None:
+        user += f"\n<traits>\n{traits.strip()}\n</traits>"
     messages = [
-        {"role": "system", "content": system_prompt(prompt)},
-        {"role": "user", "content": user_message(block, part=part, parts=parts, head=head)},
+        {"role": "system", "content": system_prompt(prompt, two_step=traits is not None)},
+        {"role": "user", "content": user},
     ]
-    if target_tsv is not None:
-        messages.append({"role": "assistant", "content": target_tsv})
+    if target is not None:
+        messages.append({"role": "assistant", "content": target})
     return messages
 
 
-def article_messages(
-    markdown: str, *, block_chars: int | None = None, prompt: str = DEFAULT_PROMPT
-) -> list[list[dict[str, str]]]:
-    """The chat messages of each block of a parsed article, for inference (no assistant turn).
+def traits_messages(
+    block: str, target: str | None = None, *, part: int = 1, parts: int = 1, head: str = ""
+) -> list[dict[str, str]]:
+    """Chat messages of step 1 of two steps: the taxa and the traits of the block (rowformat.traits_text)."""
+    messages = [
+        {"role": "system", "content": TRAITS_PROMPT},
+        {"role": "user", "content": user_message(block, part=part, parts=parts, head=head)},
+    ]
+    if target is not None:
+        messages.append({"role": "assistant", "content": target})
+    return messages
 
-    Cleans the text one time and splits it as bioparser-build-dataset does. Use the block_chars and
-    the prompt of the training (infer.read_training_metadata).
+
+def article_blocks(markdown: str, *, block_chars: int | None = None) -> list[dict[str, Any]]:
+    """The blocks of a parsed article, as bioparser-build-dataset makes them, for inference.
+
+    Each item has the keys block, part, parts and head: the arguments of block_messages and
+    traits_messages. Cleans the text one time. Use the block_chars of the training.
     """
     from .blocks import DEFAULT_BLOCK_CHARS, article_head, split_blocks
     from .markdown import clean_markdown
@@ -309,6 +383,12 @@ def article_messages(
     blocks = split_blocks(text, block_chars or DEFAULT_BLOCK_CHARS) or [""]
     head = article_head(text) if len(blocks) > 1 else ""
     return [
-        block_messages(b, part=i, parts=len(blocks), head=head, prompt=prompt)
-        for i, b in enumerate(blocks, start=1)
+        {"block": b, "part": i, "parts": len(blocks), "head": head} for i, b in enumerate(blocks, start=1)
     ]
+
+
+def article_messages(
+    markdown: str, *, block_chars: int | None = None, prompt: str = DEFAULT_PROMPT
+) -> list[list[dict[str, str]]]:
+    """The chat messages of the records of each block of a parsed article (one step, no assistant turn)."""
+    return [block_messages(**b, prompt=prompt) for b in article_blocks(markdown, block_chars=block_chars)]

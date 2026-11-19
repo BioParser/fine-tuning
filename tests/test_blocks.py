@@ -11,10 +11,14 @@ from conftest import CITATION_A, ets_row, write_ets
 
 from bioparser_ft.blocks import TABLE_WEIGHT, article_head, assign_rows, has_table, in_block, split_blocks
 from bioparser_ft.build_dataset import build
+from bioparser_ft.evaluate import gold_tsv
+from bioparser_ft.infer import with_traits
 from bioparser_ft.markdown import clean_markdown, remove_reference_runs
 from bioparser_ft.postprocess import block_outputs_to_ets_records
+from bioparser_ft.rowformat import parse_model_text, to_model_text, traits_text
 from bioparser_ft.schema import (
-    MODEL_HEADER,
+    NO_RECORDS,
+    OUTPUT_KEYS,
     SYSTEM_PROMPTS,
     article_messages,
     build_messages,
@@ -22,7 +26,6 @@ from bioparser_ft.schema import (
     user_message,
 )
 from bioparser_ft.train import prompt_settings
-from bioparser_ft.tsv import parse_model_tsv
 
 PARAGRAPH = (
     "The bats were caught with mist nets in the dry season of the year. " * 15
@@ -143,9 +146,13 @@ def test_user_message_of_the_parts() -> None:
 def test_system_prompts() -> None:
     assert set(SYSTEM_PROMPTS) == {"full", "compact", "guided"}
     for prompt in SYSTEM_PROMPTS.values():
-        assert MODEL_HEADER in prompt and "part" in prompt
+        assert " ".join(OUTPUT_KEYS.values()) in prompt and "part" in prompt and NO_RECORDS in prompt
     assert len(SYSTEM_PROMPTS["compact"]) < len(SYSTEM_PROMPTS["full"]) < len(SYSTEM_PROMPTS["guided"])
-    assert "verbatimLocality: sampling locality" not in SYSTEM_PROMPTS["compact"]
+    assert "locality (verbatimLocality): sampling locality" in SYSTEM_PROMPTS["full"]
+    assert "sampling locality" not in SYSTEM_PROMPTS["compact"]
+    assert (
+        "<traits>" in system_prompt("compact", two_step=True) and "<traits>" not in SYSTEM_PROMPTS["compact"]
+    )
     assert build_messages("x", prompt="compact")[0]["content"] == SYSTEM_PROMPTS["compact"]
     with pytest.raises(ValueError, match="unknown system prompt"):
         system_prompt("nope")
@@ -165,16 +172,8 @@ def test_article_messages_split_the_cleaned_text() -> None:
 
 
 def test_block_outputs_are_parsed_separately() -> None:
-    header = MODEL_HEADER
-    cols = header.split("\t")
-
-    def row(**cells: str) -> str:
-        return "\t".join(cells.get(c, "") for c in cols)
-
-    first = "\n".join(
-        [header, row(references="Doe 2020", verbatimScientificName="Myotis ater", verbatimTraitValue="37.4")]
-    )
-    second = "\n".join([header, row(verbatimScientificName='"', verbatimTraitValue="66.2")])
+    first = "ref=Doe 2020\ttaxon=Myotis ater\tvalue=37.4"
+    second = 'taxon="\tvalue=66.2'  # A DITTO in the first line of a block has no line above
     result = block_outputs_to_ets_records([first, second], [True, True])
     assert [r["verbatimScientificName"] for r in result.records] == ["Myotis ater", ""]  # No DITTO across
     assert {r["references"] for r in result.records} == {"Doe 2020"}
@@ -185,8 +184,9 @@ def test_block_outputs_are_parsed_separately() -> None:
 
 
 def test_prompt_settings_of_the_dataset() -> None:
-    assert prompt_settings([{"prompt": "compact", "block_chars": 9000}] * 2) == ("compact", 9000)
-    assert prompt_settings([{}]) == ("full", 36_000)  # A row without the keys: the defaults
+    rows = [{"prompt": "full", "block_chars": 9000, "two_step": True}] * 2
+    assert prompt_settings(rows) == ("full", 9000, True)
+    assert prompt_settings([{}]) == ("compact", 36_000, False)  # A row without the keys: the defaults
     with pytest.raises(ValueError, match="different prompts"):
         prompt_settings([{"prompt": "compact"}, {"prompt": "full"}])
 
@@ -248,9 +248,9 @@ def test_build_writes_one_example_for_each_block(tmp_path: Path) -> None:
     assert report["counts"]["train"] == 2 and report["counts"]["train_articles"] == 1
     assert all(e["prompt"] == "compact" and e["block_chars"] == 5_000 for e in examples)
     first, second = (e["messages"] for e in examples)
-    assert first[2]["content"] == MODEL_HEADER  # No measurement in the introduction: only the header
+    assert first[2]["content"] == NO_RECORDS  # No measurement in the introduction
     assert second[1]["content"].startswith('<article part="2/3">\n# Bats of Somewhere')
-    (record,) = parse_model_tsv(second[2]["content"]).records
+    (record,) = parse_model_text(second[2]["content"]).records
     assert record["verbatimTraitValue"] == "37.42" and record["references"] == CITATION_A
     # The examples are the messages that inference makes for the same article
     assert [e["messages"][:2] for e in examples] == article_messages(
@@ -291,3 +291,65 @@ def test_build_removes_rows_whose_taxon_is_not_in_their_block(tmp_path: Path) ->
     kept = build(ets_dir, parsed, tmp_path / "out2", val_fraction=0, test_fraction=0, block_chars=5_000,
                  keep_unsupported_rows=True)  # fmt: skip
     assert kept["examples"][0]["n_rows"] == 2
+
+
+def test_the_records_format_has_no_positions() -> None:
+    records = [
+        {"references": "Doe 2020", "verbatimScientificName": "Myotis ater", "verbatimTraitName": "FA",
+         "verbatimTraitValue": "37.4", "verbatimLocality": "Cave X"},
+        {"references": "Doe 2020", "verbatimScientificName": "Myotis ater", "verbatimTraitName": "Mass",
+         "verbatimTraitValue": "5.8", "verbatimLocality": "Cave X"},
+    ]  # fmt: skip
+    text = to_model_text(records)
+    assert text == (
+        "ref=Doe 2020\ttaxon=Myotis ater\ttrait=FA\tvalue=37.4\tlocality=Cave X\n"
+        'taxon="\ttrait=Mass\tvalue=5.8\tlocality="'
+    )
+    parsed = parse_model_text(text).records
+    assert [{k: v for k, v in r.items() if v} for r in parsed] == records
+    assert to_model_text([]) == NO_RECORDS and parse_model_text(NO_RECORDS).records == []
+    # A missing field or a field in another order does not move the other values
+    odd = parse_model_text("value=1.5\ttaxon=Mus spretus\tbogus\tcolour=red")
+    (rec,) = odd.records
+    assert rec["verbatimTraitValue"] == "1.5" and rec["verbatimScientificName"] == "Mus spretus"
+    assert len(odd.warnings) == 2 and odd.malformed_rows == 2
+    cut = parse_model_text("taxon=A\tvalue=1.5\ntaxon=B\tval", complete=False)
+    assert [r["verbatimScientificName"] for r in cut.records] == ["A"]
+
+
+def test_traits_text_lists_each_taxon_with_its_traits() -> None:
+    records = [
+        {"verbatimScientificName": "Myotis ater", "verbatimTraitName": "FA"},
+        {"verbatimScientificName": "Mus spretus", "verbatimTraitName": "HB; T"},
+        {"verbatimScientificName": "Myotis ater", "verbatimTraitName": "Mass"},
+        {"verbatimScientificName": "Myotis ater", "verbatimTraitName": "FA"},
+    ]
+    assert traits_text(records) == "taxon=Myotis ater\ttraits=FA; Mass\ntaxon=Mus spretus\ttraits=HB, T"
+    assert traits_text([]) == NO_RECORDS
+
+
+def test_build_two_steps(tmp_path: Path) -> None:
+    ets_dir, parsed = tmp_path / "ets", tmp_path / "parsed"
+    ets_dir.mkdir()
+    parsed.mkdir()
+    (parsed / "Doe and Roe, 2020.md").write_text(_long_markdown(), encoding="utf-8")
+    row = ets_row(references=CITATION_A, verbatimScientificName="Myotis ater", verbatimTraitName="FA",
+                  verbatimTraitValue="37.42")  # fmt: skip
+    write_ets(ets_dir / "ETS_Doe and Roe, 2020.tsv", [row])
+    out = tmp_path / "out"
+    build(ets_dir, parsed, out, val_fraction=0, test_fraction=0, block_chars=5_000, two_step=True)
+    examples = [json.loads(line) for line in (out / "train.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [(e["id"], e["task"]) for e in examples] == [
+        ("doe and roe, 2020#1:traits", "traits"),
+        ("doe and roe, 2020#1", "records"),
+        ("doe and roe, 2020#2:traits", "traits"),
+        ("doe and roe, 2020#2", "records"),
+    ]
+    step1, step2 = examples[2]["messages"], examples[3]["messages"]
+    assert step1[2]["content"] == "taxon=Myotis ater\ttraits=FA"
+    assert step2[1]["content"].endswith("</article>\n<traits>\ntaxon=Myotis ater\ttraits=FA\n</traits>")
+    assert "<traits>" in step2[0]["content"] and step1[0]["content"] != step2[0]["content"]
+    assert gold_tsv(examples[2]) is None and gold_tsv(examples[3]) == step2[2]["content"]
+    assert with_traits(step2, "taxon=B\ttraits=X")[1]["content"].endswith(
+        "<traits>\ntaxon=B\ttraits=X\n</traits>"
+    )

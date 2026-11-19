@@ -36,8 +36,8 @@ from pathlib import Path
 from typing import Any
 
 from .coverage import VALUE_COLUMNS
+from .rowformat import parse_model_text
 from .schema import DOCUMENT_COLUMNS, MODEL_COLUMNS
-from .tsv import parse_model_tsv
 
 SCORED_COLUMNS = tuple(c for c in MODEL_COLUMNS if c not in DOCUMENT_COLUMNS)
 KEY_COLUMNS = ("verbatimScientificName", "verbatimTraitName")
@@ -139,7 +139,12 @@ def format_summary(summary: Mapping[str, Any]) -> str:
 
 
 def gold_tsv(example: Mapping[str, Any]) -> str | None:
-    """Return the gold TSV table of a dataset example, or None if it has no assistant turn."""
+    """Return the gold records of a dataset example, or None if it has no assistant turn.
+
+    None also for step 1 of two steps (task "traits"): its target is a list of traits, not records.
+    """
+    if example.get("task") == "traits":
+        return None
     messages = example.get("messages") or []
     if messages and messages[-1]["role"] == "assistant":
         content: str = messages[-1]["content"]
@@ -153,9 +158,9 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 
 def score_output(output: str, gold_tsv: str, *, complete: bool = True) -> dict[str, Any]:
-    """Counts for one generated TSV table and the gold TSV table of the same article."""
-    parsed = parse_model_tsv(output, complete=complete)
-    doc = score_document(parsed.records, parse_model_tsv(gold_tsv).records)
+    """Counts for the generated records and the gold records of the same block (rowformat)."""
+    parsed = parse_model_text(output, complete=complete)
+    doc = score_document(parsed.records, parse_model_text(gold_tsv).records)
     doc["complete"] = complete
     doc["parse_warnings"] = len(parsed.warnings)
     return doc
@@ -182,12 +187,14 @@ def evaluate_files(dataset: Path, predictions: Path) -> dict[str, Any]:
         raise ValueError(f"no prediction id in {predictions} is in {dataset}: examine the two files")
     per_doc = {}
     for ex_id, ex in gold.items():
+        if gold_tsv(ex) is None:
+            continue  # Step 1 of two steps, or no gold records
         pred = preds.get(ex_id, {"output": "", "complete": True})
         per_doc[ex_id] = score_output(
             pred["output"], ex["messages"][-1]["content"], complete=pred.get("complete", True)
         )
     summary = aggregate(list(per_doc.values()))
-    summary["missing_predictions"] = sorted(gold.keys() - preds.keys())
+    summary["missing_predictions"] = sorted(per_doc.keys() - preds.keys())
     summary["unknown_predictions"] = sorted(unknown)
     summary["duplicate_predictions"] = sorted(duplicates)
     summary["incomplete_generations"] = sum(not d["complete"] for d in per_doc.values())

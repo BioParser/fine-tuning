@@ -8,8 +8,11 @@
         --dataset data/processed/test.jsonl --out outputs/preds_test.jsonl
 
 With --markdown, the command splits a long article into blocks, as the dataset builder did for the
-training (blocks.py), writes the rows of each block, and joins them. It uses the system prompt and
-the block size that bioparser_ft.json of the model gives.
+training (blocks.py), writes the rows of each block, and joins them. It uses the system prompt, the
+block size and the steps that bioparser_ft.json of the model gives.
+
+With --dataset, a step-2 example of a two-step dataset gets the list that the model wrote in step 1,
+not the gold list of the dataset.
 
 With --dataset, each line is one block, and the command compares each prediction with the gold table of the example, if the
 example has one. It shows the metrics of the article and of all the articles until then. At the
@@ -31,7 +34,7 @@ from typing import Any
 from .blocks import DEFAULT_BLOCK_CHARS
 from .chat import render_prompt, text_tokenizer
 from .evaluate import aggregate, format_summary, gold_tsv, score_output
-from .schema import DEFAULT_PROMPT, PROMPT_VERSION, article_messages
+from .schema import DEFAULT_PROMPT, PROMPT_VERSION, article_blocks, block_messages, traits_messages
 
 log = logging.getLogger(__name__)
 
@@ -74,14 +77,18 @@ def check_prompt_version(model_path: str | Path) -> None:
         )
 
 
-def prompt_settings(model_path: str | Path) -> tuple[str, int]:
-    """Return the system prompt name and the block size of the training (bioparser_ft.json).
+def prompt_settings(model_path: str | Path) -> dict[str, Any]:
+    """Return the keyword arguments of generate_article for the model: prompt, block_chars, two_step.
 
-    The model must get the prompt and the blocks that it learned. A model folder without the file
-    (for example a Hub id) gets the defaults.
+    The model must get the prompt, the blocks and the steps that it learned (bioparser_ft.json). A
+    model folder without the file (for example a Hub id) gets the defaults.
     """
     meta = read_training_metadata(model_path) or {}
-    return meta.get("prompt", DEFAULT_PROMPT), int(meta.get("block_chars") or DEFAULT_BLOCK_CHARS)
+    return {
+        "prompt": meta.get("prompt", DEFAULT_PROMPT),
+        "block_chars": int(meta.get("block_chars") or DEFAULT_BLOCK_CHARS),
+        "two_step": bool(meta.get("two_step")),
+    }
 
 
 def base_model_of_adapter(model_path: str | Path) -> tuple[str, str] | None:
@@ -231,14 +238,39 @@ def generate_article(
     *,
     prompt: str = DEFAULT_PROMPT,
     block_chars: int = DEFAULT_BLOCK_CHARS,
+    two_step: bool = False,
     **kwargs: Any,
 ) -> list[Generation]:
-    """Write the TSV of each block of a parsed article. Use the prompt and block_chars of the
-    training (prompt_settings). postprocess.block_outputs_to_ets_records joins the outputs."""
-    return [
-        generate_from_messages(model, processor, messages, **kwargs)
-        for messages in article_messages(markdown, block_chars=block_chars, prompt=prompt)
-    ]
+    """Write the records of each block of a parsed article. Use the settings of the training
+    (prompt_settings). postprocess.block_outputs_to_ets_records joins the outputs.
+
+    two_step: for each block, first generate the list of taxa and traits, then the records with that
+    list after the article. The time of a Generation then includes step 1.
+    """
+    gens: list[Generation] = []
+    for where in article_blocks(markdown, block_chars=block_chars):
+        traits = None
+        if two_step:
+            step1 = generate_from_messages(model, processor, traits_messages(**where), **kwargs)
+            traits = step1.text
+        gen = generate_from_messages(
+            model, processor, block_messages(**where, prompt=prompt, traits=traits), **kwargs
+        )
+        if two_step:
+            gen.seconds += step1.seconds
+        gens.append(gen)
+    return gens
+
+
+def with_traits(messages: Sequence[dict[str, str]], traits: str) -> list[dict[str, str]]:
+    """Replace the <traits> list of a step-2 example of a dataset with the list that the model wrote."""
+    out = [dict(m) for m in messages if m["role"] != "assistant"]
+    user = out[1]["content"]
+    marker = "\n<traits>\n"
+    if marker not in user:
+        raise ValueError("the example has no <traits> list")
+    out[1]["content"] = user[: user.index(marker)] + f"{marker}{traits.strip()}\n</traits>"
+    return out
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -258,14 +290,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     model, processor = load_for_inference(args.model, max_seq_length=args.max_seq_length)
     kw = {"max_new_tokens": args.max_new_tokens, "max_seq_length": args.max_seq_length}
     if args.markdown:
-        prompt, block_chars = prompt_settings(args.model)
         gens = generate_article(
-            model,
-            processor,
-            args.markdown.read_text(encoding="utf-8"),
-            prompt=prompt,
-            block_chars=block_chars,
-            **kw,
+            model, processor, args.markdown.read_text(encoding="utf-8"), **prompt_settings(args.model), **kw
         )
         for i, gen in enumerate(gens, start=1):
             print(f"part {i}/{len(gens)}: {gen.new_tokens} tokens in {gen.seconds:.0f}s", file=sys.stderr)
@@ -283,12 +309,22 @@ def main(argv: Sequence[str] | None = None) -> None:
         ap.error("--out is required with --dataset")
     args.out.parent.mkdir(parents=True, exist_ok=True)
     scores: list[dict[str, Any]] = []  # One item for each example with a gold table
+    # Two steps: the list of step 1 of each block replaces the gold list in its step-2 example.
+    # build_dataset writes step 1 of a block before step 2.
+    traits_of_block: dict[str, str] = {}
     with args.dataset.open(encoding="utf-8") as fin, args.out.open("w", encoding="utf-8") as fout:
         for line in fin:
             if not line.strip():
                 continue
             ex = json.loads(line)
-            gen = generate_from_messages(model, processor, ex["messages"], **kw)
+            messages = ex["messages"]
+            if ex.get("two_step") and ex.get("task") == "records":
+                if ex["id"] not in traits_of_block:
+                    raise SystemExit(f"{ex['id']}: no step-1 example before it in {args.dataset}")
+                messages = with_traits(messages, traits_of_block[ex["id"]])
+            gen = generate_from_messages(model, processor, messages, **kw)
+            if ex.get("task") == "traits":
+                traits_of_block[ex["id"].removesuffix(":traits")] = gen.text
             row = {"id": ex["id"], "output": gen.text} | {k: v for k, v in asdict(gen).items() if k != "text"}
             fout.write(json.dumps(row, ensure_ascii=False) + "\n")
             fout.flush()

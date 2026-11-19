@@ -219,17 +219,34 @@ any sequence. `references_exact` is the part of the articles with the correct ci
 
 ## Output format
 
-The file `src/bioparser_ft/schema.py` sets the output format. The training, the inference and the
-API use this file.
+The files `src/bioparser_ft/schema.py` and `src/bioparser_ft/rowformat.py` set the output format.
+The training, the inference and the API use these files.
 
+The model writes one record on each line. It writes only the fields that have a value, as
+`key=value`, with one TAB between the fields:
+
+```
+ref=Doe, J., 2020. Bats of ...	taxon=Myotis ater	rank=Species	trait=Forearm length (FA)	unit=mm	n=12	value=37.42
+taxon="	rank="	trait=Body mass	unit=g	n=12	value=5.8
+```
+
+- Before v4, the model wrote a TSV table with the 19 columns in fixed positions. Most cells are
+  empty, so the model had to count runs of TABs: 55% of the rows that the fine-tuned 4B model wrote
+  had a wrong number of cells, and each value after the error went into the wrong column. With
+  keys, a field cannot move to another column. The output is about 13% longer.
+- `schema.OUTPUT_KEYS` gives the keys, for example `taxon` for `verbatimScientificName`.
+- A block without measurements gives the line `no records`.
 - The model writes 19 of the 20 ETS columns. The function `to_ets_records` adds the column
   `author` with the value `BioParser`.
-- The model writes the citation, the column `references`, only on the first row. `to_ets_records` copies it
-  to the other rows. If the API has a correct citation, give it with `references=`.
-- In the text columns, the model writes `"` when a cell has the same value as the cell above, for
-  example the species name or the locality. `parse_model_tsv` writes the value again. The numbers
-  are always in full. This makes the tables about 21% shorter, so more tables fit in the
-  generation budget.
+- The model writes the citation (`ref`) only on the first line. `to_ets_records` copies it to
+  the other rows. If the API has a correct citation, give it with `references=`.
+- In the text fields, the model writes `"` when the value is the same as in the line above, for
+  example the species name or the locality. `parse_model_text` writes the value again. The numbers
+  are always in full.
+- With `bioparser-build-dataset --two-step`, the model first lists the taxa and their traits for
+  each block (`taxon=Myotis ater<TAB>traits=Forearm length (FA); Body mass`). Then it writes the
+  records with that list after the article. The training uses the gold list for step 2; the
+  inference uses the list that the model wrote.
 - `clean_markdown` removes the reference list and the back matter (acknowledgements, funding,
   author contributions and similar sections) and joins the digits in formulas
   (`$3 7 . 4$` → `$37.4$`). It also removes a reference list without a heading: a run of 5 or more
@@ -306,7 +323,7 @@ app = FastAPI()
 ADAPTER = "outputs/qwen3.5-4b-ets/lora_adapter"
 # Each worker process loads its own copy of the model. Use one worker for each GPU.
 model, processor = load_for_inference(ADAPTER)
-PROMPT, BLOCK_CHARS = prompt_settings(ADAPTER)  # The system prompt and the block size of the training
+SETTINGS = prompt_settings(ADAPTER)  # The system prompt, the block size and the steps of the training
 gpu = threading.Lock()  # One generation at a time on one GPU. For more throughput, use vLLM.
 MAX_MARKDOWN_CHARS = 400_000  # Approximately 100,000 tokens: more than the context of the model
 
@@ -328,8 +345,7 @@ def parse(req: ParseRequest) -> dict:  # A sync function: FastAPI runs it in a w
             model,
             processor,
             req.markdown,
-            prompt=PROMPT,
-            block_chars=BLOCK_CHARS,
+            **SETTINGS,
             max_new_tokens=16384,
             max_seq_length=32768,
         )

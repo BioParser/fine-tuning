@@ -188,19 +188,24 @@ def read_split(dataset_dir: Path, split: str) -> list[dict[str, Any]]:
     return rows
 
 
-def prompt_settings(rows: Sequence[Mapping[str, Any]]) -> tuple[str, int]:
-    """Return the system prompt name and the block size of the dataset rows (bioparser-build-dataset).
+def prompt_settings(rows: Sequence[Mapping[str, Any]]) -> tuple[str, int, bool]:
+    """Return the system prompt name, the block size and two_step of the dataset rows.
 
     All the rows must have the same values: inference uses them for each article. Raises ValueError.
     """
     from .blocks import DEFAULT_BLOCK_CHARS
     from .schema import DEFAULT_PROMPT
 
-    settings = {(r.get("prompt", DEFAULT_PROMPT), r.get("block_chars", DEFAULT_BLOCK_CHARS)) for r in rows}
+    settings = {
+        (r.get("prompt", DEFAULT_PROMPT), r.get("block_chars", DEFAULT_BLOCK_CHARS), bool(r.get("two_step")))
+        for r in rows
+    }
     if len(settings) != 1:
-        raise ValueError(f"the dataset splits have different prompts or block sizes: {sorted(settings)}")
-    prompt, block_chars = settings.pop()
-    return str(prompt), int(block_chars)
+        raise ValueError(
+            f"the dataset splits have different prompts, block sizes or steps: {sorted(settings)}"
+        )
+    prompt, block_chars, two_step = settings.pop()
+    return str(prompt), int(block_chars), two_step
 
 
 def last_checkpoint(folder: Path) -> Path | None:
@@ -384,10 +389,13 @@ def run(cfg: TrainConfig) -> Path:
     if not train_raw:
         raise SystemExit(f"no training data in {cfg.dataset_dir}; run bioparser-build-dataset first")
     try:
-        prompt, block_chars = prompt_settings(train_raw + val_raw)
+        prompt, block_chars, two_step = prompt_settings(train_raw + val_raw)
     except ValueError as exc:
         raise SystemExit(f"{cfg.dataset_dir}: {exc}. Build the dataset again.") from exc
-    _info(f"system prompt: {prompt}; blocks of {block_chars} characters or less")
+    _info(
+        f"system prompt: {prompt}; blocks of {block_chars} characters or less"
+        + ("; two steps (traits, then records)" if two_step else "")
+    )
     if cfg.model_revision is None:
         _info(f"WARNING: no --model-revision. The Hub gives the newest commit of {cfg.model_name}.")
     resume_from = last_checkpoint(cfg.output_dir / "checkpoints") if cfg.resume else None
@@ -440,6 +448,7 @@ def run(cfg: TrainConfig) -> Path:
             trainer.state,
             prompt=prompt,
             block_chars=block_chars,
+            two_step=two_step,
         )
     distributed.destroy_process_group()
     return adapter_dir
@@ -457,6 +466,7 @@ def save_artifacts(
     *,
     prompt: str | None = None,
     block_chars: int | None = None,
+    two_step: bool = False,
 ) -> Path:
     """Save adapter + processor + provenance (prompt version, dataset hashes, ids, metrics).
 
@@ -475,6 +485,7 @@ def save_artifacts(
         "prompt_version": PROMPT_VERSION,
         "prompt": prompt or DEFAULT_PROMPT,
         "block_chars": block_chars or DEFAULT_BLOCK_CHARS,
+        "two_step": two_step,
         "model_columns": list(MODEL_COLUMNS),
         # The commit that the Hub gave. transformers sets config._commit_hash, also without a revision.
         "base_model_commit": getattr(getattr(model, "config", None), "_commit_hash", None),
