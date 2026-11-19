@@ -119,6 +119,8 @@ The command `uv run bioparser-train` trains a LoRA adapter with Unsloth. It save
 | `--eval-docs N` | All | The number of validation articles that the model writes a table for after each epoch. 0 turns the generation off: then the command calculates only `eval_loss`. |
 | `--eval-max-new-tokens N` | 8192 | The maximum number of tokens for each table after each epoch |
 | `--best-metric NAME` | `cell_f1` | The validation metric that selects the best checkpoint at the end. `loss` selects with `eval_loss`. |
+| `--early-stopping-patience N` | 0 (off) | Stop when `--best-metric` did not improve in N epochs. The command then loads the best checkpoint. |
+| `--early-stopping-threshold X` | 0.0 | The smallest change of `--best-metric` that is an improvement |
 | `--resume` | Off | Continue an interrupted training from the last checkpoint in `outputs/qwen3.5-4b-ets/checkpoints/`. Use the same dataset and options. |
 | `--merge-16bit` | Off | Also save a merged 16-bit model for vLLM |
 | `--push-to-hub REPO` | Off | Upload the adapter to a private Hugging Face repository |
@@ -194,6 +196,29 @@ full copy of the model and trains on a different half of the examples.
 - You can also start `torchrun` yourself:
   `uv run torchrun --standalone --nproc-per-node 2 -m bioparser_ft.train`.
 - The notebook trains on 1 GPU only. A Jupyter kernel is one process.
+
+### Reinforcement learning (GRPO)
+
+`uv run bioparser-grpo` continues the training of an adapter of `bioparser-train` with GRPO. For each
+block, the model writes 4 outputs. Each output gets a reward, and the training makes the outputs
+with a higher reward more probable. The rewards are:
+
+- `reward_extraction`: the mean of the value F1 and the cell F1 against the gold records (0 to 1).
+- `reward_invented`: minus 0.5 times the part of the generated numbers that are not in the block.
+- `reward_format`: minus 1 for a loop, and minus the part of the lines that are not records.
+
+```bash
+uv run bioparser-grpo --adapter outputs/qwen3.5-4b-ets/lora_adapter --dataset-dir data/processed \
+    --output-dir outputs/qwen3.5-4b-ets-grpo --steps 60
+```
+
+- The command uses only the blocks with a prompt of 8,192 tokens or less and gold records of
+  1,536 tokens or less (`--max-prompt-tokens`, `--max-gold-tokens`). The generation of long outputs
+  on an RTX 3090 is slow.
+- It loads the adapter on the base model commit of its training. The new adapter keeps the
+  settings of the dataset (prompt, blocks, format) in `bioparser_ft.json`, so
+  `bioparser-predict` uses it as an adapter of `bioparser-train`.
+- It is a prototype. Compare its validation metrics with the adapter that it started from.
 
 ## Metrics
 

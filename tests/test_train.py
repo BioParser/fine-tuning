@@ -181,3 +181,20 @@ def test_the_default_model_is_the_pinned_4b_model() -> None:
     small = replace(cfg, model_name="Qwen/Qwen3.5-0.8B", model_revision=None)  # As main() does
     assert small.model_revision == train.MODEL_REVISIONS["Qwen/Qwen3.5-0.8B"]
     assert TrainConfig(model_name="someone/other").model_revision is None
+
+
+def test_early_stopping_options(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    configs: list[TrainConfig] = []
+    monkeypatch.delenv("WORLD_SIZE", raising=False)
+    monkeypatch.setattr(train, "run", configs.append)
+    train.main(["--early-stopping-patience", "2", "--early-stopping-threshold", "0.005"])
+    train.main([])
+    assert [(c.early_stopping_patience, c.early_stopping_threshold) for c in configs] == [
+        (2, 0.005),
+        (0, 0.0),
+    ]
+    profile = tmp_path / "p.toml"
+    profile.write_text("early_stopping_patience = 3\nearly_stopping_threshold = 0.01\n", encoding="utf-8")
+    assert train.read_profile(profile) == {"early_stopping_patience": 3, "early_stopping_threshold": 0.01}
+    with pytest.raises(ValueError, match="early_stopping"):
+        TrainConfig(early_stopping_patience=-1)

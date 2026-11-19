@@ -109,6 +109,10 @@ class TrainConfig:
     eval_docs: int | None = None
     eval_max_new_tokens: int = 8192  # The same budget as bioparser-predict
     best_metric: str = "cell_f1"  # A key of evaluate.scalar_metrics(), or "loss" for eval_loss
+    # Stop when best_metric did not improve by more than early_stopping_threshold in this number of
+    # evaluations (epochs). 0: no early stopping. The best checkpoint is loaded at the end.
+    early_stopping_patience: int = 0
+    early_stopping_threshold: float = 0.0
     num_gpus: int = 1  # Data parallel; more than 1 needs torchrun (bioparser-train --num-gpus)
     resume: bool = False  # continue from the last checkpoint in output_dir/checkpoints
     merge_16bit: bool = False
@@ -126,6 +130,8 @@ class TrainConfig:
             )
         if self.model_revision is None:
             self.model_revision = MODEL_REVISIONS.get(self.model_name)
+        if self.early_stopping_patience < 0 or self.early_stopping_threshold < 0:
+            raise ValueError("early_stopping_patience and early_stopping_threshold must be 0 or more")
         if self.eval_docs is not None and self.eval_docs < 0:
             raise ValueError(f"eval_docs must be 0 or more, not {self.eval_docs}")
 
@@ -370,6 +376,21 @@ def build_trainer(
                 for_training=FastLanguageModel.for_training,
             )
         )
+    if has_eval and cfg.early_stopping_patience:
+        from transformers import EarlyStoppingCallback
+
+        # After ExtractionMetricsCallback: the callbacks run in this sequence in on_evaluate, and the
+        # early stopping must see the metrics that the extraction callback adds.
+        trainer.add_callback(
+            EarlyStoppingCallback(
+                early_stopping_patience=cfg.early_stopping_patience,
+                early_stopping_threshold=cfg.early_stopping_threshold,
+            )
+        )
+        _info(
+            f"early stopping: {cfg.early_stopping_patience} evaluations without an improvement of "
+            f"{best_metric} by more than {cfg.early_stopping_threshold}"
+        )
     return trainer
 
 
@@ -592,6 +613,19 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="the maximum number of tokens for each generated table after each epoch",
     )
     ap.add_argument(
+        "--early-stopping-patience",
+        type=int,
+        metavar="N",
+        default=d.early_stopping_patience,
+        help="stop when --best-metric did not improve in N evaluations (epochs). 0: no early stopping.",
+    )
+    ap.add_argument(
+        "--early-stopping-threshold",
+        type=float,
+        default=d.early_stopping_threshold,
+        help="the smallest change of --best-metric that is an improvement (default: %(default)s)",
+    )
+    ap.add_argument(
         "--best-metric",
         choices=("loss", *SCALAR_METRICS),
         default=d.best_metric,
@@ -642,6 +676,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             eval_docs=a.eval_docs,
             eval_max_new_tokens=a.eval_max_new_tokens,
             best_metric=a.best_metric,
+            early_stopping_patience=a.early_stopping_patience,
+            early_stopping_threshold=a.early_stopping_threshold,
             num_gpus=processes,
             resume=a.resume,
             merge_16bit=a.merge_16bit,
