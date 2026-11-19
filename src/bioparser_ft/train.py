@@ -268,6 +268,10 @@ def build_trainer(
     gen_examples = [ex for ex in eval_examples if ex["id"] in kept and gold_tsv(ex) is not None]
     gen_examples = gen_examples[: cfg.eval_docs]  # None gives all
     best_metric = cfg.best_metric if gen_examples else "loss"
+    # With more than one GPU, DDP searches for parameters without a gradient after each backward
+    # pass if find_unused_parameters is on. Unsloth turns it on, but all the LoRA weights get a
+    # gradient (DDP warns that it found none without one), so the search only costs time.
+    extra = ({"ddp_find_unused_parameters": False} if cfg.num_gpus > 1 else {}) | cfg.extra
     if has_eval:
         _info(
             f"validation: {len(gen_examples)} articles for the extraction metrics; best checkpoint: {best_metric}"
@@ -299,7 +303,7 @@ def build_trainer(
         greater_is_better=not best_metric.endswith("loss") if has_eval else None,
         seed=cfg.seed,
         report_to="none",
-        **cfg.extra,
+        **extra,
     )
     trainer = SFTTrainer(
         model=model,
