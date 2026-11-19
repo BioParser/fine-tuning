@@ -192,6 +192,37 @@ def _stop_token_ids(tok: Any) -> list[int]:
     return sorted(i for i in ids if i is not None)
 
 
+# A loop of the model repeats a few lines again and again (measured: 429 lines with 10 different
+# lines). A table of the labels gives a new value on almost each line, and the builder removes the
+# repeated rows. The generation stops when the last LOOP_WINDOW lines have LOOP_MAX_DISTINCT
+# different lines or less.
+LOOP_WINDOW = 40
+LOOP_MAX_DISTINCT = 10
+_LOOP_CHECK_EVERY = 64  # tokens
+
+
+def is_looping(text: str, window: int = LOOP_WINDOW, max_distinct: int = LOOP_MAX_DISTINCT) -> bool:
+    """True if the last `window` full lines of the text have `max_distinct` different lines or less."""
+    lines = [ln for ln in text.split("\n")[:-1] if ln.strip()]  # The last line can be partial
+    return len(lines) >= window and len(set(lines[-window:])) <= max_distinct
+
+
+class _LoopStop:
+    """A transformers stopping criterion: stop when is_looping() is True for the generated text."""
+
+    def __init__(self, tok: Any, n_prompt: int) -> None:
+        self.tok, self.n_prompt, self.calls, self.stopped = tok, n_prompt, 0, False
+
+    def __call__(self, input_ids: Any, scores: Any, **kwargs: Any) -> Any:
+        import torch
+
+        self.calls += 1
+        if self.calls % _LOOP_CHECK_EVERY == 0:
+            text = self.tok.decode(input_ids[0, self.n_prompt :].tolist(), skip_special_tokens=True)
+            self.stopped = self.stopped or is_looping(text)
+        return torch.full((input_ids.shape[0],), self.stopped, dtype=torch.bool, device=input_ids.device)
+
+
 def generate_from_messages(
     model: Any,
     processor: Any,
@@ -203,6 +234,9 @@ def generate_from_messages(
     inference_mode: bool = True,
 ) -> Generation:
     """Greedy decoding (deterministic; sampling only adds noise to table extraction).
+
+    The generation stops at EOS, at the token budget, or at a loop (is_looping). A loop gives
+    complete=False, so the parser drops the partial last line.
 
     inference_mode=False uses torch.no_grad() in place of torch.inference_mode(). Use it during
     training: a tensor that inference mode makes, for example a longer rotary cache, cannot go
@@ -218,6 +252,9 @@ def generate_from_messages(
     if budget <= 0:
         return Generation("", False, n_prompt, 0, 0.0)
     stop = _stop_token_ids(tok)
+    from transformers import StoppingCriteriaList
+
+    loop_stop = _LoopStop(tok, n_prompt)
     start = time.perf_counter()
     with torch.inference_mode() if inference_mode else torch.no_grad():
         out = model.generate(
@@ -228,8 +265,11 @@ def generate_from_messages(
             eos_token_id=stop,
             pad_token_id=tok.pad_token_id if tok.pad_token_id is not None else stop[0],
             streamer=streamer,
+            stopping_criteria=StoppingCriteriaList([loop_stop]),
         )
     new = out[0, n_prompt:].tolist()
+    if loop_stop.stopped:
+        log.warning("the generation repeated a few lines (a loop): stopped after %d tokens", len(new))
     return Generation(
         text=tok.decode(new, skip_special_tokens=True),
         complete=bool(new) and new[-1] in stop,

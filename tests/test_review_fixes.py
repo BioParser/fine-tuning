@@ -12,7 +12,7 @@ from bioparser_ft import infer
 from bioparser_ft.blocks import article_head, prune_cells, split_blocks
 from bioparser_ft.build_dataset import build
 from bioparser_ft.chat import check_label_masking
-from bioparser_ft.infer import Generation, generate_two_steps
+from bioparser_ft.infer import Generation, generate_two_steps, is_looping
 from bioparser_ft.rowformat import parse_model_text, to_model_text
 from bioparser_ft.schema import SYSTEM_PROMPT, TRAITS_PROMPT, block_messages
 
@@ -115,3 +115,30 @@ def test_two_steps_join_the_completeness_and_the_tokens(monkeypatch: pytest.Monk
     assert seen[1][1]["content"].endswith("<traits>\ntaxon=Mus\ttraits=FA\n</traits>")  # Not the gold list
     assert len(seen[1]) == 2  # No assistant turn
     assert (gen.text, gen.complete, gen.new_tokens, gen.seconds) == ("taxon=Mus", False, 10, 3.0)
+
+
+def test_a_loop_of_a_few_lines_is_found() -> None:
+    table = "\n".join(f'taxon="\ttrait=T{i}\tvalue={i}.5' for i in range(60)) + "\n"
+    assert not is_looping(table)  # A new value on each line: not a loop
+    cycle = "\n".join(f"taxon=Mus\ttrait=FA\tvalue={i % 3}.5" for i in range(60)) + "\n"
+    assert is_looping(cycle)
+    assert not is_looping("taxon=Mus\tvalue=1\n" * 30)  # Fewer lines than the window
+
+
+def test_the_loop_stop_stops_the_generation() -> None:
+    torch = pytest.importorskip("torch")
+
+    class Tok:
+        def decode(self, ids: list[int], skip_special_tokens: bool = True) -> str:
+            return "taxon=Mus\tvalue=1\n" * (len(ids) // 2)
+
+    stop = infer._LoopStop(Tok(), n_prompt=0)
+    ids = torch.zeros((1, 100), dtype=torch.long)
+    results = [bool(stop(ids, None)[0]) for _ in range(infer._LOOP_CHECK_EVERY)]
+    assert results[-1] and not any(results[:-1])  # The check runs every _LOOP_CHECK_EVERY tokens
+
+
+def test_repeated_records_are_removed() -> None:
+    parsed = parse_model_text("taxon=Mus\tvalue=1\ntaxon=Mus\tvalue=2\ntaxon=Mus\tvalue=1")
+    assert [r["verbatimTraitValue"] for r in parsed.records] == ["1", "2"]
+    assert "1 repeated records removed" in parsed.warnings
