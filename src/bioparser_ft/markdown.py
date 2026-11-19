@@ -35,14 +35,27 @@ _NUMBERING = re.compile(r"^(?:\d+(?:\.\d+)*\.?|[IVXLC]+\.)\s+")
 # The sections without trait data. "Appendix" and "Supplementary ..." are not in the list:
 # they often contain the measurement tables.
 _BACK_MATTER = re.compile(
-    r"references?(?: cited)?|literature(?: cited)?|cited literature|works cited|bibliography"
+    r"(?:references?(?: cited)?|literature(?: cited)?|cited literature|works cited|bibliography"
     r"|refer[eê]ncias?(?: bibliogr[aá]ficas)?|literatura citada|bibliograf[ií]a"
     r"|acknowledge?ments?|agradecimientos|agradecimentos"
     r"|funding(?: information)?|conflicts? of interests?|competing interests?"
     r"|declarations? of (?:competing )?interests?|authors?[’']? contributions?|participation of authors"
     r"|credit authorship contribution statement|ethics(?: statement)?|ethical approval"
-    r"|data availability(?: statement)?|data accessibility|data resources|orcid|copyright|published by"
+    r"|data availability(?: statement)?|data accessibility|data resources|orcid|copyright|published by)"
+    # "References (Supplementary Table S1)": the list of the sources of a table. The table cites them
+    # with the names and the years, and these stay in the table.
+    r"(?: ?\([^()]*\))?"
 )
+# One entry of a reference list: "Smith, J. A. 2020.", "Ammerman L. K., D. N. Lee ... 2019",
+# "[3] Bobek, B., ... (1990)" or "12. Fryxell, J. M., ... (1988)". The surname, then the initials.
+_REFERENCE_ENTRY = re.compile(
+    r"(?:\[\d{1,4}\]|\d{1,4}\.)?\s*(?:\*\*)?[A-ZÀ-Þ][\w'’\-]+(?: [A-ZÀ-Þ][\w'’\-]+)?,?"
+    r"\s+(?:[A-ZÀ-Þ]\.\s?-?){1,4}[,; ].*?\b(?:1[6-9]\d\d|20\d\d)[a-z]?\b"
+)
+# MinerU does not always write the heading of the reference list, for example when the list follows
+# the supplementary figures. A run of this number of entries is a reference list without a heading.
+MIN_REFERENCE_RUN = 5
+_MAX_ENTRY_CHARS = 1_000
 # MinerU does not always write a heading for an appendix after the references, for example
 # "APPENDIX 1. List of ..." and then the tables. The removal stops at such a line.
 _KEEP_FROM = re.compile(r"<table|(?:appendix|table|supplementary)\b", re.IGNORECASE)
@@ -72,6 +85,33 @@ def remove_back_matter(text: str) -> str:
     return "\n".join(kept)
 
 
+def _is_reference_entry(paragraph: str) -> bool:
+    p = paragraph.strip()
+    return len(p) <= _MAX_ENTRY_CHARS and "<table" not in p and _REFERENCE_ENTRY.match(p) is not None
+
+
+def remove_reference_runs(text: str, min_run: int = MIN_REFERENCE_RUN) -> str:
+    """Remove each run of min_run or more paragraphs that are all entries of a reference list.
+
+    This finds the reference lists without a heading. A paragraph of a table or of the text is not
+    an entry: an entry starts with a surname and initials ("Smith, J. A.") and contains a year.
+    """
+    paragraphs = text.split("\n\n")
+    is_entry = [_is_reference_entry(p) for p in paragraphs]
+    kept: list[str] = []
+    i = 0
+    while i < len(paragraphs):
+        j = i
+        while j < len(paragraphs) and is_entry[j]:
+            j += 1
+        if j - i >= min_run:
+            i = j  # A reference list: remove it
+            continue
+        kept += paragraphs[i : max(j, i + 1)]
+        i = max(j, i + 1)
+    return "\n\n".join(kept)
+
+
 def join_math_digits(text: str) -> str:
     """Remove the spaces between the digits of the numbers in inline formulas ($...$)."""
     return _MATH.sub(lambda m: "$" + _MATH_DIGIT_SPACE.sub("", m.group(1)) + "$", text)
@@ -91,4 +131,6 @@ def clean_markdown(text: str, *, drop_images: bool = True, drop_back_matter: boo
     if drop_back_matter:
         t = remove_back_matter(t)
     t = _BLANK_RUNS.sub("\n\n", t)
+    if drop_back_matter:
+        t = remove_reference_runs(t)  # After _BLANK_RUNS: the paragraphs are separated by one blank line
     return t.strip()

@@ -1,14 +1,15 @@
 # fine-tuning
 
-This repository fine-tunes the model `Qwen/Qwen3.5-0.8B` for
-[BioParser](https://github.com/BioParser/BioParser) with Unsloth and LoRA.
+This repository fine-tunes the model `Qwen/Qwen3.5-4B` for
+[BioParser](https://github.com/BioParser/BioParser) with Unsloth and LoRA. On a GPU with less than
+16 GB, use `Qwen/Qwen3.5-0.8B` (`configs/rtx2060.toml`).
 
 The model reads a scientific article that MinerU parsed from a PDF file. Then the model writes
 the trait data of the article as a TSV table in the client ETS format.
 
 ```
-PDF --MinerU--> markdown --clean_markdown--> chat prompt --Qwen3.5+LoRA--> TSV --to_ets_records--> JSON --> FastAPI
-             one training example = (parsed PDF, client ETS TSV)
+PDF --MinerU--> markdown --clean_markdown--> blocks --> chat prompt --Qwen3.5+LoRA--> TSV --to_ets_records--> JSON --> FastAPI
+             one training example = (one block of a parsed PDF, the client ETS rows of that block)
 ```
 
 **NOTE:** Run all commands in the root folder of the repository, not in a subfolder. The
@@ -16,9 +17,10 @@ commands use paths that start in the root folder.
 
 ## Requirements
 
-- An NVIDIA GPU. The smallest GPU that we tested is an RTX 2060 Max-Q with 6 GB of VRAM.
+- An NVIDIA GPU. The smallest GPU that we tested is an RTX 2060 Max-Q with 6 GB of VRAM (Qwen3.5-0.8B).
+  Qwen3.5-4B is tested on 2 x RTX 3090 with 24 GB.
 - An NVIDIA driver for CUDA 13.0, that is, the driver version 580 or newer. `uv.lock` contains
-  torch 2.10 for CUDA 13.0.
+  torch 2.14 for CUDA 13.0.
 - [uv](https://docs.astral.sh/uv/). uv installs Python 3.13 and all packages.
 
 ## Installation
@@ -80,7 +82,7 @@ uv run bioparser-train
 
 # 5. Optional: use the model on the test articles, and calculate the scores.
 #    bioparser-predict shows the metrics after each article. bioparser-evaluate gives the full report.
-uv run bioparser-predict --model outputs/qwen3.5-0.8b-ets/lora_adapter \
+uv run bioparser-predict --model outputs/qwen3.5-4b-ets/lora_adapter \
     --dataset data/processed/test.jsonl --out outputs/preds_test.jsonl
 uv run bioparser-evaluate --dataset data/processed/test.jsonl --predictions outputs/preds_test.jsonl
 ```
@@ -90,12 +92,12 @@ uv run bioparser-evaluate --dataset data/processed/test.jsonl --predictions outp
 | 1 | `fine_tuning_data/pdfs/`, `pdf_sources.tsv` and `manifest.tsv` | The papers without a PDF file | [Step 1](fine_tuning_data/README.md#step-1-get-the-pdf-files) |
 | 2 | `fine_tuning_data/parsed/*.zip` | The `Batch finished` line and the error messages of MinerU | [Step 2](fine_tuning_data/README.md#step-2-parse-the-pdf-files) |
 | 3 | `data/processed/train.jsonl`, `val.jsonl`, `test.jsonl` and `build_report.json` | The pairs that the command did not use | [Step 3](fine_tuning_data/README.md#step-3-make-the-dataset) |
-| 4 | `outputs/qwen3.5-0.8b-ets/lora_adapter/` | The training loss and the eval loss | [Training](#training) |
+| 4 | `outputs/qwen3.5-4b-ets/lora_adapter/` | The training loss and the eval loss | [Training](#training) |
 | 5 | `outputs/preds_test.jsonl` and the scores | The precision, the F1 score and the accuracy for rows, cells and values, and the exact match | [Metrics](#metrics) |
 
 - The last part of step 1 waits for you. For each article, get the PDF file in the browser
   window, or push Enter to go to the next article.
-- The first run of step 4 downloads the model `Qwen/Qwen3.5-0.8B` from Hugging Face.
+- The first run of step 4 downloads the model `Qwen/Qwen3.5-4B` from Hugging Face.
 - You can use the notebook `notebooks/Qwen3_5_0_8B.ipynb` in place of step 4. Start JupyterLab
   with `uv run jupyter lab`. The notebook uses the same functions as the commands.
 - When you do a step again, also do all the steps after it.
@@ -103,20 +105,21 @@ uv run bioparser-evaluate --dataset data/processed/test.jsonl --predictions outp
 ## Training
 
 The command `uv run bioparser-train` trains a LoRA adapter with Unsloth. It saves the adapter in
-`outputs/qwen3.5-0.8b-ets/lora_adapter/`.
+`outputs/qwen3.5-4b-ets/lora_adapter/`.
 
 | Option | Default | Description |
 |---|---|---|
 | `--config FILE` | None | The profile of a computer, for example `configs/h100x8.toml`. Refer to [Profiles](#profiles). |
-| `--max-seq-length N` | 65536 | The maximum number of tokens for the prompt, the article and the TSV table |
+| `--max-seq-length N` | 32768 | The maximum number of tokens for the prompt, one block of the article and its TSV table |
 | `--tiled-mlp`, `--no-tiled-mlp` | On | Tiled MLP uses less GPU memory for long sequences. On a GPU with much memory, use `--no-tiled-mlp`. |
-| `--model-revision HASH` | The newest commit | The commit of the base model on Hugging Face. Use it to train on the same weights in each run. |
+| `--model-name NAME` | `Qwen/Qwen3.5-4B` | The base model |
+| `--model-revision HASH` | The pin in `train.MODEL_REVISIONS` | The commit of the base model on Hugging Face. With it, each run trains on the same weights. For a model without a pin, the newest commit. |
 | `--num-gpus N` | 1 | The number of GPUs on this computer, for example 1 or 2. Refer to [Two GPUs](#two-gpus). |
 | `--grad-accum N` | 8 | The gradient accumulation steps for 1 GPU. The effective batch is N examples. |
 | `--eval-docs N` | All | The number of validation articles that the model writes a table for after each epoch. 0 turns the generation off: then the command calculates only `eval_loss`. |
 | `--eval-max-new-tokens N` | 8192 | The maximum number of tokens for each table after each epoch |
 | `--best-metric NAME` | `cell_f1` | The validation metric that selects the best checkpoint at the end. `loss` selects with `eval_loss`. |
-| `--resume` | Off | Continue an interrupted training from the last checkpoint in `outputs/qwen3.5-0.8b-ets/checkpoints/`. Use the same dataset and options. |
+| `--resume` | Off | Continue an interrupted training from the last checkpoint in `outputs/qwen3.5-4b-ets/checkpoints/`. Use the same dataset and options. |
 | `--merge-16bit` | Off | Also save a merged 16-bit model for vLLM |
 | `--push-to-hub REPO` | Off | Upload the adapter to a private Hugging Face repository |
 
@@ -132,7 +135,8 @@ GPU memory:
 - When the VRAM is too small, Unsloth moves data to the CPU RAM. The training command sets these
   options.
 - The command removes the examples that are longer than `--max-seq-length`. It does not cut an
-  example, because a cut removes the answer.
+  example, because a cut removes the answer. With the blocks of the dataset, all the examples fit in
+  32,768 tokens. Refer to [Long articles](#long-articles).
 
 ### Metrics after each epoch
 
@@ -157,7 +161,7 @@ A profile keeps the training settings of one computer. The folder `configs/` has
 | Profile | GPUs | Model | `--max-seq-length` |
 |---|---|---|---|
 | `configs/rtx2060.toml` | 1 x RTX 2060, 6 GB | Qwen3.5-0.8B | 20480 (tested: peak 3.89 GiB) |
-| `configs/rtx3090x2.toml` | 2 x RTX 3090, 24 GB | Qwen3.5-4B | 32768 |
+| `configs/rtx3090x2.toml` | 2 x RTX 3090, 24 GB | Qwen3.5-4B | 32768 (tested: 2 GPUs train) |
 | `configs/a100x8.toml` | 8 x A100, 80 GB | Qwen3.5-4B | 131072 |
 | `configs/h100x8.toml` | 8 x H100, 80 GB | Qwen3.5-4B | 131072 |
 
@@ -170,8 +174,8 @@ uv run bioparser-train --config configs/h100x8.toml
 - The command-line options override the profile, for example
   `uv run bioparser-train --config configs/h100x8.toml --epochs 2`.
 - `bioparser_ft.json` of the adapter records the profile and all the settings of the run.
-- Only the RTX 2060 profile is tested. On a new computer, examine the peak GPU memory in the log
-  of the first run, and change the profile if necessary.
+- Only the RTX 2060 and the RTX 3090 profiles are tested. On a new computer, examine the peak GPU
+  memory in the log of the first run, and change the profile if necessary.
 
 ### Two GPUs
 
@@ -228,11 +232,52 @@ API use this file.
   generation budget.
 - `clean_markdown` removes the reference list and the back matter (acknowledgements, funding,
   author contributions and similar sections) and joins the digits in formulas
-  (`$3 7 . 4$` → `$37.4$`). The input is about 26% shorter. Appendices and supplementary sections
-  stay, because they often have measurement tables.
+  (`$3 7 . 4$` → `$37.4$`). It also removes a reference list without a heading: a run of 5 or more
+  paragraphs that each start with a surname and initials and contain a year. The input has about 21%
+  fewer characters. Appendices and supplementary sections stay, because they often have measurement tables.
+  The labels do not need the reference list: of 1,226 sources in `associatedReferences`, 5 are only
+  in the removed text. The text of the article gives the names and the years.
 - `to_ets_records` also uses fixed rules. It finds an empty `taxonRank` from the name. It changes
   forms such as `males` to `Male`. It writes the full genus name for an abbreviation such as
   `H. sapiens`, if only one genus in the output starts with this letter.
+
+### Long articles
+
+A long article does not fit in the context of the model. Before dataset v3, the training dropped
+it: with 32,768 tokens, 21 of 100 articles were too long, and they had 56% of the label rows. Now
+`blocks.split_blocks` splits the cleaned text into blocks of `--block-chars` characters (default
+36,000, approximately 13,000 tokens), and the model writes the rows of one block at a time.
+
+- A block ends between paragraphs, before a heading if possible. A table caption stays with its
+  table. A long table is split between its rows, and each part repeats the column names.
+- A character of a table counts 2 times, because each value of a table gives one row of output.
+- The blocks after the first block start with the head of the article (the title, the authors and
+  the journal), then `[...]`. The model can then write the citation in each block.
+- The labels of a block are the ETS rows whose values are in that block (`blocks.assign_rows`). No
+  row is in two blocks, and the target of a block contains no row that the model cannot see. On
+  dataset v3, 36 of 18,351 rows have values in two blocks.
+- A block of text without label rows, for example the introduction, has a target with only the
+  header. The model learns to write no rows for it.
+- A block with a table but without label rows is not used. Possibly the curator did not label that
+  table, for example the appendices of a compilation of which only some taxa have labels.
+- An article that fits in one block is one example, with the same text as before.
+
+All 214 examples of dataset v3 fit in 32,768 tokens (before: 79 of 100 articles, with 44% of the
+rows). `bioparser-predict --markdown` and the API split the article in the same way, with the block
+size of the training (`bioparser_ft.json`), and `block_outputs_to_ets_records` joins the rows.
+
+### System prompts
+
+`bioparser-build-dataset --prompt NAME` selects the system prompt. The training records it, and
+the inference uses the prompt of the training.
+
+| Name | Content |
+|---|---|
+| `full` (default) | The task, the output rules and a definition of each column |
+| `compact` | The task and the output rules, without the definitions (approximately 600 tokens shorter) |
+| `guided` | `full`, and the extraction rules of the labels: copy the numbers, do not calculate them |
+
+To compare the prompts on a model, use `scripts/compare_prompts.py`.
 
 **CAUTION:** If you change the columns, the prompt or the rules that clean the text, increase
 `PROMPT_VERSION` in `src/bioparser_ft/schema.py`. Then make the dataset again and train the model again. The tools
@@ -250,12 +295,14 @@ import threading
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from bioparser_ft.infer import generate_tsv, load_for_inference
-from bioparser_ft.postprocess import to_ets_records
+from bioparser_ft.infer import generate_article, load_for_inference, prompt_settings
+from bioparser_ft.postprocess import block_outputs_to_ets_records
 
 app = FastAPI()
+ADAPTER = "outputs/qwen3.5-4b-ets/lora_adapter"
 # Each worker process loads its own copy of the model. Use one worker for each GPU.
-model, processor = load_for_inference("outputs/qwen3.5-0.8b-ets/lora_adapter")
+model, processor = load_for_inference(ADAPTER)
+PROMPT, BLOCK_CHARS = prompt_settings(ADAPTER)  # The system prompt and the block size of the training
 gpu = threading.Lock()  # One generation at a time on one GPU. For more throughput, use vLLM.
 MAX_MARKDOWN_CHARS = 400_000  # Approximately 100,000 tokens: more than the context of the model
 
@@ -272,19 +319,27 @@ def parse(req: ParseRequest) -> dict:  # A sync function: FastAPI runs it in a w
     if not gpu.acquire(timeout=1.0):
         raise HTTPException(503, "The GPU is busy. Try again later.", headers={"Retry-After": "60"})
     try:
-        gen = generate_tsv(model, processor, req.markdown, max_new_tokens=8192, max_seq_length=32768)
+        # One generation for each block of the article
+        gens = generate_article(
+            model,
+            processor,
+            req.markdown,
+            prompt=PROMPT,
+            block_chars=BLOCK_CHARS,
+            max_new_tokens=16384,
+            max_seq_length=32768,
+        )
     finally:
         gpu.release()
-    if gen.new_tokens == 0 and not gen.complete:  # The prompt is longer than max_seq_length
-        raise HTTPException(413, "The article is too long for the model.")
-    result = to_ets_records(gen.text, references=req.references, complete=gen.complete)
+    result = block_outputs_to_ets_records(
+        [g.text for g in gens], [g.complete for g in gens], references=req.references
+    )
     # {"records": [...20 ETS columns...], "warnings": [...], "complete": bool}
     return {"records": result.records, "warnings": result.warnings, "complete": result.complete}
 ```
 
-The example uses 32,768 tokens. The training uses examples with up to 65,536 tokens. For longer
-articles, give a larger `max_seq_length` to `load_for_inference` and to `generate_tsv`, if the
-GPU has enough memory.
+The example uses 32,768 tokens, as the training. A long article is split into blocks, so its length
+does not change the memory. The time is approximately proportional to the number of rows.
 
 **CAUTION:** Set the read timeout of the client and of the reverse proxy to more than the longest
 generation. One generation can take minutes on a small GPU. If the client sends the request again,

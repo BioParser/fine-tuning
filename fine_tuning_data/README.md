@@ -274,7 +274,10 @@ uv run bioparser-build-dataset
 ```
 
 The command writes `data/processed/train.jsonl`, `val.jsonl`, `test.jsonl` and
-`build_report.json`.
+`build_report.json`. Each line is one block of an article: a long article is split into blocks of
+`--block-chars` characters, and each block gets the label rows of its values. Refer to
+[Long articles](../README.md#long-articles). `--prompt` selects the system prompt. Refer to
+[System prompts](../README.md#system-prompts).
 
 ### Pairs of TSV files and parsed PDF files
 
@@ -340,5 +343,6 @@ After step 3, train the model. Refer to [Training](../README.md#training) in the
   `measurementDeterminedBy`.
 - The output size changes very much from paper to paper. The median is approximately 4,000
   tokens. But some compilations, for example Lundgren 2023, Wimberly 2023_2 and McNab 2008, have
-  thousands of rows. They are longer than the maximum context length of the training. For this
-  reason, the training does not use them.
+  thousands of rows. The builder splits them into blocks, and each block has its own rows. Only
+  some blocks of these compilations have labels. The builder does not use a block with a table
+  but without labels (`table_blocks_without_rows` in the report).

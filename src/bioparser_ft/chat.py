@@ -123,6 +123,6 @@ def check_label_masking(dataset: Any, processing_class: Any, n: int = 3) -> list
         decoded = tok.decode(kept)
         if MODEL_HEADER not in decoded:
             problems.append(f"example {i}: TSV header is not in the trained span")
-        if SYSTEM_PROMPT[:60] in decoded or "<article>" in decoded:
+        if SYSTEM_PROMPT[:60] in decoded or "<article" in decoded:
             problems.append(f"example {i}: prompt tokens are being trained")
     return problems

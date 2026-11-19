@@ -61,16 +61,26 @@ LORA_TARGET_MODULES: tuple[str, ...] = (
 # fmt: on
 
 
+# The tested commits of the base models on the Hub (the same as in configs/). A run without
+# --model-revision uses the commit of its model from this table, so each run trains on the same weights.
+MODEL_REVISIONS: Mapping[str, str] = {
+    "Qwen/Qwen3.5-4B": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
+    "Qwen/Qwen3.5-0.8B": "2fc06364715b967f1860aea9cf38778875588b17",
+}
+
+
 @dataclass
 class TrainConfig:
     dataset_dir: Path = Path("data/processed")
-    output_dir: Path = Path("outputs/qwen3.5-0.8b-ets")
+    output_dir: Path = Path("outputs/qwen3.5-4b-ets")
 
-    # Model
-    model_name: str = "Qwen/Qwen3.5-0.8B"
-    model_revision: str | None = None  # pin of model
-    max_seq_length: int = 65536  # still need a bit longer to fit all PDFs
-    # still few long PDFs are dropped if exceeds msl
+    # Model. Qwen3.5-4B is the default. For a GPU with less than 16 GB, use Qwen3.5-0.8B
+    # (configs/rtx2060.toml): the 16-bit weights of the 4B model alone are approximately 9 GB.
+    model_name: str = "Qwen/Qwen3.5-4B"
+    model_revision: str | None = None  # pin of model. None: MODEL_REVISIONS of the model
+    # bioparser-build-dataset splits the long articles into blocks (blocks.py). With the default
+    # block size, all the examples of dataset v3 fit in 32,768 tokens.
+    max_seq_length: int = 32768
 
     # LoRA: W' = W + (alpha / r) * B @ A, with A of shape (r, d_in) and B of shape (d_out, r).
     # Each adapted linear layer adds r * (d_in + d_out) trainable parameters: 32,768 for one
@@ -114,6 +124,8 @@ class TrainConfig:
             raise ValueError(
                 f"best_metric must be 'loss' or one of {SCALAR_METRICS}, not {self.best_metric!r}"
             )
+        if self.model_revision is None:
+            self.model_revision = MODEL_REVISIONS.get(self.model_name)
         if self.eval_docs is not None and self.eval_docs < 0:
             raise ValueError(f"eval_docs must be 0 or more, not {self.eval_docs}")
 
@@ -174,6 +186,21 @@ def read_split(dataset_dir: Path, split: str) -> list[dict[str, Any]]:
     if stale:
         raise ValueError(f"{path} built with prompt_version {stale}, code is {PROMPT_VERSION}: rebuild it")
     return rows
+
+
+def prompt_settings(rows: Sequence[Mapping[str, Any]]) -> tuple[str, int]:
+    """Return the system prompt name and the block size of the dataset rows (bioparser-build-dataset).
+
+    All the rows must have the same values: inference uses them for each article. Raises ValueError.
+    """
+    from .blocks import DEFAULT_BLOCK_CHARS
+    from .schema import DEFAULT_PROMPT
+
+    settings = {(r.get("prompt", DEFAULT_PROMPT), r.get("block_chars", DEFAULT_BLOCK_CHARS)) for r in rows}
+    if len(settings) != 1:
+        raise ValueError(f"the dataset splits have different prompts or block sizes: {sorted(settings)}")
+    prompt, block_chars = settings.pop()
+    return str(prompt), int(block_chars)
 
 
 def last_checkpoint(folder: Path) -> Path | None:
@@ -356,6 +383,11 @@ def run(cfg: TrainConfig) -> Path:
     train_raw, val_raw = read_split(cfg.dataset_dir, "train"), read_split(cfg.dataset_dir, "val")
     if not train_raw:
         raise SystemExit(f"no training data in {cfg.dataset_dir}; run bioparser-build-dataset first")
+    try:
+        prompt, block_chars = prompt_settings(train_raw + val_raw)
+    except ValueError as exc:
+        raise SystemExit(f"{cfg.dataset_dir}: {exc}. Build the dataset again.") from exc
+    _info(f"system prompt: {prompt}; blocks of {block_chars} characters or less")
     if cfg.model_revision is None:
         _info(f"WARNING: no --model-revision. The Hub gives the newest commit of {cfg.model_name}.")
     resume_from = last_checkpoint(cfg.output_dir / "checkpoints") if cfg.resume else None
@@ -398,7 +430,16 @@ def run(cfg: TrainConfig) -> Path:
     adapter_dir = cfg.output_dir / "lora_adapter"
     if trainer.is_world_process_zero():  # The other processes have the same weights: they write nothing
         save_artifacts(
-            cfg, model, processor, train_rows, val_rows, dropped + val_dropped, stats.metrics, trainer.state
+            cfg,
+            model,
+            processor,
+            train_rows,
+            val_rows,
+            dropped + val_dropped,
+            stats.metrics,
+            trainer.state,
+            prompt=prompt,
+            block_chars=block_chars,
         )
     distributed.destroy_process_group()
     return adapter_dir
@@ -413,17 +454,27 @@ def save_artifacts(
     dropped: list[tuple[str, int]],
     metrics: dict[str, Any],
     trainer_state: Any = None,
+    *,
+    prompt: str | None = None,
+    block_chars: int | None = None,
 ) -> Path:
     """Save adapter + processor + provenance (prompt version, dataset hashes, ids, metrics).
 
     trainer_state (trainer.state) adds the validation metrics of each epoch and the best checkpoint.
+    prompt and block_chars are the settings of the dataset (prompt_settings). Inference reads them
+    (infer.prompt_settings), so that the model gets the prompt and the blocks of the training.
     """
+    from .blocks import DEFAULT_BLOCK_CHARS
+    from .schema import DEFAULT_PROMPT
+
     adapter_dir = cfg.output_dir / "lora_adapter"
     model.save_pretrained(str(adapter_dir))
     processor.save_pretrained(str(adapter_dir))
     meta = {
         "bioparser_ft": __version__,
         "prompt_version": PROMPT_VERSION,
+        "prompt": prompt or DEFAULT_PROMPT,
+        "block_chars": block_chars or DEFAULT_BLOCK_CHARS,
         "model_columns": list(MODEL_COLUMNS),
         # The commit that the Hub gave. transformers sets config._commit_hash, also without a revision.
         "base_model_commit": getattr(getattr(model, "config", None), "_commit_hash", None),
@@ -481,8 +532,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--model-name", default=d.model_name)
     ap.add_argument(
         "--model-revision",
-        default=d.model_revision,
-        help="commit hash of the base model on the Hub. With it, each run trains on the same weights.",
+        # Not d.model_revision: that is the pin of the default model, also when --model-name changes
+        default=profile.get("model_revision"),
+        help="commit hash of the base model on the Hub. With it, each run trains on the same weights. "
+        "Default: the pin of the model in train.MODEL_REVISIONS.",
     )
     ap.add_argument("--max-seq-length", type=int, default=d.max_seq_length)
     ap.add_argument("--lora-r", type=int, default=d.lora_r)

@@ -1,0 +1,271 @@
+"""Split a long article into blocks, and give each block the label rows of its values. Stdlib only.
+
+A long article does not fit in the context of the model, and the training dropped it: with
+32,768 tokens, 21 of 100 articles were too long, and they had 56% of all the label rows. Now the
+model gets one block of the article at a time, and it writes the rows of the measurements in that
+block. The labels of a block are only the rows whose values are in the block. The target then
+contains no row that the model cannot see in its input, and no row of the article is lost.
+
+An article that fits in one block is one block, with the same text as before.
+
+Training (build_dataset) and inference (infer, the FastAPI service) must split the same text with
+the same block size. For this reason, both use split_blocks() on the text of clean_markdown(), and
+the training writes the block size to bioparser_ft.json.
+
+The blocks after the first block also get the head of the article (the title, the authors, the
+journal), so the model can write the citation and knows the subject of the article.
+"""
+
+from __future__ import annotations
+
+import itertools
+import re
+from collections.abc import Mapping, Sequence
+
+from .coverage import SUPPORT_COLUMNS, numbers_in
+
+# Approximately 13,000 tokens of the Qwen3.5 tokenizer for typical parsed text (2.6 to 3.0 characters
+# for each token). With the system prompt, the head and the rows of the block, a block fits in 32,768
+# tokens (configs/rtx3090x2.toml). build_dataset --block-chars changes it.
+DEFAULT_BLOCK_CHARS = 36_000
+HEAD_CHARS = 1_500  # The maximum size of the head of the article
+# A character of a table counts as this number of characters for the size of a block. The model
+# writes one row for each value of a table, so a table gives much more output than text: a block of
+# 36,000 characters of tables (a compilation) gave 26,000 tokens of rows, and with its input it did
+# not fit in 32,768 tokens. With the weight, such a block has 18,000 characters.
+TABLE_WEIGHT = 2
+# A block ends at a heading if it is already this part of the maximum size, so that a section is
+# not split without need.
+_HEADING_BREAK = 0.6
+
+_HEADING = re.compile(r"#{1,6}[ \t]")
+_CAPTION = re.compile(r"(?:\*\*)?(?:table|tab\.|tabla|tabela|tableau)\s*[A-Z]?\d*", re.IGNORECASE)
+_TABLE_ROW_START = re.compile(r"<tr[\s>]")
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+
+
+def _is_table(unit: str) -> bool:
+    return unit.lstrip().lower().startswith("<table") or unit.lstrip().startswith("|")
+
+
+def _table_rows(table: str) -> tuple[str, list[str], str]:
+    """Split an HTML table into the text before the first row, the rows and the text after them.
+
+    Each row starts at "<tr". The search uses str.find, not a regex: for a row without "</tr>", a
+    regex searches to the end of the text again for each row, and the time is quadratic.
+    """
+    lower = table.lower()
+    starts = [m.start() for m in _TABLE_ROW_START.finditer(lower)]
+    if not starts:
+        return table, [], ""
+    end = lower.rfind("</tr>")
+    end = end + len("</tr>") if end > starts[-1] else len(table)
+    bounds = [*starts, end]
+    rows = [table[a:b] for a, b in itertools.pairwise(bounds)]
+    return table[: starts[0]], rows, table[end:]
+
+
+def _split_html_table(table: str, max_chars: int) -> list[str]:
+    """Split an HTML table between its rows. Each part repeats the first row (the column names)."""
+    start, rows, end = _table_rows(table)  # start is "<table>" or "<table><tbody>"
+    if len(rows) < 2:
+        return _split_text(table, max_chars)
+    header = rows[0]
+    end = end or "</table>"
+    parts: list[str] = []
+    current: list[str] = []
+    size = len(start) + len(header) + len(end)
+    for row in rows[1:]:
+        if current and size + len(row) > max_chars:
+            parts.append(start + header + "".join(current) + end)
+            current, size = [], len(start) + len(header) + len(end)
+        current.append(row)
+        size += len(row)
+    parts.append(start + header + "".join(current) + end)
+    return [p if len(p) <= max_chars else p[:max_chars] for p in parts]
+
+
+def _split_pipe_table(table: str, max_chars: int) -> list[str]:
+    """Split a Markdown table between its lines. Each part repeats the header and the |---| line."""
+    lines = table.split("\n")
+    head = lines[:2] if len(lines) > 2 and set(lines[1].replace("|", "").strip()) <= set("-: ") else lines[:1]
+    parts: list[str] = []
+    current: list[str] = []
+    size = sum(len(x) + 1 for x in head)
+    for line in lines[len(head) :]:
+        if current and size + len(line) + 1 > max_chars:
+            parts.append("\n".join(head + current))
+            current, size = [], sum(len(x) + 1 for x in head)
+        current.append(line)
+        size += len(line) + 1
+    parts.append("\n".join(head + current))
+    return [p if len(p) <= max_chars else p[:max_chars] for p in parts]
+
+
+def _split_text(text: str, max_chars: int) -> list[str]:
+    """Split a long paragraph at line ends, then at sentence ends, then at max_chars."""
+    pieces: list[str] = []
+    for line in text.split("\n"):
+        if len(line) <= max_chars:
+            pieces.append(line)
+            continue
+        for sentence in _SENTENCE_END.split(line):
+            pieces += [sentence[i : i + max_chars] for i in range(0, len(sentence), max_chars)] or [""]
+    parts: list[str] = []
+    current = ""
+    for piece in pieces:
+        joined = f"{current}\n{piece}" if current else piece
+        if current and len(joined) > max_chars:
+            parts.append(current)
+            joined = piece
+        current = joined
+    if current:
+        parts.append(current)
+    return parts
+
+
+def _cost(unit: str) -> int:
+    """The size of a paragraph for the size of a block (TABLE_WEIGHT)."""
+    return len(unit) * (TABLE_WEIGHT if _is_table(unit) else 1)
+
+
+def _units(text: str, max_chars: int) -> list[str]:
+    """The paragraphs of the text. A paragraph with a cost above max_chars is split."""
+    units: list[str] = []
+    for paragraph in text.split("\n\n"):
+        if _cost(paragraph) <= max_chars:
+            units.append(paragraph)
+        elif paragraph.lstrip().lower().startswith("<table"):
+            units += _split_html_table(paragraph, max_chars // TABLE_WEIGHT)
+        elif paragraph.lstrip().startswith("|"):
+            units += _split_pipe_table(paragraph, max_chars // TABLE_WEIGHT)
+        else:
+            units += _split_text(paragraph, max_chars)
+    return units
+
+
+def split_blocks(text: str, max_chars: int = DEFAULT_BLOCK_CHARS) -> list[str]:
+    """Split the cleaned text of an article into blocks of max_chars characters or less.
+
+    The characters of a table count TABLE_WEIGHT times. A block ends between two paragraphs, before a
+    heading if possible. A table caption stays with its
+    table. A table longer than a block is split between its rows, and each part repeats the column
+    names. The blocks joined with a blank line give the text again, except for the repeated column
+    names of a split table.
+    """
+    if max_chars < 1_000:
+        raise ValueError(f"max_chars must be 1000 or more, not {max_chars}")
+    text = text.strip()
+    if not text:
+        return []
+    units = _units(text, max_chars)
+    if sum(_cost(u) + 2 for u in units) - 2 <= max_chars:
+        return [text]
+    blocks: list[str] = []
+    current: list[str] = []
+    size = 0
+    for i, unit in enumerate(units):
+        needed = _cost(unit) + 2
+        # A caption and the table after it go into the same block
+        nxt = units[i + 1] if i + 1 < len(units) else ""
+        if _CAPTION.match(unit) and len(unit) < 1_000 and _is_table(nxt):
+            needed += _cost(nxt) + 2
+        full = size + needed > max_chars
+        at_heading = _HEADING.match(unit) is not None and size > _HEADING_BREAK * max_chars
+        if current and (full or at_heading):
+            blocks.append("\n\n".join(current))
+            current, size = [], 0
+        size += _cost(unit) + (2 if current else 0)
+        current.append(unit)
+    if current:
+        blocks.append("\n\n".join(current))
+    return blocks
+
+
+def article_head(text: str, max_chars: int = HEAD_CHARS) -> str:
+    """The start of the article (title, authors, journal) up to the first section after the title.
+
+    The blocks after the first block get it, so the model can write the citation. It ends at the
+    end of a paragraph, and it is max_chars characters or less.
+    """
+    head: list[str] = []
+    size = 0
+    title_seen = False  # The first heading is usually the title, after a line such as "Original Article"
+    for paragraph in text.strip().split("\n\n"):
+        if _HEADING.match(paragraph):
+            if title_seen:
+                break  # The first heading after the title, for example "Abstract"
+            title_seen = True
+        if size + len(paragraph) > max_chars:
+            if not head:
+                head.append(paragraph[:max_chars])
+            break
+        head.append(paragraph)
+        size += len(paragraph) + 2
+    return "\n\n".join(head)
+
+
+_PIPE_TABLE_ROW = re.compile(r"^\|.*\|.*\|", re.MULTILINE)
+
+
+def has_table(text: str) -> bool:
+    """True if the text contains an HTML table or a Markdown table."""
+    return "<table" in text.lower() or _PIPE_TABLE_ROW.search(text) is not None
+
+
+def _row_numbers(record: Mapping[str, str]) -> set[str]:
+    numbers: set[str] = set()
+    for column in SUPPORT_COLUMNS:
+        numbers |= numbers_in(record.get(column, ""))
+    return numbers
+
+
+def _name_words(record: Mapping[str, str]) -> list[str]:
+    return [w.casefold() for w in re.findall(r"[A-Za-z]{3,}", record.get("verbatimScientificName", ""))]
+
+
+def assign_rows(blocks: Sequence[str], records: Sequence[Mapping[str, str]]) -> list[int]:
+    """Return the index of the block for each record: the block that contains most values of the row.
+
+    The values are the numbers of coverage.SUPPORT_COLUMNS, and also individualCount when two blocks
+    have the same number of values. Then the block with the name of the taxon wins, then the block
+    of the row before (the labels follow the tables of the article), then the first block. A row
+    without a value in any block goes to the block of the row before it (or after it, for the first
+    rows). Every record gets exactly one block, so no row is in two targets.
+    """
+    if not blocks:
+        raise ValueError("no blocks")
+    if len(blocks) == 1:
+        return [0] * len(records)
+    block_numbers = [numbers_in(b) for b in blocks]
+    block_words = [set(re.findall(r"[a-z]{3,}", b.casefold())) for b in blocks]
+    chosen: list[int | None] = []
+    previous: int | None = None
+    for rec in records:
+        main = _row_numbers(rec)
+        count = numbers_in(rec.get("individualCount", ""))
+        names = _name_words(rec)
+        keys = [
+            (
+                len(main & block_numbers[b]),
+                len(count & block_numbers[b]),
+                sum(w in block_words[b] for w in names),
+                int(b == previous),
+                -b,  # The first block wins a tie
+            )
+            for b in range(len(blocks))
+        ]
+        if not main or max(k[0] for k in keys) == 0:
+            chosen.append(None)  # Decided below, from the rows around it
+            continue
+        previous = max(range(len(blocks)), key=keys.__getitem__)
+        chosen.append(previous)
+    # The rows without a value: the block of the row before, else the block of the row after
+    out: list[int] = []
+    last: int | None = None
+    for i, b in enumerate(chosen):
+        if b is None:
+            b = last if last is not None else next((c for c in chosen[i + 1 :] if c is not None), 0)
+        out.append(b)
+        last = b
+    return out

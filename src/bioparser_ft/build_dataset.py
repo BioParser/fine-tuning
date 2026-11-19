@@ -14,11 +14,18 @@ Per article (one parsed PDF + all TSVs linked to it) this
    and excludes pairs below --min-coverage (wrong PDF, lost tables, supplement data),
 4. removes the rows that have no value in the parsed text (coverage.row_support): the model
    cannot learn to copy a value that is not in its input. --keep-unsupported-rows keeps them,
-5. serialises the target in the model TSV dialect (tsv.to_model_tsv),
-6. assigns train/val/test by a hash of the citation, so multi-file papers
+5. splits a long article into blocks of --block-chars characters (blocks.py) and gives each block
+   the rows of the values in it, so the target of a block has only rows that the model can see.
+   An article that fits in one block is one example. A block of text without label rows has a
+   target with only the header: the model learns to write no rows for the introduction or the
+   discussion. A block with a table but without label rows is not used: possibly the curator did
+   not label that table (e.g. the 67 appendix blocks of a compilation without labels),
+6. serialises the target in the model TSV dialect (tsv.to_model_tsv),
+7. assigns train/val/test by a hash of the citation, so multi-file papers
    (e.g. "Abraham et al., 2022" + "... part 2") never straddle splits and adding
-   new papers later does not reshuffle existing ones,
-7. writes chat-format JSONL plus build_report.json (exclusions, unmatched files).
+   new papers later does not reshuffle existing ones. All the blocks of an article are
+   in the same split,
+8. writes chat-format JSONL plus build_report.json (exclusions, unmatched files).
 
 Token-length filtering happens at training time with the real tokenizer.
 """
@@ -34,10 +41,11 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from .blocks import DEFAULT_BLOCK_CHARS, article_head, assign_rows, has_table, split_blocks
 from .coverage import label_coverage, numbers_in, row_support
 from .linking import Pair, link
 from .markdown import clean_markdown
-from .schema import MODEL_COLUMNS, PROMPT_VERSION, build_messages
+from .schema import DEFAULT_PROMPT, MODEL_COLUMNS, PROMPT_VERSION, SYSTEM_PROMPTS, block_messages
 from .tsv import Record, read_ets_tsv, to_model_tsv
 
 SPLITS = ("train", "val", "test")
@@ -145,6 +153,9 @@ class ExampleInfo:
     duplicate_rows: int = 0  # Removed: equal to an earlier row
     unsupported_rows: int = 0  # Removed: no value of the row is in the parsed text
     partly_supported_rows: int = 0  # Kept: some values of the row are not in the parsed text
+    n_blocks: int = 0  # The number of examples of the article (blocks.split_blocks)
+    blocks_without_rows: int = 0  # Blocks of text without label rows: the target is only the header
+    table_blocks_without_rows: int = 0  # Not used: blocks with a table but without label rows
 
 
 def build(
@@ -161,7 +172,11 @@ def build(
     keep_unsupported_rows: bool = False,
     folds: int = 0,
     fold: int = 0,
+    block_chars: int = DEFAULT_BLOCK_CHARS,
+    prompt: str = DEFAULT_PROMPT,
 ) -> dict[str, Any]:
+    if prompt not in SYSTEM_PROMPTS:
+        raise ValueError(f"unknown prompt {prompt!r}; use one of {sorted(SYSTEM_PROMPTS)}")
     if folds and not (folds >= 2 and 0 <= fold < folds):
         raise ValueError(f"fold must be 0 ... {folds - 1}, and folds must be 2 or more")
     if manifest is None:
@@ -190,7 +205,7 @@ def build(
         except (OSError, ValueError) as exc:
             articles.append((pair, None, "", str(exc)))
             continue
-        markdown = clean_markdown(raw)  # For the coverage check and the report
+        markdown = clean_markdown(raw)  # Clean one time: the model input, the coverage check and the report
         first = first_with_text.setdefault(hashlib.sha256(markdown.encode()).hexdigest(), pair)
         if first is not pair:
             first.tsv_paths.extend(pair.tsv_paths)
@@ -296,6 +311,11 @@ def build(
                 citation or example_id, val_fraction, test_fraction, salt, folds=folds, fold=fold
             )
         )
+        blocks = split_blocks(markdown, block_chars) if split else []
+        block_of_row = assign_rows(blocks, records) if blocks else []
+        rows_of_block = [
+            [r for r, b in zip(records, block_of_row, strict=True) if b == i] for i in range(len(blocks))
+        ]
         infos.append(
             ExampleInfo(
                 id=example_id,
@@ -312,40 +332,68 @@ def build(
                 duplicate_rows=duplicate_rows,
                 unsupported_rows=unsupported,
                 partly_supported_rows=partly,
+                n_blocks=len(blocks),
+                blocks_without_rows=sum(
+                    not rows and not has_table(b) for b, rows in zip(blocks, rows_of_block, strict=True)
+                ),
+                table_blocks_without_rows=sum(
+                    not rows and has_table(b) for b, rows in zip(blocks, rows_of_block, strict=True)
+                ),
             )
         )
         if split is None:
             continue
-        rows_by_split[split].append(
-            {
-                "id": example_id,
-                "split": split,
-                "prompt_version": PROMPT_VERSION,
-                "source_markdown": pair.markdown.path.name,
-                "source_tsvs": [p.name for p in pair.tsv_paths],
-                "references": records[0]["references"],
-                "n_rows": len(records),
-                "value_coverage": cov.value_ratio,
-                # build_messages cleans the text one time, as at inference. A second clean can give
-                # a different text: for example, NFC runs before the code removes zero-width characters.
-                "messages": build_messages(raw_markdown, to_model_tsv(records)),
-            }
-        )
+        # The text is cleaned one time, as at inference (schema.article_messages). A second clean can
+        # give a different text: for example, NFC runs before the code removes zero-width characters.
+        head = article_head(markdown) if len(blocks) > 1 else ""
+        for part, (block, block_rows) in enumerate(zip(blocks, rows_of_block, strict=True), start=1):
+            if not block_rows and has_table(block):
+                continue  # Possibly a table that the curator did not label. The part numbers stay.
+            rows_by_split[split].append(
+                {
+                    "id": example_id if len(blocks) == 1 else f"{example_id}#{part}",
+                    "article_id": example_id,
+                    "part": part,
+                    "parts": len(blocks),
+                    "split": split,
+                    "prompt_version": PROMPT_VERSION,
+                    "prompt": prompt,
+                    "block_chars": block_chars,
+                    "source_markdown": pair.markdown.path.name,
+                    "source_tsvs": [p.name for p in pair.tsv_paths],
+                    "references": records[0]["references"],
+                    "n_rows": len(block_rows),
+                    "value_coverage": cov.value_ratio,
+                    "messages": block_messages(
+                        block,
+                        to_model_tsv(block_rows),
+                        part=part,
+                        parts=len(blocks),
+                        head=head,
+                        prompt=prompt,
+                    ),
+                }
+            )
 
     out_dir.mkdir(parents=True, exist_ok=True)
     for split, rows in rows_by_split.items():
         with (out_dir / f"{split}.jsonl").open("w", encoding="utf-8") as fh:
-            for row in sorted(rows, key=lambda r: r["id"]):
+            for row in sorted(rows, key=lambda r: (r["article_id"], r["part"])):
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
     excluded = [i for i in infos if i.excluded_reason]
     used = [i for i in infos if i.split]
     report = {
         "prompt_version": PROMPT_VERSION,
+        "prompt": prompt,
+        "block_chars": block_chars,
         "manifest": str(manifest) if manifest else None,
         "folds": {"folds": folds, "fold": fold} if folds else None,
         "counts": {s: len(r) for s, r in rows_by_split.items()}
+        | {f"{s}_articles": len({r["article_id"] for r in rows}) for s, rows in rows_by_split.items()}
         | {
+            "blocks_without_rows": sum(i.blocks_without_rows for i in used),
+            "table_blocks_without_rows": sum(i.table_blocks_without_rows for i in used),
             "excluded": len(excluded),
             "unmatched_tsv": len(unmatched),
             "joined_by_citation": len(linked.unmatched_tsv) - len(unmatched),
@@ -374,8 +422,14 @@ def _print_summary(report: dict[str, Any], out_dir: Path) -> None:
     if report.get("manifest"):
         print(f"manifest: {report['manifest']}")
     print(
-        f"train={c['train']} val={c['val']} test={c['test']} excluded={c['excluded']} "
-        f"unmatched_tsv={c['unmatched_tsv']}  ->  {out_dir}"
+        f"articles: train={c['train_articles']} val={c['val_articles']} test={c['test_articles']} "
+        f"excluded={c['excluded']} unmatched_tsv={c['unmatched_tsv']}  ->  {out_dir}"
+    )
+    print(
+        f"  examples (blocks of {report['block_chars']} characters or less): train={c['train']} "
+        f"val={c['val']} test={c['test']}; {c['blocks_without_rows']} blocks of text have no rows; "
+        f"{c['table_blocks_without_rows']} blocks with a table but no rows are not used; "
+        f"system prompt: {report['prompt']}"
     )
     print(
         f"  TSVs joined by citation: {c['joined_by_citation']}; parsed files with the same text: "
@@ -426,6 +480,20 @@ def main(argv: Sequence[str] | None = None) -> None:
         action="store_true",
         help="keep the label rows that have no value in the parsed text (default: remove them)",
     )
+    ap.add_argument(
+        "--block-chars",
+        type=int,
+        default=DEFAULT_BLOCK_CHARS,
+        help="the maximum size of a block of an article, in characters (default: %(default)s, "
+        "approximately 13,000 tokens). A longer article is split into blocks. Use the same value at "
+        "inference: the training records it.",
+    )
+    ap.add_argument(
+        "--prompt",
+        choices=sorted(SYSTEM_PROMPTS),
+        default=DEFAULT_PROMPT,
+        help="the system prompt (schema.SYSTEM_PROMPTS, default: %(default)s). The training records it.",
+    )
     ap.add_argument("--salt", default="bioparser-split-v1", help="change only to draw a new split")
     ap.add_argument(
         "--folds",
@@ -452,6 +520,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         keep_unsupported_rows=args.keep_unsupported_rows,
         folds=args.folds,
         fold=args.fold,
+        block_chars=args.block_chars,
+        prompt=args.prompt,
     )
     _print_summary(report, args.out_dir)
 

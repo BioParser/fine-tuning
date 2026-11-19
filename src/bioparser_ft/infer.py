@@ -7,7 +7,11 @@
     uv run bioparser-predict --model outputs/qwen3.5-0.8b-ets/lora_adapter \\
         --dataset data/processed/test.jsonl --out outputs/preds_test.jsonl
 
-With --dataset, the command compares each prediction with the gold table of the example, if the
+With --markdown, the command splits a long article into blocks, as the dataset builder did for the
+training (blocks.py), writes the rows of each block, and joins them. It uses the system prompt and
+the block size that bioparser_ft.json of the model gives.
+
+With --dataset, each line is one block, and the command compares each prediction with the gold table of the example, if the
 example has one. It shows the metrics of the article and of all the articles until then. At the
 end, it shows the same summary as bioparser-evaluate.
 """
@@ -24,9 +28,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from .blocks import DEFAULT_BLOCK_CHARS
 from .chat import render_prompt, text_tokenizer
 from .evaluate import aggregate, format_summary, gold_tsv, score_output
-from .schema import PROMPT_VERSION, build_messages
+from .schema import DEFAULT_PROMPT, PROMPT_VERSION, article_messages
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +72,16 @@ def check_prompt_version(model_path: str | Path) -> None:
             f"{model_path} was trained with prompt_version {trained!r}, but the code uses "
             f"{PROMPT_VERSION!r}. Train the model again, or use the code of its version."
         )
+
+
+def prompt_settings(model_path: str | Path) -> tuple[str, int]:
+    """Return the system prompt name and the block size of the training (bioparser_ft.json).
+
+    The model must get the prompt and the blocks that it learned. A model folder without the file
+    (for example a Hub id) gets the defaults.
+    """
+    meta = read_training_metadata(model_path) or {}
+    return meta.get("prompt", DEFAULT_PROMPT), int(meta.get("block_chars") or DEFAULT_BLOCK_CHARS)
 
 
 def check_base_model(model: Any, model_path: str | Path) -> bool:
@@ -184,8 +199,21 @@ def generate_from_messages(
     )
 
 
-def generate_tsv(model: Any, processor: Any, markdown: str, **kwargs: Any) -> Generation:
-    return generate_from_messages(model, processor, build_messages(markdown), **kwargs)
+def generate_article(
+    model: Any,
+    processor: Any,
+    markdown: str,
+    *,
+    prompt: str = DEFAULT_PROMPT,
+    block_chars: int = DEFAULT_BLOCK_CHARS,
+    **kwargs: Any,
+) -> list[Generation]:
+    """Write the TSV of each block of a parsed article. Use the prompt and block_chars of the
+    training (prompt_settings). postprocess.block_outputs_to_ets_records joins the outputs."""
+    return [
+        generate_from_messages(model, processor, messages, **kwargs)
+        for messages in article_messages(markdown, block_chars=block_chars, prompt=prompt)
+    ]
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -200,13 +228,25 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--out", type=Path, help="output file (default: stdout for --markdown)")
     args = ap.parse_args(argv)
 
-    from .postprocess import to_ets_records
+    from .postprocess import block_outputs_to_ets_records
 
     model, processor = load_for_inference(args.model, max_seq_length=args.max_seq_length)
     kw = {"max_new_tokens": args.max_new_tokens, "max_seq_length": args.max_seq_length}
     if args.markdown:
-        gen = generate_tsv(model, processor, args.markdown.read_text(encoding="utf-8"), **kw)
-        result = to_ets_records(gen.text, references=args.references, complete=gen.complete)
+        prompt, block_chars = prompt_settings(args.model)
+        gens = generate_article(
+            model,
+            processor,
+            args.markdown.read_text(encoding="utf-8"),
+            prompt=prompt,
+            block_chars=block_chars,
+            **kw,
+        )
+        for i, gen in enumerate(gens, start=1):
+            print(f"part {i}/{len(gens)}: {gen.new_tokens} tokens in {gen.seconds:.0f}s", file=sys.stderr)
+        result = block_outputs_to_ets_records(
+            [g.text for g in gens], [g.complete for g in gens], references=args.references
+        )
         payload = result.to_json()
         if args.out:
             args.out.write_text(payload, encoding="utf-8")

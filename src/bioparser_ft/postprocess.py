@@ -121,9 +121,44 @@ def to_ets_records(
         DOI resolver); when given it replaces whatever the model generated.
     complete:   pass False when generation stopped without EOS (see infer.Generation).
     """
-    parsed = parse_model_tsv(model_output, complete=complete)
-    warnings = list(parsed.warnings)
-    rows: list[Record] = parsed.records
+    return block_outputs_to_ets_records(
+        [model_output],
+        [complete],
+        references=references,
+        fill_taxon_rank=fill_taxon_rank,
+        expand_genera=expand_genera,
+    )
+
+
+def block_outputs_to_ets_records(
+    outputs: Sequence[str],
+    completes: Sequence[bool],
+    *,
+    references: str | None = None,
+    fill_taxon_rank: bool = True,
+    expand_genera: bool = True,
+) -> EtsResult:
+    """Like to_ets_records, for the outputs of the blocks of one article (blocks.py), in sequence.
+
+    The parser reads each output separately: a DITTO cell in the first row of a block has no cell
+    above, and it does not get a value of the block before. The citation of the first block that has
+    one is used for all the rows, because the model sees the title and the authors best in the first
+    block. complete is False if a block was cut by the token budget.
+    """
+    if len(outputs) != len(completes):
+        raise ValueError("one complete value for each output")
+    warnings: list[str] = []
+    rows: list[Record] = []
+    for part, (output, complete) in enumerate(zip(outputs, completes, strict=True), start=1):
+        parsed = parse_model_tsv(output, complete=complete)
+        prefix = f"part {part}: " if len(outputs) > 1 else ""
+        warnings += [prefix + w for w in parsed.warnings]
+        rows += parsed.records
+    citation = next((r["references"] for r in rows if r.get("references")), "")
+    if len(outputs) > 1 and citation:
+        for rec in rows:
+            rec["references"] = citation
+    complete = all(completes)
     if expand_genera and (n := expand_abbreviated_genera(rows)):
         warnings.append(f"expanded {n} abbreviated genus names")
 

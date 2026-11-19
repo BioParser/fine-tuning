@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -171,3 +172,12 @@ def test_train_config_validates_the_metric_options() -> None:
         TrainConfig(best_metric="cell_f2")
     with pytest.raises(ValueError, match="eval_docs"):
         TrainConfig(eval_docs=-1)
+
+
+def test_the_default_model_is_the_pinned_4b_model() -> None:
+    cfg = TrainConfig()
+    assert cfg.model_name == "Qwen/Qwen3.5-4B" and cfg.model_revision == train.MODEL_REVISIONS[cfg.model_name]
+    assert cfg.max_seq_length == 32768
+    small = replace(cfg, model_name="Qwen/Qwen3.5-0.8B", model_revision=None)  # As main() does
+    assert small.model_revision == train.MODEL_REVISIONS["Qwen/Qwen3.5-0.8B"]
+    assert TrainConfig(model_name="someone/other").model_revision is None
