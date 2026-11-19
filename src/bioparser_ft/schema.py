@@ -304,13 +304,14 @@ def _prompts(output_format: str) -> Mapping[str, str]:
 #   full:    the task, the output rules and a definition of each key
 #   compact: the task and the output rules. After the fine-tuning, the model knows the keys from
 #            the labels, and each example is approximately 500 tokens shorter. With dataset v3,
-#            compact gave a better cell F1 than full (0.067 and 0.050, 4B, 2 epochs).
+#            compact gave a better cell F1 than full (0.067 and 0.050, 4B, 2 epochs), but with the
+#            keyed format (v4, 4 epochs) full found more values: F1 of the numbers 0.43 and 0.33.
 #   guided:  full, and the extraction rules of the labels (copy, do not calculate)
 PROMPTS_OF_FORMAT: Mapping[str, Mapping[str, str]] = MappingProxyType(
     {f: _prompts(f) for f in OUTPUT_FORMATS}
 )
 SYSTEM_PROMPTS: Mapping[str, str] = PROMPTS_OF_FORMAT[DEFAULT_FORMAT]
-DEFAULT_PROMPT = "compact"
+DEFAULT_PROMPT = "full"
 SYSTEM_PROMPT: str = SYSTEM_PROMPTS[DEFAULT_PROMPT]
 
 # Two steps (build_dataset --two-step): first the model lists the taxa and the traits of the block,

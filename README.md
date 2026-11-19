@@ -295,10 +295,11 @@ the inference uses the prompt of the training.
 | Name | Content |
 |---|---|
 | `full` (default) | The task, the output rules and a definition of each column |
-| `compact` | The task and the output rules, without the definitions (approximately 600 tokens shorter) |
+| `compact` | The task and the output rules, without the definitions (approximately 500 tokens shorter) |
 | `guided` | `full`, and the extraction rules of the labels: copy the numbers, do not calculate them |
 
-To compare the prompts on a model, use `scripts/compare_prompts.py`.
+To compare the prompts on a model, use `scripts/compare_prompts.py`. On the validation split
+(4B, keyed format, 4 epochs), `full` found more of the numbers than `compact`: F1 0.43 and 0.33.
 
 **CAUTION:** If you change the columns, the prompt or the rules that clean the text, increase
 `PROMPT_VERSION` in `src/bioparser_ft/schema.py`. Then make the dataset again and train the model again. The tools

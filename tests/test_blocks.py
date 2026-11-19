@@ -202,7 +202,7 @@ def test_prompt_settings_of_the_dataset() -> None:
         "two_step": True,
         "output_format": "json",
     }
-    default = {"prompt": "compact", "block_chars": 36_000, "two_step": False, "output_format": "keyed"}
+    default = {"prompt": "full", "block_chars": 36_000, "two_step": False, "output_format": "keyed"}
     assert prompt_settings([{}]) == default  # A row without the keys: the defaults
     with pytest.raises(ValueError, match="different settings"):
         prompt_settings([{"prompt": "compact"}, {"prompt": "full"}])
