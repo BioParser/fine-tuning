@@ -266,8 +266,8 @@ it: with 32,768 tokens, 21 of 100 articles were too long, and they had 56% of th
   table, for example the appendices of a compilation of which only some taxa have labels.
 - An article that fits in one block is one example, with the same text as before.
 
-All 214 examples of dataset v3 fit in 32,768 tokens (before: 79 of 100 articles, with 44% of the
-rows). `bioparser-predict --markdown` and the API split the article in the same way, with the block
+All 211 examples of dataset v3 (11,875 rows) fit in 32,768 tokens (before: 79 of 100 articles,
+with 44% of the rows). `bioparser-predict --markdown` and the API split the article in the same way, with the block
 size of the training (`bioparser_ft.json`), and `block_outputs_to_ets_records` joins the rows.
 
 ### System prompts
