@@ -38,7 +38,11 @@ def test_every_file_reads_and_round_trips(tables: list[EtsTable]) -> None:
         # The output format of the model. Without the curator columns, some rows of a file are equal:
         # the parser (and build_dataset) keep each record one time.
         seen: set[tuple[str, ...]] = set()
-        unique = [r for r in expected if not (tuple(r.values()) in seen or seen.add(tuple(r.values())))]
+        unique = []
+        for r in expected:
+            if tuple(r.values()) not in seen:
+                seen.add(tuple(r.values()))
+                unique.append(r)
         keyed = parse_model_text(to_model_text(t.records))
         assert keyed.malformed_rows == 0 and keyed.records == unique, t.path.name
         total += len(t.records)
