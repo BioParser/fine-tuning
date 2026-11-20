@@ -14,17 +14,47 @@
 #   the other PDFs are parsed, MinerU prints "Batch finished: succeeded=.. failed=..", and this
 #   script exits with an error. Older versions stopped at the first failure.
 # * Local parsing only. Do NOT add --remote: it uploads the client's PDFs to mineru.net.
+# * GPUS="0 1" starts one MinerU process for each GPU. Each process gets a part of the PDFs in
+#   PDF_DIR (not in its subfolders). The standard tier runs its VLM in llama.cpp on Vulkan, so
+#   GGML_VK_VISIBLE_DEVICES selects the GPU (CUDA_VISIBLE_DEVICES does not). The ONNX models
+#   use the default GPU in all processes. The output does not change with the GPU.
 set -euo pipefail
 
 MINERU_VERSION="${MINERU_VERSION:-4.2.3}"
-TIER="${TIER:-basic}" # basic = local lightweight models; standard/advanced use a VLM
+TIER="${TIER:-standard}" # basic = local lightweight models; standard = also a local VLM
+GPUS="${GPUS:-}"
 PDF_DIR="${1:-fine_tuning_data/pdfs}"
 OUT_DIR="${2:-fine_tuning_data/parsed}"
 
 mkdir -p "$OUT_DIR"
-cmd=(uvx --from "mineru==${MINERU_VERSION}" mineru-kit parse "$PDF_DIR" -o "$OUT_DIR" --format zip --tier "$TIER")
+cmd=(uvx --from "mineru==${MINERU_VERSION}" mineru-kit parse)
+opts=(-o "$OUT_DIR" --format zip --tier "$TIER")
 if command -v systemd-inhibit >/dev/null 2>&1; then # keep the machine awake for long batches
   cmd=(systemd-inhibit --what=idle --who=mineru --why="PDF parsing" "${cmd[@]}")
 fi
-"${cmd[@]}"
+if [ -z "$GPUS" ]; then
+  "${cmd[@]}" "$PDF_DIR" "${opts[@]}"
+else
+  read -r -a gpus <<< "$GPUS"
+  # The largest files first, in turn to each GPU, so that the parts have a similar size.
+  mapfile -t pdfs < <(find "$PDF_DIR" -maxdepth 1 -type f -iname '*.pdf' -printf '%s\t%p\n' | sort -rn | cut -f2-)
+  pids=()
+  for i in "${!gpus[@]}"; do
+    part=()
+    for ((j = i; j < ${#pdfs[@]}; j += ${#gpus[@]})); do part+=("${pdfs[j]}"); done
+    [ ${#part[@]} -gt 0 ] || continue
+    log="$OUT_DIR/parse_gpu${gpus[i]}.log"
+    echo "GPU ${gpus[i]}: ${#part[@]} PDF files, log $log"
+    GGML_VK_VISIBLE_DEVICES=${gpus[i]} CUDA_VISIBLE_DEVICES=${gpus[i]} \
+      "${cmd[@]}" "${part[@]}" "${opts[@]}" > "$log" 2>&1 &
+    pids+=($!)
+  done
+  failed=0
+  for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+  grep -h "Batch finished" "$OUT_DIR"/parse_gpu*.log || true
+  if [ "$failed" -ne 0 ]; then
+    echo "MinerU did not parse all files. Find the errors in $OUT_DIR/parse_gpu*.log." >&2
+    exit 1
+  fi
+fi
 echo "Parsed into $OUT_DIR. Next: uv run bioparser-build-dataset"

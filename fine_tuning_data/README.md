@@ -225,11 +225,18 @@ server. The scholarly APIs get 5 requests each second or less.
 
 ```bash
 scripts/parse_pdfs.sh
+# Or one MinerU process for each GPU:
+GPUS="0 1" scripts/parse_pdfs.sh
 ```
 
 The script parses each PDF file in `fine_tuning_data/pdfs/` with MinerU. It writes one zip file
 for each PDF file to `fine_tuning_data/parsed/`. To use other folders, give them as arguments:
 `scripts/parse_pdfs.sh PDF_DIR OUT_DIR`.
+
+With `GPUS`, each GPU gets a part of the PDF files in `PDF_DIR` (the files in its subfolders are
+not used). The logs are in `parsed/parse_gpu<N>.log`. The VLM of the `standard` tier runs in
+llama.cpp on Vulkan, so the script selects the GPU with `GGML_VK_VISIBLE_DEVICES`. The output
+does not change with the GPU.
 
 If MinerU cannot parse a PDF file, for example a damaged or encrypted file, it shows an error and
 parses the other PDF files. At the end, MinerU shows a summary, for example
@@ -240,7 +247,8 @@ stopped before the end. Find the cause in the error messages, and then do step 2
 
 MinerU operates on your computer, in a separate `uvx` environment. The variable `MINERU_VERSION`
 sets the MinerU version. The default is 4.2.3. The variable `TIER` sets the models. The default is
-`basic`.
+`standard`: local layout and OCR models, and a local VLM. The `standard` tier also reads scanned
+PDF files without a text layer.
 
 **CAUTION:** Do not add the option `--remote` to MinerU. This option sends the client PDF files
 to the servers of MinerU.
@@ -250,11 +258,11 @@ same version and tier as production. The bioparser repository sets them in
 `docker/mineru.Dockerfile`. Compare the two repositories before you make the training data.
 
 If you change the version or the tier, download the models for them one time. Then give the
-version and the tier to the script. For example, for MinerU 4.2.3 and the tier `basic`:
+version and the tier to the script. For example, for MinerU 4.2.3 and the tier `standard`:
 
 ```bash
-uvx --from "mineru==4.2.3" mineru-models-download --tier basic
-MINERU_VERSION=4.2.3 TIER=basic scripts/parse_pdfs.sh
+uvx --from "mineru==4.2.3" mineru-models-download --tier standard
+MINERU_VERSION=4.2.3 TIER=standard scripts/parse_pdfs.sh
 ```
 
 When you change the version or the tier, delete the old files in `fine_tuning_data/parsed/`. Then

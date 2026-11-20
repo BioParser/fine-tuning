@@ -38,7 +38,7 @@ uv run unsloth install-kernels causal_conv1d
 uv run playwright install chromium
 
 # Download the MinerU models for scripts/parse_pdfs.sh.
-uvx --from "mineru==4.2.3" mineru-models-download --tier basic
+uvx --from "mineru==4.2.3" mineru-models-download --tier standard
 ```
 
 **NOTE:** `uv sync` removes `causal_conv1d`, because `uv.lock` does not contain it. After each
@@ -71,8 +71,8 @@ uv run bioparser-fetch-pdfs --email you@helsinki.fi --browser --manual \
 #     fine_tuning_data/pdfs/_unverified/ first. Without --apply, the command only shows the result.
 uv run bioparser-link-pdfs --apply
 
-# 2. Parse the PDF files with MinerU.
-scripts/parse_pdfs.sh
+# 2. Parse the PDF files with MinerU. GPUS="0 1" uses two GPUs.
+GPUS="0 1" scripts/parse_pdfs.sh
 
 # 3. Merge the parsed PDF files with the ETS files, and make the dataset.
 uv run bioparser-build-dataset
@@ -419,7 +419,7 @@ MAX_MARKDOWN_CHARS = 400_000  # Approximately 100,000 tokens: more than the cont
 
 
 class ParseRequest(BaseModel):
-    # MinerU output for one PDF file. Use the MinerU version of the training data.
+    # MinerU output for one PDF file. Use the MinerU version and tier of the training data.
     markdown: str = Field(max_length=MAX_MARKDOWN_CHARS)
     references: str | None = Field(default=None, max_length=2_000)  # A correct Harvard citation
 
