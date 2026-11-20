@@ -223,11 +223,17 @@ uv run bioparser-grpo --adapter outputs/qwen3.5-4b-ets/lora_adapter --dataset-di
 ## Metrics
 
 `bioparser-evaluate` compares the generated TSV table of each article with the gold table. It
-normalizes the values first, for example `5.20` is equal to `5.2`. It gives the metrics on 3 levels:
+normalizes the values first, for example `5.20` is equal to `5.2`. It gives the metrics on 5 levels:
 
 - `row`: a full row, with all the generated columns except `references`.
 - `cell`: one fact, that is the taxon, the trait, the column and the value of one cell that is not empty.
 - `value`: the cell facts of the numeric columns only.
+- `numbers`: the taxon, the column and the value of the numeric columns. The trait name is not
+  compared, so this level shows if the model copies the correct numbers for the correct taxon.
+- `value_lenient`: the `value` level with a lenient trait name. `ZYW`, `zygomatic width (ZYW)`,
+  `ZYW - zygomatic width` and `ZYW: zygomatic width` are the same trait. The difference between
+  `value` and `value_lenient` is the error that comes from the form of the trait name. This level
+  is a diagnostic only: `TL: total length` and `TL: tail length` also agree.
 
 TP is the number of generated items that are also gold items. FP is the number of the other
 generated items, and FN is the number of the other gold items. For each level:
@@ -241,6 +247,39 @@ generated items, and FN is the number of the other gold items. For each level:
 The code adds the counts of all the articles before it calculates these values (micro average).
 `exact_match` is the part of the articles where the generated rows are exactly the gold rows, in
 any sequence. `references_exact` is the part of the articles with the correct citation.
+The false-positive rate of a level is 1 - precision, and the false-negative rate is 1 - recall.
+
+The command also uses the input text of each block:
+
+- `grounded_share`: the part of the generated numbers that are in the input of their block. A
+  number that is not in the input is a value that the model invented.
+- `empty_blocks` and `empty_blocks_with_records`: the blocks without gold records, and the part of
+  them for which the model wrote records (it did not abstain).
+
+### Error analysis and comparisons
+
+```bash
+# Where are the errors? Column agreement, trait names, slices and bootstrap intervals
+uv run bioparser-evaluate --dataset data/processed/val.jsonl --predictions preds_a.jsonl --analysis
+# Is B better than A, or is the difference noise? (a paired bootstrap on the same blocks)
+uv run bioparser-evaluate --dataset data/processed/val.jsonl --predictions preds_a.jsonl \
+    --compare preds_b.jsonl
+```
+
+`--analysis` (`analysis.py`) shows:
+
+- **Column agreement:** each generated row is paired with the gold row that has the most shared
+  values. For these pairs, the part of the rows in which each column agrees. A column with low
+  agreement is the reason why the full rows do not match.
+- **Trait names:** the most frequent generated and gold trait names that do not agree.
+- **Slices:** the scores for table blocks and text blocks, for the parse coverage of the article,
+  and for each article.
+- **Intervals:** 95% bootstrap intervals over the blocks (1000 resamples, a fixed seed). The
+  validation split has only 19 blocks, so a difference smaller than the interval is noise.
+
+`--compare` gives the difference B - A of each F1 score, and its 95% interval. Each resample takes
+the same blocks from A and from B. If the interval does not contain 0, the difference is larger
+than the noise of the blocks. `--out` writes all of the report as JSON.
 
 ## Output format
 

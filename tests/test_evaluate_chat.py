@@ -69,7 +69,7 @@ def test_accuracy_and_exact_match() -> None:
 def test_scalar_metrics() -> None:
     flat = scalar_metrics(aggregate([score_document(GOLD, GOLD)]))
     assert flat["cell_f1"] == flat["value_accuracy"] == flat["exact_match"] == 1.0
-    assert len(flat) == 3 * 3 + 2 and all(isinstance(v, float) for v in flat.values())
+    assert len(flat) == 5 * 3 + 2 and all(isinstance(v, float) for v in flat.values())
     assert "exact_match" not in scalar_metrics(aggregate([]))
 
 

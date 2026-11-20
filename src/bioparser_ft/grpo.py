@@ -29,7 +29,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from .coverage import VALUE_COLUMNS, numbers_in
+from .coverage import invented_numbers
 from .evaluate import aggregate, gold_tsv, score_output
 from .rowformat import parse_model_text
 from .schema import NO_RECORDS
@@ -58,15 +58,8 @@ def reward_invented(completions: Sequence[Any], block: Sequence[str], **kwargs: 
     """Minus INVENTED_WEIGHT times the part of the generated value numbers that are not in the block."""
     rewards = []
     for completion, text in zip(completions, block, strict=True):
-        allowed = numbers_in(text, min_value=0)
-        generated = [
-            n
-            for rec in parse_model_text(_text(completion)).records
-            for col in VALUE_COLUMNS
-            for n in numbers_in(rec[col], min_value=0)
-        ]
-        invented = sum(n not in allowed for n in generated)
-        rewards.append(-INVENTED_WEIGHT * invented / len(generated) if generated else 0.0)
+        invented, generated = invented_numbers(parse_model_text(_text(completion)).records, text)
+        rewards.append(-INVENTED_WEIGHT * invented / generated if generated else 0.0)
     return rewards
 
 

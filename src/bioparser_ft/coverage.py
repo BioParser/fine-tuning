@@ -60,6 +60,19 @@ def numbers_in(text: str, *, min_value: int = 10) -> set[str]:
     return out
 
 
+def invented_numbers(records: Iterable[Mapping[str, str]], text: str) -> tuple[int, int]:
+    """Return (invented, generated): the numbers in the VALUE_COLUMNS of the records, and how many of
+    them are not in text. A number that is not in the input is a value that the model invented.
+
+    All numbers count here (min_value=0), also small counts, because the check is on the output.
+    """
+    allowed = numbers_in(text, min_value=0)
+    generated = [
+        n for rec in records for col in VALUE_COLUMNS for n in numbers_in(rec.get(col, ""), min_value=0)
+    ]
+    return sum(n not in allowed for n in generated), len(generated)
+
+
 def _name_key(name: str) -> str:
     """Most specific lower-case epithet of a name (genus if there is none)."""
     words: list[str] = re.findall(r"[A-Za-z]+", name)
