@@ -24,7 +24,13 @@ from typing import Any
 # generated v3 rows had a wrong number of TABs. Optional two steps: first the traits, then the records.
 # v5: the model does not write CURATOR_COLUMNS, the builder empties the label cells that are not in
 # the block (blocks.prune_cells), and the output format is keyed or json (OUTPUT_FORMATS).
-PROMPT_VERSION = "ets-v5"
+# v6: DITTO only for the long text columns (DITTO_COLUMNS). The model wrote unit=DITTO in 891 of 926
+# unit fields, and one wrong unit went on to the end of the table (284 rows "g" for lengths in one
+# validation block). The trait name is the definition as the article writes it. Optional
+# <definitions> (blocks.block_glossary): the sentences of other blocks that define the abbreviations
+# of the block. Labels: "unitless" is "UNITLESS"; a statisticalMethod without a dispersion and a
+# sex or lifeStage without a letter (a label error such as "55") are emptied (blocks.prune_cells).
+PROMPT_VERSION = "ets-v6"
 
 # Column order of the client's ETS TSV exports (identical header in all delivered files).
 ETS_COLUMNS: tuple[str, ...] = (
@@ -82,13 +88,26 @@ NUMBER_COLUMNS: tuple[str, ...] = (
     "dispersion",
     "verbatimTraitValue",
 )
-# In the other columns, a cell with only DITTO has the value of the cell above. 42% of the tokens
-# of the delivered tables repeat the cell above (name, trait, unit, locality, method, source): the
-# mark makes the tables shorter, so more of them fit in the generation budget. No delivered cell is '"'.
+# In the long text columns, a cell with only DITTO has the value of the cell above. 42% of the tokens
+# of the delivered tables repeat the cell above (name, trait, locality, source): the mark makes the
+# tables shorter, so more of them fit in the generation budget. No delivered cell is '"'.
+# Not for the short controlled values (rank, unit, SD/SE, sex, life stage): they are 1 or 2 tokens
+# (the targets of dataset v9 are 6% longer than with DITTO), and a DITTO after a wrong value spreads
+# the error to the end of the table.
 DITTO = '"'
-DITTO_COLUMNS: tuple[str, ...] = tuple(
+DITTO_COLUMNS: tuple[str, ...] = (
+    "verbatimScientificName",
+    "verbatimTraitName",
+    "measurementDeterminedBy",
+    "verbatimLocality",
+    "associatedReferences",
+)
+# The parsers read DITTO in all the text columns: the models of ets-v5 and before also wrote it for
+# rank, unit, SD/SE, sex and life stage, and '"' is not a valid value of these columns.
+DITTO_READ_COLUMNS: tuple[str, ...] = tuple(
     c for c in MODEL_COLUMNS if c not in NUMBER_COLUMNS and c not in DOCUMENT_COLUMNS
 )
+assert set(DITTO_COLUMNS) <= set(DITTO_READ_COLUMNS), "the parsers must read each DITTO that the targets have"
 
 # Separator for list values. Client cells with embedded line breaks (e.g. several
 # associatedReferences) are joined with it; Darwin Core recommends " | " for lists.
@@ -128,6 +147,9 @@ CANONICAL_VALUES: Mapping[str, Mapping[str, str]] = MappingProxyType(
         "lifeStage": MappingProxyType(
             {"adult": "Adult", "adults": "Adult", "juvenile": "Juvenile", "subadult": "Subadult"}
         ),
+        # The labels write a number without a unit (a ratio, an index) as "UNITLESS" or "unitless".
+        # "NA" is a different value: a trait without a number, for example a foraging guild.
+        "verbatimTraitUnit": MappingProxyType({"unitless": "UNITLESS"}),
         "statisticalMethod": MappingProxyType(
             {
                 "sd": "SD",
@@ -163,15 +185,19 @@ FIELD_DEFINITIONS: Mapping[str, str] = MappingProxyType(
             "Superfamily, -idae Family, -inae Subfamily, -ini Tribe."
         ),
         "verbatimTraitName": (
-            "trait name as written. If a table abbreviation is defined elsewhere in the "
-            'article, write "Full name (ABBR)", e.g. "Head and body length (HB)".'
+            "trait name as written. If the article defines the abbreviation of a table (also in "
+            '<definitions>), write the definition as the article writes it, e.g. "Head and body '
+            'length (HB)" or "HB - head and body length".'
         ),
-        "verbatimTraitUnit": "unit as written, e.g. mm, g, kHz.",
+        "verbatimTraitUnit": (
+            "unit as written, e.g. mm, g, kHz. UNITLESS for a number without a unit (e.g. a ratio), "
+            "NA for a trait without a number (e.g. a guild)."
+        ),
         "individualCount": "number of individuals the value is based on (n).",
         "measurementValue_min": "minimum of the reported range.",
         "measurementValue_max": "maximum of the reported range.",
         "dispersion": "the variation value, e.g. the SD or SE number.",
-        "statisticalMethod": "type of the dispersion value: SD or SE.",
+        "statisticalMethod": "type of the dispersion value: SD or SE, only with disp and if the article states it.",
         "verbatimTraitValue": "the reported value (usually the mean), as written.",
         "sex": "Male, Female, Mixed or Unknown.",
         "lifeStage": "e.g. Adult, Juvenile, Subadult.",
@@ -221,8 +247,10 @@ _TASK = (
 # head of the article.
 _PARTS_RULE = (
     '- A long article comes in parts, for example <article part="2/5">. A part after the first '
-    "starts with the title and the authors of the article, then [...]. Extract only the "
-    f"measurements in this part. If this part has no measurements, write only: {NO_RECORDS}\n"
+    "starts with the title and the authors of the article, then [...]. A part can then have "
+    "<definitions>: sentences from other parts that define the abbreviations of this part. "
+    "Extract only the measurements in this part, not in <definitions>. If this part has no "
+    f"measurements, write only: {NO_RECORDS}\n"
 )
 # Rules from the labels of the client. The labels copy the values. They do not calculate them.
 _GUIDANCE = (
@@ -249,7 +277,7 @@ DEFAULT_FORMAT = "keyed"
 
 
 def _output_rules(output_format: str = DEFAULT_FORMAT) -> str:
-    numbers = ", ".join(OUTPUT_KEYS[c] for c in NUMBER_COLUMNS)
+    ditto_keys = ", ".join(OUTPUT_KEYS[c] for c in DITTO_COLUMNS)
     keys = " ".join(OUTPUT_KEYS.values())
     if output_format == "json":
         fields = (
@@ -265,8 +293,8 @@ def _output_rules(output_format: str = DEFAULT_FORMAT) -> str:
             "Leave out a field when the article does not state it. Use the keys in this order:\n"
             f"{keys}\n"
             "- Never put a TAB or a line break inside a value.\n"
-            f"- Write ref on the first line only. When a text field has the same value as in the line "
-            f"above, write key={DITTO}. Not for {numbers}: write each number in full.\n"
+            f"- Write ref on the first line only. When {ditto_keys} has the same value as in the line "
+            f"above, write key={DITTO}. Write all the other fields in full on each line.\n"
         )
     else:
         raise ValueError(f"unknown output format {output_format!r}; use one of {OUTPUT_FORMATS}")
@@ -344,17 +372,24 @@ def system_prompt(
     return prompt
 
 
-def user_message(markdown: str, *, part: int = 1, parts: int = 1, head: str = "") -> str:
+def user_message(markdown: str, *, part: int = 1, parts: int = 1, head: str = "", glossary: str = "") -> str:
     """User turn. `markdown` must already be cleaned with markdown.clean_markdown.
 
     For an article in more than one block, part is the number of the block (1 ... parts), and head is
     blocks.article_head() of the article. The blocks after the first block start with the head.
+    glossary (blocks.block_glossary) comes after the head, in <definitions>.
     """
     if parts == 1:
         return f"<article>\n{markdown.strip()}\n</article>"
     if not 1 <= part <= parts:
         raise ValueError(f"part must be 1 ... {parts}, not {part}")
-    body = markdown.strip() if part == 1 or not head else f"{head.strip()}\n\n[...]\n\n{markdown.strip()}"
+    pieces = []
+    if part > 1 and head.strip():
+        pieces.append(head.strip())
+    if glossary.strip():
+        pieces.append(f"<definitions>\n{glossary.strip()}\n</definitions>")
+    pieces.append(markdown.strip())
+    body = "\n\n[...]\n\n".join(pieces)
     return f'<article part="{part}/{parts}">\n{body}\n</article>'
 
 
@@ -384,6 +419,7 @@ def block_messages(
     part: int = 1,
     parts: int = 1,
     head: str = "",
+    glossary: str = "",
     prompt: str = DEFAULT_PROMPT,
     traits: str | None = None,
     output_format: str = DEFAULT_FORMAT,
@@ -393,7 +429,7 @@ def block_messages(
     traits: the list of step 1 of two steps (traits_messages). It follows the article in <traits>.
     target: the records (rowformat.to_model_text), for a training example.
     """
-    user = user_message(block, part=part, parts=parts, head=head)
+    user = user_message(block, part=part, parts=parts, head=head, glossary=glossary)
     if traits is not None:
         user += f"\n<traits>\n{traits.strip()}\n</traits>"
     messages = [
@@ -409,32 +445,50 @@ def block_messages(
 
 
 def traits_messages(
-    block: str, target: str | None = None, *, part: int = 1, parts: int = 1, head: str = ""
+    block: str,
+    target: str | None = None,
+    *,
+    part: int = 1,
+    parts: int = 1,
+    head: str = "",
+    glossary: str = "",
 ) -> list[dict[str, str]]:
     """Chat messages of step 1 of two steps: the taxa and the traits of the block (rowformat.traits_text)."""
+    user = user_message(block, part=part, parts=parts, head=head, glossary=glossary)
     messages = [
         {"role": "system", "content": TRAITS_PROMPT},
-        {"role": "user", "content": user_message(block, part=part, parts=parts, head=head)},
+        {"role": "user", "content": user},
     ]
     if target is not None:
         messages.append({"role": "assistant", "content": target})
     return messages
 
 
-def article_blocks(markdown: str, *, block_chars: int | None = None) -> list[dict[str, Any]]:
+def article_blocks(
+    markdown: str, *, block_chars: int | None = None, glossary: bool = False
+) -> list[dict[str, Any]]:
     """The blocks of a parsed article, as bioparser-build-dataset makes them, for inference.
 
-    Each item has the keys block, part, parts and head: the arguments of block_messages and
-    traits_messages. Cleans the text one time. Use the block_chars of the training.
+    Each item has the keys block, part, parts, head and glossary: the arguments of block_messages
+    and traits_messages. Cleans the text one time. Use the block_chars and the glossary setting of
+    the training. glossary: give each block the definitions of its abbreviations from the other
+    blocks (blocks.block_glossary); else the glossary of each block is "".
     """
-    from .blocks import DEFAULT_BLOCK_CHARS, article_head, split_blocks
+    from .blocks import DEFAULT_BLOCK_CHARS, article_head, block_glossary, split_blocks
     from .markdown import clean_markdown
 
     text = clean_markdown(markdown)
     blocks = split_blocks(text, block_chars or DEFAULT_BLOCK_CHARS) or [""]
     head = article_head(text) if len(blocks) > 1 else ""
     return [
-        {"block": b, "part": i, "parts": len(blocks), "head": head} for i, b in enumerate(blocks, start=1)
+        {
+            "block": b,
+            "part": i,
+            "parts": len(blocks),
+            "head": head,
+            "glossary": block_glossary(blocks, i - 1, head) if glossary and len(blocks) > 1 else "",
+        }
+        for i, b in enumerate(blocks, start=1)
     ]
 
 
@@ -442,11 +496,12 @@ def article_messages(
     markdown: str,
     *,
     block_chars: int | None = None,
+    glossary: bool = False,
     prompt: str = DEFAULT_PROMPT,
     output_format: str = DEFAULT_FORMAT,
 ) -> list[list[dict[str, str]]]:
     """The chat messages of the records of each block of a parsed article (one step, no assistant turn)."""
     return [
         block_messages(**b, prompt=prompt, output_format=output_format)
-        for b in article_blocks(markdown, block_chars=block_chars)
+        for b in article_blocks(markdown, block_chars=block_chars, glossary=glossary)
     ]

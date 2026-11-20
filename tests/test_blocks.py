@@ -195,14 +195,21 @@ def test_block_outputs_are_parsed_separately() -> None:
 
 def test_prompt_settings_of_the_dataset() -> None:
     rows = [{"prompt": "full", "block_chars": 9000, "two_step": True}] * 2
-    rows = [dict(r, output_format="json") for r in rows]
+    rows = [dict(r, output_format="json", glossary=True) for r in rows]
     assert prompt_settings(rows) == {
         "prompt": "full",
         "block_chars": 9000,
         "two_step": True,
         "output_format": "json",
+        "glossary": True,
     }
-    default = {"prompt": "full", "block_chars": 36_000, "two_step": False, "output_format": "keyed"}
+    default = {
+        "prompt": "full",
+        "block_chars": 36_000,
+        "two_step": False,
+        "output_format": "keyed",
+        "glossary": False,
+    }
     assert prompt_settings([{}]) == default  # A row without the keys: the defaults
     with pytest.raises(ValueError, match="different settings"):
         prompt_settings([{"prompt": "compact"}, {"prompt": "full"}])
@@ -390,8 +397,10 @@ def test_prune_cells_empties_what_the_block_does_not_contain() -> None:
         "author": "0000-0001-9627-8821",  # Not a model column: not changed
     }
     pruned, removed = prune_cells(row, block)
-    # measurementMethod and measurementRemarks are CURATOR_COLUMNS: the model does not write them
-    assert sorted(removed) == ["dispersion", "lifeStage"]
+    # measurementMethod and measurementRemarks are CURATOR_COLUMNS: the model does not write them.
+    # The method SD goes with the calculated dispersion: else the target has SD without a value.
+    assert sorted(removed) == ["dispersion", "lifeStage", "statisticalMethod"]
+    assert pruned["statisticalMethod"] == ""
     assert pruned["verbatimTraitValue"] == "37.42" and pruned["sex"] == "Male"
     assert pruned["verbatimLocality"] == "Cave X" and pruned["associatedReferences"] == "Original study"
     assert pruned["references"] == "Doe 2020" and pruned["author"] == row["author"]

@@ -291,7 +291,7 @@ The model writes one record on each line. It writes only the fields that have a 
 
 ```
 ref=Doe, J., 2020. Bats of ...	taxon=Myotis ater	rank=Species	trait=Forearm length (FA)	unit=mm	n=12	value=37.42
-taxon="	rank="	trait=Body mass	unit=g	n=12	value=5.8
+taxon="	rank=Species	trait=Body mass	unit=g	n=12	value=5.8
 ```
 
 - Before v4, the model wrote a TSV table with the 19 columns in fixed positions. Most cells are
@@ -304,9 +304,13 @@ taxon="	rank="	trait=Body mass	unit=g	n=12	value=5.8
   `author` with the value `BioParser`.
 - The model writes the citation (`ref`) only on the first line. `to_ets_records` copies it to
   the other rows. If the API has a correct citation, give it with `references=`.
-- In the text fields, the model writes `"` when the value is the same as in the line above, for
-  example the species name or the locality. `parse_model_text` writes the value again. The numbers
-  are always in full.
+- In the long text fields (`taxon`, `trait`, `by`, `locality` and `source`), the model writes `"`
+  when the value is the same as in the line above. `parse_model_text` writes the value again. The
+  numbers and the short controlled values (`rank`, `unit`, `stat`, `sex` and `stage`) are always
+  in full. Until v5, the model also wrote `"` for these values: it wrote `unit="` in 891 of 926
+  unit fields, and one wrong unit went on to the end of the table (284 rows with `g` for lengths in
+  one validation block). The targets are now 6% longer. The parser still reads `"` in all the text
+  fields, so the outputs of the old models stay comparable.
 - With `bioparser-build-dataset --two-step`, the model first lists the taxa and their traits for
   each block (`taxon=Myotis ater<TAB>traits=Forearm length (FA); Body mass`). Then it writes the
   records with that list after the article. The training uses the gold list for step 2; the
@@ -334,6 +338,14 @@ it: with 32,768 tokens, 21 of 100 articles were too long, and they had 56% of th
 - A character of a table counts 2 times, because each value of a table gives one row of output.
 - The blocks after the first block start with the head of the article (the title, the authors and
   the journal), then `[...]`. The model can then write the citation in each block.
+- With `bioparser-build-dataset --glossary`, each block also gets a glossary in
+  `<definitions>`: the sentences of the other blocks that define the abbreviations of the block
+  (`blocks.block_glossary`, 3,000 characters or less). In the labels, 17% of the trait names (41%
+  in the validation split) are a definition that the article writes in another block, for example
+  `condylobasal length (CBL)` in the methods and only `CBL` in the table. Without the glossary, the
+  model cannot write these names. With the glossary, 78% instead of 63% of the label trait names
+  are in the input of the model, and the input is 3% longer. The glossary has only text of the
+  article, so the inference makes the same glossary. The training records the setting.
 - The labels of a block are the ETS rows whose values are in that block (`blocks.assign_rows`). No
   row is in two blocks. On dataset v3, 36 of 18,351 rows have values in two blocks.
 - The builder removes a row if its block (with the head of the article) does not contain a value
@@ -341,6 +353,11 @@ it: with 32,768 tokens, 21 of 100 articles were too long, and they had 56% of th
   almost every large table: without the name, 578 rows of 006 with values from other studies
   matched a table of phylogeny nodes by chance. The target of a block then contains no row that
   the model cannot see. `--keep-unsupported-rows` keeps all rows.
+- The builder empties the cells of a row that are not in its block (`blocks.prune_cells`), for
+  example a method or an SD that the curator calculated. From v6, it also empties
+  `statisticalMethod` (SD or SE) when the row has no dispersion value (473 rows of dataset v9), and
+  a `sex` or `lifeStage` value without a letter (a label error). `unitless` becomes `UNITLESS`.
+  `--keep-all-cells` keeps all the cells.
 - A block of text without label rows, for example the introduction, has a target with only the
   header. The model learns to write no rows for it.
 - A block with a table but without label rows is not used. Possibly the curator did not label that

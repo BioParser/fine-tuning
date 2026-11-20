@@ -66,7 +66,10 @@ def test_ditto_marks_repeated_text_cells(tmp_path: Path) -> None:
         for line in to_model_tsv(records).split("\n")[1:]
     ]
     assert rows[1]["verbatimScientificName"] == DITTO and rows[1]["verbatimLocality"] == DITTO
-    assert rows[1]["taxonRank"] == DITTO and rows[1]["individualCount"] == "12"  # a number is never DITTO
+    assert rows[1]["individualCount"] == "12"  # a number is never DITTO
+    assert (
+        rows[1]["taxonRank"] == rows[0]["taxonRank"] != DITTO
+    )  # a short controlled value is written in full
     assert rows[2]["verbatimScientificName"] == "Myotis cf. muricola"  # a new value
     assert rows[2]["associatedReferences"] == "Original study"  # the row above has another value
     assert all(r["references"] != DITTO for r in rows)

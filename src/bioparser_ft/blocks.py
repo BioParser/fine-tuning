@@ -241,6 +241,77 @@ def article_head(text: str, max_chars: int = HEAD_CHARS) -> str:
     return "\n\n".join(head)
 
 
+# The glossary of a block: the definitions of its abbreviations that are in other blocks.
+# In the labels, 17% of the trait names (41% in the validation split) are the definition of a table
+# abbreviation, as the article writes it in another block, for example "condylobasal length (CBL)"
+# in the methods and only "CBL" in the table. Without the glossary, the model cannot write these
+# names. With GLOSSARY_CHARS = 3000, 78% instead of 63% of the label trait names are in the input
+# of the model (dataset v8). The median glossary has approximately 940 characters.
+GLOSSARY_CHARS = 3_000
+_ABBR = r"[A-Za-z][A-Za-z0-9]{0,11}"
+_ABBR_TOKEN = re.compile(rf"(?<![A-Za-z0-9]){_ABBR}(?![A-Za-z0-9])")
+_PAREN_DEFINITION = re.compile(rf"\(\s*({_ABBR})\s*\)")  # "condylobasal length (CBL)"
+# "CBL - condylobasal length", "CBL: ...", "CBL = ...", at the start of a sentence, a line or a list item
+_LIST_DEFINITION = re.compile(rf"(?:^|[;\n]|\.\s)\s*({_ABBR})\s*(?:=|:|–|—| - |-)\s*[A-Za-z]", re.MULTILINE)
+_GLOSSARY_SENTENCE_END = re.compile(r"(?<=[.;])\s+(?=[A-Z(])|\n+")
+_MAX_DEFINITION_CHARS = 1_200  # A longer "sentence" is a table or a parse error
+
+
+def is_abbreviation(token: str) -> bool:
+    """'CBL', 'FA', 'E', 'M3M3', 'Cm3', 'FmaxE': all capitals, a digit, or a capital after the first letter.
+
+    'Table' and 'Mean' are not abbreviations.
+    """
+    return bool(re.fullmatch(_ABBR, token)) and (
+        token.isupper() or any(c.isdigit() for c in token) or any(c.isupper() for c in token[1:])
+    )
+
+
+def definitions(text: str) -> dict[str, list[str]]:
+    """Map each abbreviation that the text defines to the sentences (or list items) that define it.
+
+    Table rows (lines that start with "|" or "<") are not definitions.
+    """
+    out: dict[str, list[str]] = {}
+    for sentence in _GLOSSARY_SENTENCE_END.split(text):
+        sentence = sentence.strip()
+        if not sentence or len(sentence) > _MAX_DEFINITION_CHARS or sentence[0] in "|<":
+            continue
+        found = {m.group(1) for m in _PAREN_DEFINITION.finditer(sentence)}
+        found |= {m.group(1) for m in _LIST_DEFINITION.finditer(sentence)}
+        for abbreviation in sorted(a for a in found if is_abbreviation(a)):
+            out.setdefault(abbreviation, []).append(sentence)
+    return out
+
+
+def block_glossary(blocks: Sequence[str], index: int, head: str = "", max_chars: int = GLOSSARY_CHARS) -> str:
+    """The sentences of the other blocks that define the abbreviations of blocks[index].
+
+    An abbreviation that the block defines itself gets no sentence, and a sentence of the head is not
+    repeated (the model gets the head). The sentences that define more abbreviations of the block
+    come first, until max_chars. They are in the sequence of the article, one on each line. The
+    glossary has only text of the article, so inference gives the same glossary as the training.
+    """
+    block = blocks[index]
+    used = {t for t in _ABBR_TOKEN.findall(block) if is_abbreviation(t)} - set(definitions(block))
+    if not used:
+        return ""
+    other = "\n\n".join(b for i, b in enumerate(blocks) if i != index)
+    defined = definitions(other)
+    score: dict[str, int] = {}
+    for abbreviation in sorted(used):
+        for sentence in defined.get(abbreviation, []):
+            if sentence not in head:
+                score[sentence] = score.get(sentence, 0) + 1
+    chosen: list[str] = []
+    size = 0
+    for sentence in sorted(score, key=lambda s: (-score[s], other.find(s))):
+        if size + len(sentence) <= max_chars:
+            chosen.append(sentence)
+            size += len(sentence) + 1
+    return "\n".join(sorted(chosen, key=other.find))
+
+
 _PIPE_TABLE_ROW = re.compile(r"^\|.*\|.*\|", re.MULTILINE)
 
 
@@ -366,10 +437,13 @@ def prune_cells(record: Mapping[str, str], block: str, head: str = "") -> tuple[
     SE). The model cannot copy them from its input, so they teach it to invent values.
 
     * A number column keeps its value if all its numbers are in the block (small integers too).
-    * sex and lifeStage keep a value if the block mentions it (e.g. "males", "♂", "adults").
+    * sex and lifeStage keep a value if the block mentions it (e.g. "males", "♂", "adults"). A value
+      without a letter is a label error (one lifeStage is "55").
     * associatedReferences keeps "Original study" (the article's own data).
     * Another text column keeps its value if MIN_TEXT_SHARE of its words and numbers are in the block.
-    * KEEP_COLUMNS do not change.
+    * KEEP_COLUMNS do not change, but statisticalMethod (SD or SE: the type of the dispersion) goes
+      with the dispersion. If the row has no dispersion (for example, the curator calculated an SD
+      that is not in the text), the method goes too: else the model learns to write SD without a value.
     """
     from .coverage import VALUE_COLUMNS
 
@@ -389,7 +463,7 @@ def prune_cells(record: Mapping[str, str], block: str, head: str = "") -> tuple[
                 ok = _text_share(value, words, numbers) >= MIN_TEXT_SHARE
         elif col in ("sex", "lifeStage"):
             evidence = _VOCABULARY_EVIDENCE.get(value.casefold())
-            ok = evidence is None or evidence.search(lower) is not None
+            ok = any(c.isalpha() for c in value) and (evidence is None or evidence.search(lower) is not None)
         elif col == "associatedReferences" and value.casefold() in _OWN_STUDY:
             ok = True
         else:
@@ -397,6 +471,9 @@ def prune_cells(record: Mapping[str, str], block: str, head: str = "") -> tuple[
         if not ok:
             out[col] = ""
             removed.append(col)
+    if out.get("statisticalMethod") and not out.get("dispersion"):
+        out["statisticalMethod"] = ""
+        removed.append("statisticalMethod")
     return out, removed
 
 

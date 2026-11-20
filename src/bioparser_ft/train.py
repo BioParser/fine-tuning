@@ -195,8 +195,8 @@ def read_split(dataset_dir: Path, split: str) -> list[dict[str, Any]]:
 
 
 def prompt_settings(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Return the settings of the dataset rows that inference needs: prompt, block_chars, two_step and
-    output_format (the keyword arguments of infer.generate_article).
+    """Return the settings of the dataset rows that inference needs: prompt, block_chars, two_step,
+    output_format and glossary (the keyword arguments of infer.generate_article).
 
     All the rows must have the same values: inference uses them for each article. Raises ValueError.
     """
@@ -209,17 +209,19 @@ def prompt_settings(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             int(r.get("block_chars", DEFAULT_BLOCK_CHARS)),
             bool(r.get("two_step")),
             str(r.get("output_format", DEFAULT_FORMAT)),
+            bool(r.get("glossary")),
         )
         for r in rows
     }
     if len(settings) != 1:
         raise ValueError(f"the dataset splits have different settings: {sorted(settings)}")
-    prompt, block_chars, two_step, output_format = settings.pop()
+    prompt, block_chars, two_step, output_format, glossary = settings.pop()
     return {
         "prompt": prompt,
         "block_chars": block_chars,
         "two_step": two_step,
         "output_format": output_format,
+        "glossary": glossary,
     }
 
 
@@ -426,6 +428,7 @@ def run(cfg: TrainConfig) -> Path:
         f"system prompt: {settings['prompt']}; format: {settings['output_format']}; blocks of "
         f"{settings['block_chars']} characters or less"
         + ("; two steps (traits, then records)" if settings["two_step"] else "")
+        + ("; a glossary for each block" if settings["glossary"] else "")
     )
     if cfg.model_revision is None:
         _info(f"WARNING: no --model-revision. The Hub gives the newest commit of {cfg.model_name}.")

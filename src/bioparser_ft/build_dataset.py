@@ -21,7 +21,10 @@ Per article (one parsed PDF + all TSVs linked to it) this
    An article that fits in one block is one example. A block of text without label rows has a
    target with only the header: the model learns to write no rows for the introduction or the
    discussion. A block with a table but without label rows is not used: possibly the curator did
-   not label that table (e.g. the 67 appendix blocks of a compilation without labels),
+   not label that table (e.g. the 67 appendix blocks of a compilation without labels).
+   With --glossary, each block also gets the sentences of the other blocks that define its
+   abbreviations (blocks.block_glossary), for example "condylobasal length (CBL)" for a table with
+   only "CBL",
 6. serialises the target in the key=value format of the model (rowformat.to_model_text). With
    --two-step, each block also gets a step-1 example (the taxa and their traits), and the records
    example gets the gold list of step 1 after the article,
@@ -49,6 +52,7 @@ from .blocks import (
     DEFAULT_BLOCK_CHARS,
     article_head,
     assign_rows,
+    block_glossary,
     has_table,
     in_block,
     prune_cells,
@@ -203,6 +207,7 @@ def build(
     two_step: bool = False,
     keep_all_cells: bool = False,
     output_format: str = DEFAULT_FORMAT,
+    glossary: bool = False,
 ) -> dict[str, Any]:
     if output_format not in OUTPUT_FORMATS:
         raise ValueError(f"unknown output format {output_format!r}; use one of {OUTPUT_FORMATS}")
@@ -247,6 +252,7 @@ def build(
 
     infos: list[ExampleInfo] = []
     rows_by_split: dict[str, list[dict[str, Any]]] = {s: [] for s in SPLITS}
+    glossary_chars: list[int] = []  # The size of the glossary of each example block
     citation_owner: dict[str, str] = {}
     cross_pair_citations: list[str] = []
 
@@ -427,7 +433,14 @@ def build(
             if not block_rows and has_table(block):
                 continue  # Possibly a table that the curator did not label. The part numbers stay.
             block_id = example_id if len(blocks) == 1 else f"{example_id}#{part}"
-            where: dict[str, Any] = {"block": block, "part": part, "parts": len(blocks), "head": head}
+            where: dict[str, Any] = {
+                "block": block,
+                "part": part,
+                "parts": len(blocks),
+                "head": head,
+                "glossary": block_glossary(blocks, part - 1, head) if glossary and len(blocks) > 1 else "",
+            }
+            glossary_chars.append(len(where["glossary"]))
             if two_step:
                 # Step 1: the taxa and the traits. Step 2 gets the gold list (at inference: the list
                 # that the model wrote in step 1).
@@ -444,6 +457,7 @@ def build(
                         "output_format": output_format,
                         "two_step": True,
                         "block_chars": block_chars,
+                        "glossary": glossary,
                         "n_rows": len(block_rows),
                         "messages": traits_messages(**where, target=traits_text(block_rows)),
                     }
@@ -461,6 +475,7 @@ def build(
                     "prompt": prompt,
                     "output_format": output_format,
                     "block_chars": block_chars,
+                    "glossary": glossary,
                     "source_markdown": pair.markdown.path.name,
                     "source_tsvs": [p.name for p in pair.tsv_paths],
                     "references": records[0]["references"],
@@ -491,6 +506,7 @@ def build(
         "output_format": output_format,
         "two_step": two_step,
         "block_chars": block_chars,
+        "glossary": glossary,
         "manifest": str(manifest) if manifest else None,
         "folds": {"folds": folds, "fold": fold} if folds else None,
         "counts": {s: len(r) for s, r in rows_by_split.items()}
@@ -508,6 +524,8 @@ def build(
             "cells_not_in_block": sum(sum(i.cells_not_in_block.values()) for i in used),
             "rows_without_values_after_pruning": sum(i.rows_without_values_after_pruning for i in used),
             "partly_supported_rows": sum(i.partly_supported_rows for i in used),
+            "blocks_with_glossary": sum(n > 0 for n in glossary_chars),
+            "glossary_chars": sum(glossary_chars),
         },
         "excluded": {i.id: i.excluded_reason for i in excluded},
         "unmatched_tsv": [p.name for p in unmatched],
@@ -624,6 +642,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="two examples for each block: first the taxa and their traits, then the records with that "
         "list after the article. Inference then generates the two steps.",
     )
+    ap.add_argument(
+        "--glossary",
+        action="store_true",
+        help="give each block the sentences of the other blocks that define its abbreviations "
+        "(blocks.block_glossary). The training records it, and inference makes the same glossary.",
+    )
     ap.add_argument("--salt", default="bioparser-split-v1", help="change only to draw a new split")
     ap.add_argument(
         "--folds",
@@ -655,6 +679,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         two_step=args.two_step,
         keep_all_cells=args.keep_all_cells,
         output_format=args.format,
+        glossary=args.glossary,
     )
     _print_summary(report, args.out_dir)
 

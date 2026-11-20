@@ -26,6 +26,7 @@ from .schema import (
     CANONICAL_VALUES,
     DITTO,
     DITTO_COLUMNS,
+    DITTO_READ_COLUMNS,
     DOCUMENT_COLUMNS,
     ETS_COLUMNS,
     LIST_SEPARATOR,
@@ -270,7 +271,7 @@ def parse_model_tsv(text: str, columns: Sequence[str] = MODEL_COLUMNS, *, comple
                 last[col] = rec[col]
             elif col in last:
                 rec[col] = last[col]
-        for col in DITTO_COLUMNS:  # DITTO: the value of the cell above
+        for col in DITTO_READ_COLUMNS:  # DITTO: the value of the cell above
             if rec.get(col) == DITTO:
                 if col not in above:
                     first_row_dittos += 1

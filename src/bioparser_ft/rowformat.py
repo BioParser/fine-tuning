@@ -14,7 +14,8 @@ key. A missing TAB cannot move a value to another column, and an empty cell cost
 Rules (schema.OUTPUT_KEYS gives the keys, in the order of MODEL_COLUMNS):
 
 * A field that is not written is empty.
-* In the text columns (schema.DITTO_COLUMNS), the value DITTO means "the value of the line above".
+* In the long text columns (schema.DITTO_COLUMNS), the value DITTO means "the value of the line above".
+  The parser also reads DITTO in the other text columns (schema.DITTO_READ_COLUMNS), for old models.
 * The citation (ref) is written on the first line only. The parser copies it to the other lines.
 * A block without measurements is the line NO_RECORDS.
 
@@ -36,6 +37,7 @@ from .schema import (
     DEFAULT_FORMAT,
     DITTO,
     DITTO_COLUMNS,
+    DITTO_READ_COLUMNS,
     DOCUMENT_COLUMNS,
     MODEL_COLUMNS,
     NO_RECORDS,
@@ -199,7 +201,7 @@ def parse_model_text(text: str, *, complete: bool = True) -> ParsedTsv:
                 last[col] = rec[col]
             elif col in last:
                 rec[col] = last[col]
-        for col in DITTO_COLUMNS:
+        for col in DITTO_READ_COLUMNS:
             if rec[col] == DITTO:
                 if col not in above:
                     first_dittos += 1
