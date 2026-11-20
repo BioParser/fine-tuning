@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Sequence
 from dataclasses import replace
@@ -179,12 +180,20 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--beta", type=float, default=0.04, help="the weight of the KL term to the SFT model")
     ap.add_argument("--temperature", type=float, default=1.0)
     ap.add_argument("--seed", type=int, default=3407)
+    ap.add_argument("--save-steps", type=int, default=20, help="save a checkpoint after this number of steps")
     ap.add_argument(
         "--include-empty",
         action="store_true",
         help="also use the blocks without measurements (they give no learning signal after the SFT)",
     )
     args = ap.parse_args(argv)
+
+    # Unsloth compiles each decoder block (torch.compile). GRPO generates in inference mode between
+    # the training steps. A new, longer sequence then compiles a graph whose tensors are inference
+    # tensors, and the next backward pass stops with "Inference tensors cannot be saved for
+    # backward" (2 x RTX 3090, step 38 of 60, 12k prompt + 3.5k completion). Without the block
+    # compile, this cannot occur. Set the variable before Unsloth is imported.
+    os.environ.setdefault("UNSLOTH_BLOCK_COMPILE", "0")
 
     from .train import read_split
 
@@ -222,7 +231,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         loss_type="dapo",
         optim="adamw_8bit",
         logging_steps=1,
-        save_steps=args.steps,
+        save_steps=max(1, min(args.steps, args.save_steps)),
         report_to="none",
         seed=args.seed,
         log_completions=False,
