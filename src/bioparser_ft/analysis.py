@@ -8,16 +8,20 @@ evaluate.py gives the scores. This module shows where the errors are:
 * trait_pairs - the most frequent (generated, gold) trait names that do not agree in the pairs.
 * slices   - the scores for table blocks and text blocks, for the parse coverage of the article
              (value_coverage of build_dataset), and for each article.
-* intervals - 95% bootstrap intervals over the blocks (BOOTSTRAP_SAMPLES resamples, fixed seed).
-             With 19 validation blocks, a difference smaller than the interval is noise.
+* intervals - 95% bootstrap intervals (BOOTSTRAP_SAMPLES resamples, fixed seed). Each resample takes
+             whole articles with all their blocks, because the blocks of one article are not
+             independent: they have the same trait names and tables, and a model often makes the
+             same error in all of them. A difference smaller than the interval is noise.
 * compare  - a paired bootstrap of the difference between two prediction files on the same gold.
+             The intervals show the noise of the test articles only. They do not show the noise
+             between two training runs: compare two training recipes over folds or seeds.
 """
 
 from __future__ import annotations
 
 import random
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -102,15 +106,36 @@ def _f1s(doc_scores: Sequence[dict[str, Any]]) -> dict[str, float]:
     return {m: summary[m]["f1"] for m in INTERVAL_METRICS}
 
 
-def bootstrap(doc_scores: Sequence[dict[str, Any]]) -> dict[str, list[float]]:
-    """A 95% interval [low, high] of the F1 of each INTERVAL_METRICS level: resample the blocks."""
+def article_of(block_id: str) -> str:
+    """The article of a block id: "053#16" -> "053". The id of an article with one block has no "#"."""
+    return block_id.split("#", 1)[0]
+
+
+def _articles(block_ids: Iterable[str]) -> list[list[str]]:
+    """The block ids grouped by article, in a fixed sequence."""
+    groups: dict[str, list[str]] = defaultdict(list)
+    for block_id in sorted(block_ids):
+        groups[article_of(block_id)].append(block_id)
+    return [groups[k] for k in sorted(groups)]
+
+
+def _resample(rng: random.Random, articles: Sequence[list[str]]) -> list[str]:
+    """The block ids of len(articles) articles, chosen with replacement."""
+    return [i for _ in articles for i in articles[rng.randrange(len(articles))]]
+
+
+def bootstrap(doc_scores: Mapping[str, dict[str, Any]]) -> dict[str, list[float]]:
+    """A 95% interval [low, high] of the F1 of each INTERVAL_METRICS level.
+
+    doc_scores maps block ids to their scores. Each resample takes whole articles (article_of).
+    """
     if not doc_scores:
         return {}
+    articles = _articles(doc_scores)
     rng = random.Random(BOOTSTRAP_SEED)
     samples: dict[str, list[float]] = defaultdict(list)
     for _ in range(BOOTSTRAP_SAMPLES):
-        resample = [doc_scores[rng.randrange(len(doc_scores))] for _ in doc_scores]
-        for m, v in _f1s(resample).items():
+        for m, v in _f1s([doc_scores[i] for i in _resample(rng, articles)]).items():
             samples[m].append(v)
     return {m: _interval(v) for m, v in samples.items()}
 
@@ -124,22 +149,25 @@ def paired_bootstrap(a: Mapping[str, dict[str, Any]], b: Mapping[str, dict[str, 
     """The F1 difference B - A for each INTERVAL_METRICS level, and its 95% interval.
 
     A and B are the per-block scores of two prediction files on the same gold. Each resample takes
-    the same blocks from A and from B, so the difference of the blocks, not of the samples, counts.
-    If the interval does not contain 0, B is better (or worse) than the noise of the blocks.
+    the same whole articles (all their blocks) from A and from B, so the difference of the blocks,
+    not of the samples, counts. If the interval does not contain 0, B is better (or worse) than the
+    noise of the test articles. The noise between two training runs is not in the interval.
     """
     ids = sorted(a.keys() & b.keys())
     if not ids:
         raise ValueError("the two prediction files have no shared block")
+    articles = _articles(ids)
     rng = random.Random(BOOTSTRAP_SEED)
     base_a, base_b = _f1s([a[i] for i in ids]), _f1s([b[i] for i in ids])
     samples: dict[str, list[float]] = defaultdict(list)
     for _ in range(BOOTSTRAP_SAMPLES):
-        chosen = [ids[rng.randrange(len(ids))] for _ in ids]
+        chosen = _resample(rng, articles)
         fa, fb = _f1s([a[i] for i in chosen]), _f1s([b[i] for i in chosen])
         for m in INTERVAL_METRICS:
             samples[m].append(fb[m] - fa[m])
     return {
         "blocks": len(ids),
+        "articles": len(articles),
         **{
             m: {
                 "a": base_a[m],
@@ -216,7 +244,7 @@ def analyse(dataset: Path, predictions: Path) -> dict[str, Any]:
             "value_coverage": _slice_scores(by_coverage),
             "article": _slice_scores(by_article),
         },
-        "intervals": bootstrap(list(per_doc.values())),
+        "intervals": bootstrap(per_doc),
     }
     return report
 
@@ -244,7 +272,10 @@ def format_analysis(analysis: Mapping[str, Any]) -> str:
 
 
 def format_comparison(result: Mapping[str, Any]) -> str:
-    lines = [f"paired bootstrap on {result['blocks']} shared blocks (B - A, 95% interval):"]
+    lines = [
+        f"paired bootstrap on {result['blocks']} shared blocks of {result['articles']} articles "
+        "(whole articles are resampled; B - A, 95% interval):"
+    ]
     for m in INTERVAL_METRICS:
         r = result[m]
         low, high = r["interval"]

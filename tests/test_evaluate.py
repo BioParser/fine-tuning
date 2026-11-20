@@ -10,6 +10,7 @@ import pytest
 from bioparser_ft.analysis import (
     align_rows,
     analyse,
+    article_of,
     bootstrap,
     compare_files,
     document_errors,
@@ -111,23 +112,41 @@ def test_individual_count_alone_does_not_pair_rows() -> None:
 
 
 def test_bootstrap_is_deterministic_and_contains_the_score() -> None:
-    docs = [score_document(GOLD, GOLD), score_document(GOLD[:1], GOLD), score_document([], GOLD)]
+    docs = {
+        "001#1": score_document(GOLD, GOLD),
+        "001#2": score_document(GOLD[:1], GOLD),
+        "002": score_document([], GOLD),
+        "003": score_document(GOLD, GOLD),
+    }
     a, b = bootstrap(docs), bootstrap(docs)
     assert a == b
     low, high = a["value"]
-    assert 0.0 <= low <= aggregate(docs)["value"]["f1"] <= high <= 1.0
-    assert bootstrap([]) == {}
+    assert 0.0 <= low <= aggregate(list(docs.values()))["value"]["f1"] <= high <= 1.0
+    assert bootstrap({}) == {}
 
 
 def test_paired_bootstrap() -> None:
     a = {str(i): score_document(GOLD[:1], GOLD) for i in range(10)}
     b = {str(i): score_document(GOLD, GOLD) for i in range(10)}
     result = paired_bootstrap(a, b)
-    assert result["blocks"] == 10
+    assert (result["blocks"], result["articles"]) == (10, 10)
     assert result["value"]["difference"] > 0 and result["value"]["interval"][0] > 0  # B is better
     assert paired_bootstrap(a, a)["value"]["interval"] == [0.0, 0.0]
     with pytest.raises(ValueError, match="no shared block"):
         paired_bootstrap(a, {"x": b["0"]})
+
+
+def test_bootstrap_resamples_whole_articles() -> None:
+    # The two blocks of article "a" change in opposite directions, so for each article A = B.
+    # A resample of single blocks could take "a#1" two times and give a wide interval.
+    perfect, empty = score_document(GOLD, GOLD), score_document([], GOLD)
+    a = {"a#1": perfect, "a#2": empty, "b": perfect}
+    b = {"a#1": empty, "a#2": perfect, "b": perfect}
+    result = paired_bootstrap(a, b)
+    assert (result["blocks"], result["articles"]) == (3, 2)
+    assert result["value"]["difference"] == 0.0
+    assert result["value"]["interval"] == [0.0, 0.0]
+    assert article_of("053#16") == "053" and article_of("088") == "088"
 
 
 def _write(path: Path, rows: list[dict[str, object]]) -> Path:

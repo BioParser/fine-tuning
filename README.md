@@ -274,12 +274,19 @@ uv run bioparser-evaluate --dataset data/processed/val.jsonl --predictions preds
 - **Trait names:** the most frequent generated and gold trait names that do not agree.
 - **Slices:** the scores for table blocks and text blocks, for the parse coverage of the article,
   and for each article.
-- **Intervals:** 95% bootstrap intervals over the blocks (1000 resamples, a fixed seed). The
-  validation split has only 19 blocks, so a difference smaller than the interval is noise.
+- **Intervals:** 95% bootstrap intervals (1000 resamples, a fixed seed). Each resample takes whole
+  articles with all their blocks, because the blocks of one article are not independent: they have
+  the same trait names and tables, and the model often makes the same error in all of them. A
+  difference smaller than the interval is noise.
 
 `--compare` gives the difference B - A of each F1 score, and its 95% interval. Each resample takes
-the same blocks from A and from B. If the interval does not contain 0, the difference is larger
-than the noise of the blocks. `--out` writes all of the report as JSON.
+the same articles from A and from B. If the interval does not contain 0, the difference is larger
+than the noise of the test articles. `--out` writes all of the report as JSON.
+
+The interval does not include the noise between two training runs. Two trainings with the same
+recipe can give different trait-name forms on the same block, and value F1 is sensitive to the
+form (a block with 200 rows can go from 0.7 to 0). To compare two training recipes, use the folds
+(`--folds 5 --fold i`) and look at each fold, or train each recipe with more than one seed.
 
 ## Output format
 
