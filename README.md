@@ -376,6 +376,28 @@ All 211 examples of dataset v3 (11,875 rows) fit in 32,768 tokens (before: 79 of
 with 44% of the rows). `bioparser-predict --markdown` and the API split the article in the same way, with the block
 size of the training (`bioparser_ft.json`), and `block_outputs_to_ets_records` joins the rows.
 
+### Simulated training examples
+
+`--augment-factor F` adds simulated examples to the train split, until it has F times the real
+examples (for example 2.0). The val and test splits do not change. Each simulated example is a real
+block of a train article, changed by one rule (`augment.py`), with its label rows changed in the
+same way. No text comes from a language model.
+
+- `cut`: the article split into blocks of 24,000 characters. Real text with other block boundaries.
+- `value`: the decimal values of the rows multiplied by one factor (0.85 to 1.15, with the same
+  number of decimals) in the block and in the rows. Integers do not change. A value with a decimal
+  comma changes only if the block does not write it with a point (`<sup>2,3</sup>` are affiliations).
+- `taxon`: each genus and species of the rows replaced by a real species of another train article,
+  in the block, the head, the rows and the citation. The new genus comes from the articles with the
+  most trait words of the block (the labels have no family or order: bats have "forearm").
+- `negative`: the tables with the values of the rows removed. A row goes if one of its values was in
+  a removed table. The target is the rows that stay, or "no records".
+
+Each simulated example must pass the checks of a real example: each row in its block, no cell that
+`prune_cells` removes, and each number of the target in the input. The build report counts the
+examples that fail for each reason (`augment.dropped`). At most 30% of the simulated examples have
+no rows. `--augment-methods` selects the methods. The same `--salt` gives the same examples.
+
 ### System prompts
 
 `bioparser-build-dataset --prompt NAME` selects the system prompt. The training records it, and

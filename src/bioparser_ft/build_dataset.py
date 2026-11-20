@@ -32,7 +32,9 @@ Per article (one parsed PDF + all TSVs linked to it) this
    (e.g. "Abraham et al., 2022" + "... part 2") never straddle splits and adding
    new papers later does not reshuffle existing ones. All the blocks of an article are
    in the same split,
-8. writes chat-format JSONL plus build_report.json (exclusions, unmatched files).
+8. writes chat-format JSONL plus build_report.json (exclusions, unmatched files),
+9. with --augment-factor F, adds simulated examples to the train split until it has F times the
+   real examples (augment.py: rule-based changes of real blocks; val and test do not change).
 
 Token-length filtering happens at training time with the real tokenizer.
 """
@@ -43,22 +45,15 @@ import argparse
 import hashlib
 import json
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .blocks import (
-    DEFAULT_BLOCK_CHARS,
-    article_head,
-    assign_rows,
-    block_glossary,
-    has_table,
-    in_block,
-    prune_cells,
-    split_blocks,
-)
-from .coverage import SUPPORT_COLUMNS, label_coverage, numbers_in, row_support
+from .augment import METHODS as AUGMENT_METHODS
+from .augment import Article, simulate
+from .blocks import DEFAULT_BLOCK_CHARS, LabelledBlocks, block_glossary, has_table, label_blocks
+from .coverage import label_coverage, numbers_in, row_support
 from .linking import Pair, link
 from .markdown import clean_markdown
 from .rowformat import to_model_text, traits_text
@@ -208,6 +203,8 @@ def build(
     keep_all_cells: bool = False,
     output_format: str = DEFAULT_FORMAT,
     glossary: bool = False,
+    augment_factor: float = 1.0,
+    augment_methods: Sequence[str] = AUGMENT_METHODS,
 ) -> dict[str, Any]:
     if output_format not in OUTPUT_FORMATS:
         raise ValueError(f"unknown output format {output_format!r}; use one of {OUTPUT_FORMATS}")
@@ -215,6 +212,13 @@ def build(
         raise ValueError(f"unknown prompt {prompt!r}; use one of {sorted(SYSTEM_PROMPTS)}")
     if folds and not (folds >= 2 and 0 <= fold < folds):
         raise ValueError(f"fold must be 0 ... {folds - 1}, and folds must be 2 or more")
+    if augment_factor < 1.0:
+        raise ValueError("augment_factor must be 1.0 (no simulated examples) or more")
+    if augment_factor > 1.0 and (two_step or glossary or keep_unsupported_rows or keep_all_cells):
+        raise ValueError(
+            "simulated examples (augment_factor) are not available with two_step, glossary, "
+            "keep_unsupported_rows or keep_all_cells"
+        )
     if manifest is None:
         # The fetch command writes fine_tuning_data/manifest.tsv. Use it when it is there.
         default = tsv_dir.parent / "manifest.tsv"
@@ -255,6 +259,45 @@ def build(
     glossary_chars: list[int] = []  # The size of the glossary of each example block
     citation_owner: dict[str, str] = {}
     cross_pair_citations: list[str] = []
+    train_articles: list[Article] = []  # For the simulated examples
+    article_fields: dict[str, dict[str, Any]] = {}
+
+    def records_row(
+        block_id: str,
+        where: dict[str, Any],
+        block_rows: Sequence[Mapping[str, str]],
+        split: str,
+        fields: dict[str, Any],
+        extra: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """The records example of a block. extra: the fields of a simulated example."""
+        return {
+            "id": block_id,
+            "task": "records",
+            "two_step": two_step,
+            "article_id": fields["article_id"],
+            "part": where["part"],
+            "parts": where["parts"],
+            "split": split,
+            "prompt_version": PROMPT_VERSION,
+            "prompt": prompt,
+            "output_format": output_format,
+            "block_chars": block_chars,
+            "glossary": glossary,
+            "source_markdown": fields["source_markdown"],
+            "source_tsvs": fields["source_tsvs"],
+            "references": fields["references"],
+            "n_rows": len(block_rows),
+            "value_coverage": fields["value_coverage"],
+            **(extra or {}),
+            "messages": block_messages(
+                **where,
+                target=to_model_text(block_rows, output_format),
+                prompt=prompt,
+                output_format=output_format,
+                traits=traits_text(block_rows) if two_step else None,
+            ),
+        }
 
     for pair, raw_markdown, markdown, error in articles:
         warnings: list[str] = []
@@ -334,50 +377,26 @@ def build(
                 if not records:
                     reason = "no label row has a value in the parsed text"
 
-        # Split into blocks, and give each row to a block. A row that its block does not support (no
-        # value, or a value without the name of the taxon) teaches the model to write a row that is
-        # not in its input: remove it, as the rows without a value above.
-        blocks: list[str] = []
-        block_of_row: list[int] = []
-        not_in_block = 0
-        cells_removed: Counter[str] = Counter()
-        pruned_duplicates = 0
-        no_values_left = 0
+        # Split into blocks, and give each row to a block (blocks.label_blocks). A row that its block
+        # does not support (no value, or a value without the name of the taxon) teaches the model to
+        # write a row that is not in its input: remove it, as the rows without a value above. Then
+        # empty the cells that are not in the block (curator methods, URLs, calculated numbers).
+        labelled = LabelledBlocks([], "", [], [])
+        records_before_blocks = records
         if reason is None:
-            blocks = split_blocks(markdown, block_chars)
-            head = article_head(markdown) if len(blocks) > 1 else ""
-            block_of_row = assign_rows(blocks, records, head)
-            if not keep_unsupported_rows:
-                keep = [in_block(r, blocks[b], head) for r, b in zip(records, block_of_row, strict=True)]
-                not_in_block = keep.count(False)
-                records = [r for r, k in zip(records, keep, strict=True) if k]
-                block_of_row = [b for b, k in zip(block_of_row, keep, strict=True) if k]
-                if not keep_all_cells:
-                    # Empty the cells that are not in the block (curator methods, URLs, calculated
-                    # numbers), then remove the rows that became equal
-                    seen: set[tuple[int, tuple[str, ...]]] = set()
-                    pruned_records, pruned_blocks = [], []
-                    for original, b in zip(records, block_of_row, strict=True):
-                        rec, removed = prune_cells(original, blocks[b], head)
-                        cells_removed.update(removed)
-                        if any(original.get(c) for c in SUPPORT_COLUMNS) and not any(
-                            rec.get(c) for c in SUPPORT_COLUMNS
-                        ):
-                            # All the values of the row were emptied: a row with a taxon and a trait
-                            # but no value teaches the model to write rows without values
-                            no_values_left += 1
-                            continue
-                        key = (b, tuple(rec.get(c, "") for c in MODEL_COLUMNS))
-                        if key in seen:
-                            pruned_duplicates += 1
-                            continue
-                        seen.add(key)
-                        pruned_records.append(rec)
-                        pruned_blocks.append(b)
-                    records, block_of_row = pruned_records, pruned_blocks
-                if not records:
-                    reason = "no label row has its values and its taxon in one block"
-                    blocks, block_of_row = [], []
+            labelled = label_blocks(
+                markdown,
+                records,
+                block_chars,
+                keep_unsupported_rows=keep_unsupported_rows,
+                keep_all_cells=keep_all_cells,
+            )
+            records = labelled.records
+            if not records:
+                reason = "no label row has its values and its taxon in one block"
+        blocks = labelled.blocks if reason is None else []
+        rows_of_block = labelled.rows if reason is None else []
+        head = labelled.head
 
         citation = _citation_key(records)
         if citation:
@@ -393,9 +412,6 @@ def build(
                 citation or example_id, val_fraction, test_fraction, salt, folds=folds, fold=fold
             )
         )
-        rows_of_block = [
-            [r for r, b in zip(records, block_of_row, strict=True) if b == i] for i in range(len(blocks))
-        ]
         infos.append(
             ExampleInfo(
                 id=example_id,
@@ -412,10 +428,10 @@ def build(
                 duplicate_rows=duplicate_rows,
                 unsupported_rows=unsupported,
                 partly_supported_rows=partly,
-                rows_not_in_block=not_in_block,
-                cells_not_in_block=dict(cells_removed),
-                duplicate_rows_after_pruning=pruned_duplicates,
-                rows_without_values_after_pruning=no_values_left,
+                rows_not_in_block=labelled.not_in_block,
+                cells_not_in_block=dict(labelled.cells_removed),
+                duplicate_rows_after_pruning=labelled.pruned_duplicates,
+                rows_without_values_after_pruning=labelled.no_values_left,
                 n_blocks=len(blocks),
                 blocks_without_rows=sum(
                     not rows and not has_table(b) for b, rows in zip(blocks, rows_of_block, strict=True)
@@ -427,6 +443,16 @@ def build(
         )
         if split is None:
             continue
+        fields = {
+            "article_id": example_id,
+            "source_markdown": pair.markdown.path.name,
+            "source_tsvs": [p.name for p in pair.tsv_paths],
+            "references": records[0]["references"],
+            "value_coverage": cov.value_ratio,
+        }
+        if split == "train" and augment_factor > 1.0:
+            article_fields[example_id] = fields
+            train_articles.append(Article(example_id, markdown, tuple(records_before_blocks), labelled))
         # The text is cleaned one time, as at inference (schema.article_messages). A second clean can
         # give a different text: for example, NFC runs before the code removes zero-width characters.
         for part, (block, block_rows) in enumerate(zip(blocks, rows_of_block, strict=True), start=1):
@@ -462,34 +488,34 @@ def build(
                         "messages": traits_messages(**where, target=traits_text(block_rows)),
                     }
                 )
-            rows_by_split[split].append(
-                {
-                    "id": block_id,
-                    "task": "records",
-                    "two_step": two_step,
-                    "article_id": example_id,
-                    "part": part,
-                    "parts": len(blocks),
-                    "split": split,
-                    "prompt_version": PROMPT_VERSION,
-                    "prompt": prompt,
-                    "output_format": output_format,
-                    "block_chars": block_chars,
-                    "glossary": glossary,
-                    "source_markdown": pair.markdown.path.name,
-                    "source_tsvs": [p.name for p in pair.tsv_paths],
-                    "references": records[0]["references"],
-                    "n_rows": len(block_rows),
-                    "value_coverage": cov.value_ratio,
-                    "messages": block_messages(
-                        **where,
-                        target=to_model_text(block_rows, output_format),
-                        prompt=prompt,
-                        output_format=output_format,
-                        traits=traits_text(block_rows) if two_step else None,
-                    ),
-                }
+            rows_by_split[split].append(records_row(block_id, where, block_rows, split, fields))
+
+    augment_report: dict[str, Any] | None = None
+    if augment_factor > 1.0:
+        variants, augment_report = simulate(
+            train_articles,
+            real_examples=len(rows_by_split["train"]),
+            factor=augment_factor,
+            methods=augment_methods,
+            salt=salt,
+        )
+        for v in variants:
+            where = {
+                "block": v.block.text,
+                "part": v.block.part,
+                "parts": v.block.parts,
+                "head": v.block.head,
+            }
+            extra = {"augment": v.method, "source_id": v.source_id}
+            row = records_row(
+                v.id,
+                where | {"glossary": ""},
+                v.block.rows,
+                "train",
+                article_fields[v.block.article_id],
+                extra,
             )
+            rows_by_split["train"].append(row)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     for split, rows in rows_by_split.items():
@@ -526,7 +552,9 @@ def build(
             "partly_supported_rows": sum(i.partly_supported_rows for i in used),
             "blocks_with_glossary": sum(n > 0 for n in glossary_chars),
             "glossary_chars": sum(glossary_chars),
+            "simulated": augment_report["simulated"] if augment_report else 0,
         },
+        "augment": augment_report,
         "excluded": {i.id: i.excluded_reason for i in excluded},
         "unmatched_tsv": [p.name for p in unmatched],
         "unmatched_markdown": [s.path.name for s in linked.unmatched_markdown],
@@ -559,6 +587,11 @@ def _print_summary(report: dict[str, Any], out_dir: Path) -> None:
         f"{c['table_blocks_without_rows']} blocks with a table but no rows are not used; "
         f"system prompt: {report['prompt']}; format: {report['output_format']}"
     )
+    if aug := report.get("augment"):
+        print(
+            f"  simulated train examples: {aug['simulated']} of {aug['target']} (in train above): "
+            f"{aug['by_method']}; {aug['without_rows']} without rows; candidates {aug['candidates']}"
+        )
     print(
         f"  TSVs joined by citation: {c['joined_by_citation']}; parsed files with the same text: "
         f"{c['same_text']}"
@@ -648,6 +681,19 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="give each block the sentences of the other blocks that define its abbreviations "
         "(blocks.block_glossary). The training records it, and inference makes the same glossary.",
     )
+    ap.add_argument(
+        "--augment-factor",
+        type=float,
+        default=1.0,
+        metavar="F",
+        help="add simulated examples (augment.py) to the train split, until it has F times the real "
+        "examples, for example 2.0. Val and test do not change. Default: 1.0 (none).",
+    )
+    ap.add_argument(
+        "--augment-methods",
+        default=",".join(AUGMENT_METHODS),
+        help="the methods of the simulated examples, separated by commas (default: %(default)s)",
+    )
     ap.add_argument("--salt", default="bioparser-split-v1", help="change only to draw a new split")
     ap.add_argument(
         "--folds",
@@ -680,6 +726,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         keep_all_cells=args.keep_all_cells,
         output_format=args.format,
         glossary=args.glossary,
+        augment_factor=args.augment_factor,
+        augment_methods=[m.strip() for m in args.augment_methods.split(",") if m.strip()],
     )
     _print_summary(report, args.out_dir)
 

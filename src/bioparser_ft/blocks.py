@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import itertools
 import re
+from collections import Counter
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 
 from .coverage import SUPPORT_COLUMNS, numbers_in
 from .schema import MODEL_COLUMNS
@@ -481,3 +483,67 @@ def _text_share(value: str, words: set[str], numbers: set[str]) -> float:
     found = [w in words for w in _TEXT_WORD.findall(value.casefold())]
     found += [n in numbers for n in numbers_in(value, min_value=0)]
     return sum(found) / len(found) if found else 1.0
+
+
+@dataclass
+class LabelledBlocks:
+    """The blocks of an article and the label rows of each block (label_blocks)."""
+
+    blocks: list[str]
+    head: str
+    rows: list[list[dict[str, str]]]  # The rows of each block, in the sequence of the labels
+    records: list[dict[str, str]]  # All the rows that stay, in the sequence of the labels
+    not_in_block: int = 0  # Removed: the values or the taxon name are not in the block of the row
+    cells_removed: Counter[str] = field(default_factory=Counter)  # Emptied cells (prune_cells)
+    pruned_duplicates: int = 0  # Removed: equal to a row of the same block after prune_cells
+    no_values_left: int = 0  # Removed: prune_cells emptied all their values
+
+
+def label_blocks(
+    markdown: str,
+    records: Sequence[Mapping[str, str]],
+    block_chars: int = DEFAULT_BLOCK_CHARS,
+    *,
+    keep_unsupported_rows: bool = False,
+    keep_all_cells: bool = False,
+) -> LabelledBlocks:
+    """Split the text into blocks, and give each block its label rows (build_dataset step 5).
+
+    A row that its block does not support (no value, or a value without the name of the taxon)
+    teaches the model to write a row that is not in its input: it is removed. Then prune_cells
+    empties the cells that are not in the block, and the rows that became equal are removed.
+    keep_unsupported_rows keeps all rows and cells; keep_all_cells keeps all cells.
+    """
+    blocks = split_blocks(markdown, block_chars)
+    head = article_head(markdown) if len(blocks) > 1 else ""
+    kept = [dict(r) for r in records]
+    block_of_row = assign_rows(blocks, kept, head)
+    out = LabelledBlocks(blocks, head, [], kept)
+    if not keep_unsupported_rows:
+        keep = [in_block(r, blocks[b], head) for r, b in zip(kept, block_of_row, strict=True)]
+        out.not_in_block = keep.count(False)
+        kept = [r for r, k in zip(kept, keep, strict=True) if k]
+        block_of_row = [b for b, k in zip(block_of_row, keep, strict=True) if k]
+        if not keep_all_cells:
+            seen: set[tuple[int, tuple[str, ...]]] = set()
+            pruned_records, pruned_blocks = [], []
+            for original, b in zip(kept, block_of_row, strict=True):
+                rec, removed = prune_cells(original, blocks[b], head)
+                out.cells_removed.update(removed)
+                if any(original.get(c) for c in SUPPORT_COLUMNS) and not any(
+                    rec.get(c) for c in SUPPORT_COLUMNS
+                ):
+                    # A row with a taxon and a trait but no value teaches the model to write such rows
+                    out.no_values_left += 1
+                    continue
+                key = (b, tuple(rec.get(c, "") for c in MODEL_COLUMNS))
+                if key in seen:
+                    out.pruned_duplicates += 1
+                    continue
+                seen.add(key)
+                pruned_records.append(rec)
+                pruned_blocks.append(b)
+            kept, block_of_row = pruned_records, pruned_blocks
+    out.records = kept
+    out.rows = [[r for r, b in zip(kept, block_of_row, strict=True) if b == i] for i in range(len(blocks))]
+    return out
