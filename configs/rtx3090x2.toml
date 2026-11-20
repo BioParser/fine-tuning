@@ -14,7 +14,12 @@ grad_accum = 8  # Each GPU accumulates 4 steps. The effective batch is 8 example
 tiled_mlp = true
 lora_r = 16
 lora_alpha = 16
-epochs = 3.0
 learning_rate = 1e-4
-eval_docs = 4
-eval_max_new_tokens = 16384
+# Validation on all the blocks after each epoch: with only 4 blocks, the metric is too noisy to
+# select a checkpoint. Early stopping stops after 2 epochs without an increase of more than 0.005.
+# In the 10-epoch test (one GPU), value F1 was 0.179, 0.120, 0.201, 0.170 and 0.119: epoch 3 was best.
+epochs = 10.0
+best_metric = "value_f1"
+eval_max_new_tokens = 20000
+early_stopping_patience = 2
+early_stopping_threshold = 0.005
