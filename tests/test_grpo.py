@@ -75,6 +75,15 @@ def test_grpo_rows_keep_the_short_records_examples() -> None:
     }
     rows = grpo_rows([short, long, traits], WordProcessor(), max_prompt_tokens=2_000, max_gold_tokens=100)
     assert [r["id"] for r in rows] == ["a"]
+    empty = {"id": "e", "messages": block_messages(BLOCK, "no records")}
+    assert [
+        r["id"]
+        for r in grpo_rows([short, empty], WordProcessor(), max_prompt_tokens=2_000, max_gold_tokens=100)
+    ] == ["a"]
+    with_empty = grpo_rows(
+        [short, empty], WordProcessor(), max_prompt_tokens=2_000, max_gold_tokens=100, include_empty=True
+    )
+    assert [r["id"] for r in with_empty] == ["a", "e"]
     assert rows[0]["gold"] == GOLD and rows[0]["block"] == BLOCK
     assert rows[0]["prompt"].endswith("<think>\n\n</think>\n\n")  # The prompt of the training
     assert block_text(block_messages("text", part=2, parts=3, head="# T")) == "# T\n\n[...]\n\ntext"

@@ -31,6 +31,7 @@ from typing import Any
 from .coverage import VALUE_COLUMNS, numbers_in
 from .evaluate import aggregate, gold_tsv, score_output
 from .rowformat import parse_model_text
+from .schema import NO_RECORDS
 
 NUM_GENERATIONS = 4
 INVENTED_WEIGHT = 0.5  # The weight of reward_invented against reward_extraction
@@ -102,15 +103,20 @@ def grpo_rows(
     *,
     max_prompt_tokens: int,
     max_gold_tokens: int,
+    include_empty: bool = False,
 ) -> list[dict[str, str]]:
     """The records examples with a prompt and a gold target within the limits, as GRPO rows.
 
     Each row has the rendered prompt (chat.render_prompt, the prompt of the training), the gold
-    records and the block text. Step-1 examples of two steps are not used.
+    records and the block text. Step-1 examples of two steps are not used. A block without
+    measurements (gold NO_RECORDS) is not used unless include_empty: the fine-tuned model writes
+    "no records" for it, all the outputs get the same reward, and GRPO learns nothing from them.
     """
     from .chat import count_tokens, render_prompt
 
-    candidates = [r for r in rows if gold_tsv(r) is not None]
+    candidates = [
+        r for r in rows if (gold := gold_tsv(r)) is not None and (include_empty or gold.strip() != NO_RECORDS)
+    ]
     prompts = [render_prompt(processor, r["messages"]) for r in candidates]
     golds = [gold_tsv(r) or "" for r in candidates]
     prompt_tokens = count_tokens(processor, prompts)
@@ -173,6 +179,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--beta", type=float, default=0.04, help="the weight of the KL term to the SFT model")
     ap.add_argument("--temperature", type=float, default=1.0)
     ap.add_argument("--seed", type=int, default=3407)
+    ap.add_argument(
+        "--include-empty",
+        action="store_true",
+        help="also use the blocks without measurements (they give no learning signal after the SFT)",
+    )
     args = ap.parse_args(argv)
 
     from .train import read_split
@@ -187,7 +198,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     from trl import GRPOConfig, GRPOTrainer
 
     rows = grpo_rows(
-        train_raw, processor, max_prompt_tokens=args.max_prompt_tokens, max_gold_tokens=args.max_gold_tokens
+        train_raw,
+        processor,
+        max_prompt_tokens=args.max_prompt_tokens,
+        max_gold_tokens=args.max_gold_tokens,
+        include_empty=args.include_empty,
     )
     if not rows:
         raise SystemExit("no training example is within --max-prompt-tokens and --max-gold-tokens")
