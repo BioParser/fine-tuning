@@ -285,6 +285,7 @@ than the noise of the blocks. `--out` writes all of the report as JSON.
 
 The files `src/bioparser_ft/schema.py` and `src/bioparser_ft/rowformat.py` set the output format.
 The training, the inference and the API use these files.
+The rules of the labels (what each column must contain) are in `docs/annotation.md`.
 
 The model writes one record on each line. It writes only the fields that have a value, as
 `key=value`, with one TAB between the fields:

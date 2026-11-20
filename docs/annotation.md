@@ -1,0 +1,66 @@
+# Annotation guide for the ETS trait labels
+
+This guide tells how to write the ETS labels of an article, so that all the curators write the
+same labels for the same text. The model learns only what the labels do in the same way each time.
+If two curators label the same table in two different ways, the model cannot learn either way.
+
+Each rule shows what the delivered labels do now. The counts are for dataset v9 (ets-v6: 100
+articles, 11,871 label rows) or for all the delivered rows (50,060). A rule with **Open** is not
+consistent in the labels. The client must decide it. The list of the open questions, with the
+articles and the examples, is in `fine_tuning_data/client_questions.md`. That file contains client
+data, so it is not in git.
+
+## 1. The main rules
+
+1. **Copy, do not calculate.** Write each value as the article writes it. Do not convert units,
+   round, or calculate a value (for example, an SD from an SE). The builder removes the values that
+   are not in the text (`blocks.prune_cells`), so a calculated value is lost.
+2. **One record is one value group.** One taxon, one trait, and one reported value group: for
+   example one row of a table, or one value for each sex, life stage or locality as the article
+   reports it.
+3. **Only what the article states.** If the article does not state a value, leave the cell empty.
+   An empty cell is better than a guessed value: the model learns to guess from the guessed labels.
+4. **Use the same rule in all the articles.** A rule that is used in some articles only (for
+   example, `lifeStage = Adult` when the methods say "adult specimens") is noise for the model.
+5. **Label all the tables that have measurements.** The builder does not use a block with a table
+   but without labels, because it cannot know if the table has no measurements or no labels.
+
+## 2. The columns
+
+| Column | Rule | Labels now |
+|---|---|---|
+| `references` | The Google Scholar "Cite > Harvard" citation. Not copied from the PDF. | Consistent |
+| `verbatimScientificName` | The name of the measured taxon, as written. Write the full genus name for an abbreviation ("M. ater" → "Myotis ater"). | Consistent |
+| `taxonRank` | From the name: Species (two words), Subspecies (three words), Genus (one word). | Consistent |
+| `verbatimTraitName` | The trait name as the article writes it. If the article defines the abbreviation of a table, write the definition as the article writes it, in its form: "zygomatic width (ZYW)", "HB - head and body length", "FA: forearm length" or "BM = body mass in grams". Do not make a new form. | 81% of the names are exact text of the article. **Open:** 14% are not in the parsed text: the curator's own words (for example, a column name of a database), or text that the PDF parser lost. |
+| `verbatimTraitUnit` | The unit as written: mm, g, kHz. `UNITLESS` for a number without a unit (a ratio, an index, a count). `NA` for a trait without a number (a guild, a dental formula). | Consistent after `unitless` → `UNITLESS`. **Open:** a percentage is `NA` in 3 articles and `UNITLESS` in 2 articles. |
+| `individualCount` | The number of individuals of the value (n), as the article states it. | **Open:** a value without a range or a dispersion (often one specimen) has `1` in 1,005 rows and no n in 756 rows. |
+| `measurementValue_min`, `measurementValue_max` | The range ("min–max"). | Consistent |
+| `dispersion` | The SD or SE number, as written. | Some SDs are calculated (removed by the builder). |
+| `statisticalMethod` | `SD` or `SE`, only with a `dispersion` value and only if the article states it. | The builder removes a method without a dispersion (473 rows). |
+| `verbatimTraitValue` | The reported value (usually the mean), as written. | Consistent |
+| `sex` | `Male`, `Female`, `Mixed` or `Unknown`. | **Open:** filled in 20% of the rows. In 31 articles that mention males or females, no row has a sex. |
+| `lifeStage` | `Adult`, `Juvenile` or `Subadult`. | **Open:** the same problem as `sex`. One value is `55` (removed by the builder). |
+| `measurementDeterminedBy` | The person who took the measurements, if the article states it. | **Open:** 4% filled, some with an ORCID. |
+| `verbatimLocality` | The sampling locality, as written. | 78% are exact text of the block; the other values are shorter or changed. |
+| `associatedReferences` | `Original study` for the article's own measurements. Else the source that the article cites for the value. | **Open:** "4 references listed" (101 rows); no value in 3,176 rows; the curator changes the citation form ("O. Thomas (1920)" → "Thomas 1920"). |
+| `measurementMethod`, `measurementRemarks`, `measurementAccuracy` | Curator columns: the model does not write them (`schema.CURATOR_COLUMNS`). | Mostly not in the text |
+| `author` | Always `BioParser`. | Constant |
+
+## 3. When to write no records
+
+- A block without measurements: the model writes `no records`. The model does this correctly in
+  all the test blocks without labels (5 of 5).
+- A value that is not in the article (a calculation, a value of a supplement that is not parsed):
+  no record.
+- Statistics that are not trait values (P values, correlations, model coefficients, the variance of a
+  principal component): no record.
+
+## 4. How to check a new delivery
+
+1. Build the dataset (`uv run bioparser-build-dataset`). Look at `build_report.json`: the excluded
+   articles (`excluded`) and the emptied cells (`cells_not_in_block`). A high count of emptied cells
+   in a column shows values that are not in the text.
+2. After the training, run `uv run bioparser-evaluate ... --analysis`. The column agreement shows
+   the columns in which the model and the labels do not agree. A column with a low agreement can
+   show a label rule that is not consistent.
