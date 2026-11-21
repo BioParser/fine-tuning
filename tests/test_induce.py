@@ -185,3 +185,12 @@ def test_derive_template() -> None:
     assert derive_template("35.0 (12)", {"verbatimTraitValue": "35.0"}, set()) == "{mean} ({_})"
     assert derive_template("Insectivore^a", {"verbatimTraitValue": "Insectivore"}, set()) == "{text}"
     assert derive_template("99.9", {"verbatimTraitValue": "35.0"}, set()) is None
+
+
+def test_no_template_over_the_limits_of_the_templates() -> None:
+    # A cell of a broken parse: the values of several columns in one cell. The template would have 10
+    # slots, but tables.compile_template accepts at most MAX_SLOTS, so the cell gets no template.
+    taken: set[str] = set()
+    assert derive_template("1 2 3 4 5 6 7 8 9 40.1", {"verbatimTraitValue": "40.1"}, taken) is None
+    assert taken == set()  # The slot {mean} stays free for the other cells of the row
+    assert derive_template("40.1 (38-42)", {"verbatimTraitValue": "40.1"}, taken) == "{mean} ({_}-{_})"

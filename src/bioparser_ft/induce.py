@@ -41,10 +41,12 @@ from .evidence import Evidence, trait_in
 from .tables import (
     FIELD_COLUMNS,
     GroupLine,
+    MappingError,
     TableMapping,
     TraitLine,
     canonical_field,
     clean_cell,
+    compile_template,
     expand,
     mapping_to_json,
 )
@@ -137,7 +139,9 @@ def decide_traits_in(table: Table, rows: Sequence[tuple[Record, Evidence]]) -> s
 
 def derive_template(text: str, record: Mapping[str, str], taken: set[str]) -> str | None:
     """The template of a cell: each value of the record in the cell becomes its slot, each other number
-    becomes {_}. A category cell with the text of the value is "{text}". None if no slot fits."""
+    becomes {_}. A category cell with the text of the value is "{text}". None if no slot fits, or if
+    tables.compile_template refuses the template (a cell of a broken parse with too many numbers): the
+    expander cannot read such a cell. Then the slots of the cell stay free in taken."""
     clean = clean_cell(text)
     if "{" in clean or "}" in clean:
         return None
@@ -163,6 +167,7 @@ def derive_template(text: str, record: Mapping[str, str], taken: set[str]) -> st
             None,
         )
 
+    before = set(taken)
     parts: list[str] = []
     pos = 0
     found = False
@@ -183,7 +188,15 @@ def derive_template(text: str, record: Mapping[str, str], taken: set[str]) -> st
         else:
             parts.append("{_}")
     parts.append(clean[pos:])
-    return "".join(parts) if found else None
+    if not found:
+        return None
+    template = "".join(parts)
+    try:
+        compile_template(template)
+    except MappingError:
+        taken.intersection_update(before)
+        return None
+    return template
 
 
 def _split_glued(token: str, slot_of: Callable[[str], str | None], taken: set[str]) -> str | None:
