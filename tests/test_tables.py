@@ -282,9 +282,14 @@ def test_no_records_mapping() -> None:
 def test_round_trip() -> None:
     m = mapping_from_json(rows_mapping())
     data = mapping_to_json(m)
-    assert [g["index"] for g in data["groups"]] == [1, 2]  # The lines are expanded, without the skip line
-    assert data["groups"][0]["from"] == {"taxon": 0, "sex": 1, "source": 4}
+    assert data["groups"] == [
+        {"lines": [1, 2], "from": {"taxon": 0, "sex": 1, "source": 4}}
+    ]  # Without line 3
     assert mapping_from_json(data) == m
+    gapped = mapping_from_json(
+        {**rows_mapping(), "groups": [{"lines": [1, 4], "skip": [3], "from": {"taxon": 0}}]}
+    )
+    assert [g.get("lines", g.get("index")) for g in mapping_to_json(gapped)["groups"]] == [[1, 2], 4]
     multi = mapping_from_json(
         {"table": "T1", "groups": [{"index": 2}], "traits": [{"cells": [[1, "{mean}"], [2]], "trait": "FA"}]}
     )
@@ -306,6 +311,11 @@ def test_round_trip() -> None:
         ({"groups": [{"index": 1, "from": {"taxon": "c0"}}]}, "not a line index"),
         ({"traits": [{"cells": [[1, "{mean}", 0, 9]], "trait": "FA"}]}, "a cell is"),
         ({"table": ""}, "no table id"),
+        ({"fields": ["unit", "mm"]}, "must be an object"),
+        ({"traits": {"index": 1}}, "traits must be a list"),
+        ({"groups": [{"index": 1, "from": ["taxon"]}]}, "from must be an object"),
+        ({"groups": [{"lines": [1, 2], "skip": 3}]}, "skip must be a list"),
+        ({"traits": [{"cells": 3, "trait": "x"}]}, "cells must be a list"),
     ],
 )
 def test_bad_mappings(change: dict[str, Any], message: str) -> None:

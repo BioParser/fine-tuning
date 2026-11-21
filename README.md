@@ -326,6 +326,25 @@ table rows again with all their fields, and 110 tables reach 90% or more. The ot
 that the curator calculated (a summary of specimen columns), conventions that differ from row to
 row (for example `min` = `max` = the value for one specimen), and wrong links.
 
+### The mapping task
+
+The model reads one table (with the index of each row and column, its caption and the definitions of
+its abbreviations) and writes its mapping as JSON (`maptask.py`). A continued table with the taxa
+in its rows gets the mapping of its first table.
+
+```bash
+# The dataset: the silver mappings (80% or more of their rows) and "records": false for the tables
+# without labels, in the folds of the v10 datasets, without the gold articles
+uv run bioparser-build-mapping --out-dir data/map/v1
+# Map the tables of articles with a model (zero-shot with examples, or a trained adapter)
+uv run bioparser-map --model outputs/map/sft_v1_f0/lora_adapter --no-examples --out-dir outputs/map/sft_v1
+# Compare the records with the v10 block model on the same articles
+uv run bioparser-map-score --run outputs/map/sft_v1
+```
+
+Zero-shot, Qwen3.5-4B does not write the mapping format: in 3 test articles, most tables gave an
+error (indexes out of the table, unknown keys, JSON errors).
+
 ## Output format
 
 The files `src/bioparser_ft/schema.py` and `src/bioparser_ft/rowformat.py` set the output format.

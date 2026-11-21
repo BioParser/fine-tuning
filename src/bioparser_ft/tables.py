@@ -211,7 +211,9 @@ class Expansion:
     failed: list[tuple[int, int, str, str]] = field(default_factory=list)  # row, column, text, template
 
 
-def _check_fields(fields: Mapping[str, Any], where: str) -> dict[str, str]:
+def _check_fields(fields: Any, where: str) -> dict[str, str]:
+    if not isinstance(fields, Mapping):
+        raise MappingError(f"{where}: the fields must be an object")
     out: dict[str, str] = {}
     for key, value in fields.items():
         if key not in FIELD_COLUMNS:
@@ -259,11 +261,16 @@ def mapping_from_json(data: Mapping[str, Any]) -> TableMapping:
         template=template,
         fields=_check_fields(data.get("fields", {}), "fields"),
     )
+    for key in ("traits", "groups"):
+        if not isinstance(data.get(key, []), list):
+            raise MappingError(f"{key} must be a list")
     for i, raw in enumerate(data.get("traits", [])):
         where = f"traits[{i}]"
         if not isinstance(raw, Mapping):
             raise MappingError(f"{where} must be an object")
         if "cells" in raw:
+            if not isinstance(raw["cells"], list):
+                raise MappingError(f"{where}: cells must be a list")
             cells: list[tuple[int, str, int]] = []
             for item in raw["cells"]:
                 if not isinstance(item, Sequence) or isinstance(item, str) or len(item) not in (1, 2, 3):
@@ -302,7 +309,10 @@ def mapping_from_json(data: Mapping[str, Any]) -> TableMapping:
             if not isinstance(lines, Sequence) or len(lines) != 2:
                 raise MappingError(f"{where}: lines is [first, last]")
             first, last = _index(lines[0], where), _index(lines[1], where)
-            skip = {_index(s, where) for s in raw.get("skip", [])}
+            skip_list = raw.get("skip", [])
+            if not isinstance(skip_list, list):
+                raise MappingError(f"{where}: skip must be a list")
+            skip = {_index(s, where) for s in skip_list}
             for line in range(first, last + 1):
                 if line not in skip:
                     mapping.groups.append(GroupLine(line, literal, from_cells))
@@ -316,7 +326,7 @@ def mapping_from_json(data: Mapping[str, Any]) -> TableMapping:
 
 
 def mapping_to_json(mapping: TableMapping) -> dict[str, Any]:
-    """The JSON form of a mapping (each group with its own index)."""
+    """The JSON form of a mapping. Consecutive groups with the same fields are one range ("lines")."""
     if not mapping.records:
         return {"table": mapping.table, "records": False}
     traits = []
@@ -332,11 +342,26 @@ def mapping_to_json(mapping: TableMapping) -> dict[str, Any]:
                 **t.fields,
             }
         traits.append(item)
-    groups = []
+    groups: list[dict[str, Any]] = []
+    # Consecutive groups with the same fields are one range: {"lines": [first, last], ...}
+    runs: list[list[GroupLine]] = []
     for g in mapping.groups:
-        item = {"index": g.index, **g.fields}
-        if g.cells:
-            item["from"] = dict(g.cells)
+        last = runs[-1][-1] if runs else None
+        if (
+            last is not None
+            and g.index == last.index + 1
+            and g.fields == last.fields
+            and g.cells == last.cells
+        ):
+            runs[-1].append(g)
+        else:
+            runs.append([g])
+    for run in runs:
+        first = run[0]
+        item = {"lines": [first.index, run[-1].index]} if len(run) > 1 else {"index": first.index}
+        item.update(first.fields)
+        if first.cells:
+            item["from"] = dict(first.cells)
         groups.append(item)
     out: dict[str, Any] = {
         "table": mapping.table,

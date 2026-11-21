@@ -1,0 +1,199 @@
+"""The mapping task (maptask.py): the prompt, the output parser, continued tables and map_article."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+
+from bioparser_ft.document import build_document
+from bioparser_ft.maptask import (
+    EXAMPLES,
+    continued_mapping,
+    map_article,
+    mapping_messages,
+    parse_output,
+    read_mapping,
+    table_message,
+)
+from bioparser_ft.tables import expand, mapping_from_json
+
+
+def table_block(html: str, caption: str = "", **extra: Any) -> dict[str, Any]:
+    captions = [{"bbox": [0, 0, 1, 1], "content": caption}] if caption else []
+    return {
+        "type": "table",
+        "bbox": [0, 0, 1, 1],
+        "content": html,
+        "captions": captions,
+        "footnotes": [],
+        **extra,
+    }
+
+
+def html_of(text: str) -> str:
+    """An HTML table from the example text of a prompt ("r0 | a | b" lines)."""
+    rows = [line.split(" | ")[1:] for line in text.splitlines() if line[:1] == "r" and line[1:2].isdigit()]
+    return (
+        "<table>"
+        + "".join("<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>" for row in rows)
+        + "</table>"
+    )
+
+
+@pytest.mark.parametrize(("user", "answer"), EXAMPLES)
+def test_each_example_is_a_mapping_of_its_table(user: str, answer: dict[str, Any]) -> None:
+    table_id = answer["table"]
+    blocks = [table_block("<table><tr><td>x</td></tr></table>") for _ in range(int(table_id[1:]) - 1)]
+    blocks.append(table_block(html_of(user)))
+    doc = build_document({"pages": [{"page_idx": "0", "blocks": blocks}]}, "x")
+    table = doc.table(table_id)
+    mapping, error = read_mapping(answer, table)
+    assert error == "" and mapping is not None
+    x = expand(mapping, table)
+    assert not x.failed
+    if answer.get("records", True):
+        assert x.records
+
+
+def article() -> Any:
+    return build_document(
+        {
+            "pages": [
+                {
+                    "page_idx": "0",
+                    "blocks": [
+                        {
+                            "type": "doc_title",
+                            "bbox": [0, 0, 1, 1],
+                            "content": "Bats of Somewhere",
+                            "level": 1,
+                        },
+                        {"type": "paragraph_title", "bbox": [0, 0, 1, 1], "content": "Results", "level": 2},
+                        {
+                            "type": "text",
+                            "bbox": [0, 0, 1, 1],
+                            "content": "Forearm length (FA) was measured.",
+                        },
+                        table_block(
+                            "<table><tr><td>Species</td><td>FA</td></tr>"
+                            "<tr><td>Myotis ater</td><td>40.1</td></tr></table>",
+                            "Table 1. Forearm.",
+                        ),
+                    ],
+                },
+                {
+                    "page_idx": "1",
+                    "blocks": [
+                        table_block(
+                            "<table><tr><td>Species</td><td>FA</td></tr>"
+                            "<tr><td>Myotis nigra</td><td>41.5</td></tr><tr><td>Myotis alba</td><td>39.9</td></tr></table>",
+                            continues_prev=True,
+                        )
+                    ],
+                },
+            ]
+        },
+        "x",
+    )
+
+
+def test_table_message() -> None:
+    doc = article()
+    text = table_message(doc, doc.tables[0])
+    assert text.startswith(
+        "Article: Bats of Somewhere\nTable T1 (page 1), section: Results\nCaption: Table 1. Forearm."
+    )
+    assert "Definitions: Forearm length (FA) was measured." in text
+    assert text.endswith("r0 | Species | FA\nr1 | Myotis ater | 40.1")
+    messages = mapping_messages(doc, doc.tables[0])
+    assert [m["role"] for m in messages] == ["system"] + ["user", "assistant"] * len(EXAMPLES) + ["user"]
+    assert json.loads(messages[2]["content"]) == EXAMPLES[0][1]
+
+
+@pytest.mark.parametrize(
+    ("text", "ok"),
+    [
+        ('{"table": "T1", "records": false}', True),
+        ('```json\n{"records": false}\n```', True),
+        ('The mapping is {"traits_in": "rows"} and more text {', True),
+        ("no json here", False),
+        ('{"table": "T1", "traits_in": ', False),
+        ("[1, 2]", False),
+    ],
+)
+def test_parse_output(text: str, ok: bool) -> None:
+    data, error = parse_output(text, "T1")
+    assert (data is not None) == ok and (error == "") == ok
+    if data is not None:
+        assert data["table"] == "T1"
+
+
+MAPPING = {
+    "table": "T1",
+    "traits_in": "columns",
+    "groups": [{"lines": [1, 1], "from": {"taxon": 0}}],
+    "traits": [{"index": 1, "trait": "forearm length (FA)", "unit": "mm"}],
+}
+
+
+def test_continued_mapping() -> None:
+    doc = article()
+    first, second = doc.tables
+    mapping = mapping_from_json(MAPPING)
+    cont = continued_mapping(mapping, first, second)
+    assert cont is not None and [g.index for g in cont.groups] == [1, 2]  # The header row is not a group
+    taxa = [r.record["verbatimScientificName"] for r in expand(cont, second).records]
+    assert taxa == ["Myotis nigra", "Myotis alba"]
+    rows_mapping = mapping_from_json(
+        {**MAPPING, "traits_in": "rows", "groups": [{"index": 1, "taxon": "Myotis ater"}]}
+    )
+    assert continued_mapping(rows_mapping, first, second) is None
+
+
+@dataclass
+class FakeGeneration:
+    text: str
+    seconds: float = 0.1
+    new_tokens: int = 20
+
+
+def test_map_article_with_a_continued_table() -> None:
+    calls: list[list[dict[str, str]]] = []
+
+    def generate(messages: list[dict[str, str]], max_new_tokens: int) -> FakeGeneration:
+        calls.append(messages)
+        return FakeGeneration(json.dumps(MAPPING))
+
+    results = map_article(article(), generate)
+    assert len(calls) == 1  # The continued table gets the mapping of the first table
+    assert [(r.table, r.from_table, r.error) for r in results] == [("T1", "", ""), ("T2", "T1", "")]
+    records = [rec["record"] for r in results for rec in r.records]
+    assert [r["verbatimScientificName"] for r in records] == ["Myotis ater", "Myotis nigra", "Myotis alba"]
+    assert all(r["taxonRank"] == "Species" for r in records)
+    assert results[0].records[0]["cells"] == ((1, 1),)
+
+
+def test_map_article_with_a_bad_output() -> None:
+    results = map_article(article(), lambda messages, n: FakeGeneration('{"traits_in": "diagonal"}'))
+    assert results[0].error.startswith("traits_in") and results[0].records == []
+    assert results[1].from_table == "" and results[1].error  # No mapping to continue: the model maps it
+
+
+def test_normalize_model_json() -> None:
+    from bioparser_ft.maptask import normalize_model_json
+
+    data = {
+        "table": "T1",
+        "fields": [{"unit": "mm", "sex": "N/A"}, {"unit": "cm", "stat": "SD"}],
+        "groups": {"index": "c1", "taxon": "Myotis ater", "n": None},
+        "traits": [{"index": "r2", "trait": "FA", "unit": "null"}, "bad"],
+    }
+    assert normalize_model_json(data) == {
+        "table": "T1",
+        "fields": {"unit": "mm", "stat": "SD"},
+        "groups": [{"index": 1, "taxon": "Myotis ater"}],
+        "traits": [{"index": 2, "trait": "FA"}],
+    }
