@@ -42,6 +42,17 @@ def test_label_check_finds_both_system_prompts_in_the_trained_span() -> None:
         assert problems == ["example 0: prompt tokens are being trained"]
 
 
+def test_label_check_accepts_table_mappings() -> None:
+    from bioparser_ft.maptask import SYSTEM_PROMPT as MAPPING_PROMPT
+
+    assert check_label_masking([_masked('{"table":"T5","records":false}')], CharTokenizer()) == []
+    mapping = '{"table":"T1","traits_in":"rows","groups":[{"index":1}],"traits":[{"index":1,"trait":"FA"}]}'
+    assert check_label_masking([_masked(mapping)], CharTokenizer()) == []
+    for leak in (MAPPING_PROMPT, "Table T1\nr0 | Species | FA\n"):
+        problems = check_label_masking([_masked(leak + '{"table":"T1","records":false}')], CharTokenizer())
+        assert problems == ["example 0: prompt tokens are being trained"]
+
+
 def test_lines_without_a_known_key_are_not_records() -> None:
     text = "Here are the records:\ntaxon=Myotis ater\tvalue=37.4\ncolour=red\ntaxon=\n<think>\nvalue=12"
     parsed = parse_model_text(text)
