@@ -21,7 +21,9 @@ The rules of the output are in `docs/annotation.md`. Section 6 has the decisions
 
 ## Requirements
 
-- An NVIDIA GPU. The training is tested on 2 x RTX 3090 with 24 GB.
+- An NVIDIA GPU for the training and the mapping (Unsloth). Qwen3.5-4B is tested on 2 x RTX 3090
+  with 24 GB. On a GPU with less than 16 GB, use `Qwen/Qwen3.5-0.8B` (`configs/rtx2060.toml`). The
+  tests and the steps without a model (3, 4 and 5, the gold set and the scores) also run on a CPU.
 - An NVIDIA driver for CUDA 13.0, that is, the driver version 580 or newer. `uv.lock` contains
   torch 2.14 for CUDA 13.0.
 - [uv](https://docs.astral.sh/uv/). uv installs Python 3.13 and all the packages.
@@ -111,6 +113,9 @@ uv run bioparser-map-score --run outputs/map/sft_v3
 - The first run of step 6 downloads the model `Qwen/Qwen3.5-4B` from Hugging Face.
 - When you do a step again, also do all the steps after it.
 - The steps that need a GPU are 2, 6 and 7.
+- You can use the notebook `notebooks/Qwen3_5_0_8B.ipynb` in place of the steps 3 to 7, for a small
+  test with Qwen3.5-0.8B. Start JupyterLab with `uv run jupyter lab`. The notebook uses the same
+  functions as the commands (`notebooks/README.md`).
 
 **CAUTION:** The mappings of step 4 still have the forms of the delivered labels: the prompt
 `map-v1`. The prompt of the code is `map-v2`, which needs the forms of the article (section 6 of
@@ -210,22 +215,55 @@ split, the command calculates the validation loss after each epoch and keeps the
 `bioparser_ft.json` in the adapter folder records the prompt version, the settings and the hashes
 of the dataset. `bioparser-map` refuses an adapter with another prompt version.
 
-The profile `configs/rtx3090x2.toml` keeps the settings of the tested computer (2 x RTX 3090). Its
-keys are the fields of `TrainConfig` in `src/bioparser_ft/train.py`. A key with an unknown name or a
-value of the wrong type stops the command. The command-line options override the profile.
+### Profiles
 
-### Two GPUs
+A profile keeps the training settings of one computer. The folder `configs/` has these profiles:
 
-`uv run bioparser-train --num-gpus 2` trains on 2 GPUs of one computer. The command starts
+| Profile | GPUs | Model | `--max-seq-length` |
+|---|---|---|---|
+| `configs/rtx2060.toml` | 1 x RTX 2060, 6 GB | Qwen3.5-0.8B | 20480 (tested with the block model) |
+| `configs/rtx3090x2.toml` | 2 x RTX 3090, 24 GB | Qwen3.5-4B | 32768 (tested) |
+| `configs/a100x8.toml` | 8 x A100, 80 GB | Qwen3.5-4B | 32768 (not tested) |
+| `configs/h100x8.toml` | 8 x H100, 80 GB | Qwen3.5-4B | 32768 (not tested) |
+
+```bash
+uv run bioparser-train --config configs/h100x8.toml --dataset-dir data/map/v3_f0
+```
+
+- The keys of a profile are the fields of `TrainConfig` in `src/bioparser_ft/train.py`. A key with
+  an unknown name or a value of the wrong type stops the command.
+- The command-line options override the profile.
+- On a new computer, examine the peak GPU memory in the log of the first run, and change the profile
+  if necessary.
+
+### More than one GPU
+
+`uv run bioparser-train --num-gpus N` trains on N GPUs of one computer. The command starts
 `torchrun`, and `torchrun` starts one training process for each GPU (data parallel). Each GPU has a
-full copy of the model and trains on a different half of the examples.
+full copy of the model and trains on a different part of the examples.
 
-- The effective batch does not change. Each GPU accumulates `--grad-accum / 2` steps, so
-  `--grad-accum` must be a multiple of 2.
+- The effective batch does not change. Each GPU accumulates `--grad-accum / N` steps, so
+  `--grad-accum` must be a multiple of N.
 - Each process moves its activations to the CPU memory. Make sure that the computer has
-  sufficient memory for 2 processes.
+  sufficient memory for N processes.
 - Only the first process writes the adapter, the metadata and the progress messages.
 - To select the GPUs, set `CUDA_VISIBLE_DEVICES`, for example `CUDA_VISIBLE_DEVICES=0,1`.
+
+### Reinforcement learning (GRPO)
+
+`bioparser-grpo` (plan v2, Phase 5, optional) continues an SFT adapter with GRPO. The model writes
+several mappings for one table, and each mapping gets a reward from code:
+
+- `reward_records`: code expands the mapping and the target mapping on the same table, and compares
+  the records (the mean of the cell F1 and the value F1, from 0 to 1);
+- `reward_format`: minus 1 for an output that is not a valid mapping of its table.
+
+```bash
+uv run bioparser-grpo --adapter outputs/map/sft_v3_f0/lora_adapter --dataset-dir data/map/v3_f0 \
+    --output-dir outputs/map/grpo_v3_f0
+```
+
+Use it only if the SFT model has a clear error that the rewards measure.
 
 ## Data protection
 
@@ -262,6 +300,6 @@ Install the Git hooks one time:
 uv run pre-commit install
 ```
 
-Before each commit, the hooks run ruff and mypy. They also stop client data, model weights and
-tokens. CI runs the same checks and the tests. CI has no GPU. For this reason, test changes to the
+Before each commit, the hooks run ruff and mypy. They also stop client data, model weights, tokens
+and notebooks with outputs. CI runs the same checks and the tests. CI has no GPU. For this reason, test changes to the
 training code on a computer with a GPU.

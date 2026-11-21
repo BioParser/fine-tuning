@@ -1,0 +1,74 @@
+"""The rewards and the rows of GRPO for the mapping task (grpo.py). No GPU."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Sequence
+from typing import Any
+
+from bioparser_ft.document import build_document
+from bioparser_ft.grpo import grpo_rows, make_rewards
+
+HTML = (
+    "<table><tr><td></td><td>M. ater</td><td>M. nigra</td></tr>"
+    "<tr><td>FA</td><td>40.1</td><td>41.5</td></tr><tr><td>GLS</td><td>15.2</td><td>15.9</td></tr></table>"
+)
+BLOCK = {"type": "table", "bbox": [0, 0, 1, 1], "content": HTML, "captions": [], "footnotes": []}
+TABLE = build_document({"pages": [{"page_idx": "0", "blocks": [BLOCK]}]}, "x").tables[0]
+MAPPING: dict[str, Any] = {
+    "table": "T1",
+    "traits_in": "rows",
+    "fields": {"unit": "mm"},
+    "groups": [{"lines": [1, 2], "from": {"taxon": 0}}],
+    "traits": [{"index": 1}, {"index": 2}],
+}
+TARGET = json.dumps(MAPPING)
+NO_RECORDS = json.dumps({"table": "T1", "records": False})
+reward_records, reward_format = make_rewards(lambda article, table: TABLE)
+
+
+def call(reward: Callable[..., list[float]], completions: Sequence[str], target: str = TARGET) -> list[float]:
+    n = len(completions)
+    return reward(completions, target=[target] * n, article=["a"] * n, table=["T1"] * n)
+
+
+def test_the_rewards_of_the_mapping_task() -> None:
+    half = json.dumps({**MAPPING, "groups": [{"index": 1, "from": {"taxon": 0}}]})  # Only M. ater
+    bad = json.dumps({**MAPPING, "groups": [{"index": 9}]})  # Line 9 is not in the table
+    completions = [TARGET, half, bad, NO_RECORDS, "not json"]
+    rewards = call(reward_records, completions)
+    assert rewards[0] == 1.0 and 0.0 < rewards[1] < 1.0 and rewards[2:] == [0.0, 0.0, 0.0]
+    assert call(reward_format, completions) == [0.0, 0.0, -1.0, 0.0, -1.0]
+    assert call(reward_records, [NO_RECORDS, TARGET], target=NO_RECORDS) == [1.0, 0.0]
+
+
+class Tok:
+    """A stub tokenizer: a ChatML template, and one token for each word."""
+
+    eos_token = "<|im_end|>"
+    chat_template = "chatml"
+
+    def apply_chat_template(self, messages: Sequence[dict[str, str]], **kwargs: Any) -> str:
+        text = "".join(f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>\n" for m in messages)
+        return text + "<|im_start|>assistant\n"
+
+    def __call__(self, texts: Sequence[str], add_special_tokens: bool = False) -> dict[str, list[list[str]]]:
+        return {"input_ids": [t.split() for t in texts]}
+
+
+def test_grpo_rows() -> None:
+    def row(target: str, i: int) -> dict[str, Any]:
+        messages = [{"role": "system", "content": "S"}, {"role": "user", "content": "the table"}]
+        return {
+            "id": f"a#T{i}",
+            "article_id": "a",
+            "table": f"T{i}",
+            "messages": [*messages, {"role": "assistant", "content": target}],
+        }
+
+    rows = [row(TARGET, 1), row(NO_RECORDS, 2)]
+    kept = grpo_rows(rows, Tok(), max_prompt_tokens=100, max_gold_tokens=100)
+    assert [(r["article"], r["table"], r["target"]) for r in kept] == [("a", "T1", TARGET)]
+    assert TARGET not in kept[0]["prompt"]  # The prompt does not contain the target
+    assert len(grpo_rows(rows, Tok(), max_prompt_tokens=100, max_gold_tokens=100, include_empty=True)) == 2
+    assert grpo_rows(rows, Tok(), max_prompt_tokens=100, max_gold_tokens=1) == []

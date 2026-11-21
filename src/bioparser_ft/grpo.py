@@ -1,0 +1,291 @@
+"""CLI: GRPO (reinforcement learning) after the supervised fine-tuning.  `uv run bioparser-grpo --help`
+
+Plan v2, Phase 5 (optional). Use GRPO only if the SFT model of the mapping task has a clear error
+that a reward can measure. The supervised training teaches the format of the mapping. Its loss treats each
+token of the target the same. GRPO lets the model write NUM_GENERATIONS mappings for one table, gives
+each mapping a reward, and makes the mappings with a higher reward more probable. The rewards come
+from code, so they measure the records and not the tokens:
+
+* reward_records: code expands the mapping of the model and the target mapping on the same table
+  (maptask.result_records, the verbatim form), and compares the records (evaluate.score_document).
+  The reward is the mean of the cell F1 and the value F1, from 0 to 1. If the target is "records":
+  false, the reward is 1 for "records": false and 0 for records.
+* reward_format: minus 1 for an output that is not a valid mapping of its table.
+
+Code copies each value from its cell, so the model cannot invent a number. For this reason, the
+mapping task needs no reward for invented numbers (the block model had one).
+
+The rewards need the table of each example: make_rewards gets a function that gives the table of an
+article and a table id. The rewards need no GPU (the tests use them). The training imports Unsloth
+and TRL in main().
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from collections.abc import Callable, Sequence
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+from .document import Table
+from .evaluate import aggregate, score_document
+from .maptask import parse_output, read_mapping, result_records
+
+NUM_GENERATIONS = 4
+TableOf = Callable[[str, str], Table]  # (article id, table id) -> the table
+
+
+def _text(completion: Any) -> str:
+    """TRL gives a completion as a string, or as a list of messages for a conversational prompt."""
+    if isinstance(completion, str):
+        return completion
+    return "".join(m.get("content", "") for m in completion if isinstance(m, dict))
+
+
+def mapping_records(text: str, table: Table) -> list[dict[str, str]] | None:
+    """The records of a mapping text on its table (the verbatim form), or None for a bad mapping."""
+    data, error = parse_output(text, table.id)
+    mapping, error = read_mapping(data, table) if not error else (None, error)
+    if mapping is None:
+        return None
+    return (
+        [item["record"] for item in result_records(mapping, table, verbatim=True)] if mapping.records else []
+    )
+
+
+def make_rewards(table_of: TableOf) -> list[Callable[..., list[float]]]:
+    """The reward functions of GRPO. TRL gives them the columns of the dataset rows (target, article,
+    table) as keyword arguments."""
+
+    def reward_records(
+        completions: Sequence[Any],
+        target: Sequence[str],
+        article: Sequence[str],
+        table: Sequence[str],
+        **kwargs: Any,
+    ) -> list[float]:
+        rewards = []
+        for completion, gold, article_id, table_id in zip(completions, target, article, table, strict=True):
+            tab = table_of(article_id, table_id)
+            want = mapping_records(gold, tab) or []
+            got = mapping_records(_text(completion), tab)
+            if got is None:
+                rewards.append(0.0)
+            elif not want:
+                rewards.append(1.0 if not got else 0.0)  # The target is "records": false
+            else:
+                summary = aggregate([score_document(got, want)])
+                rewards.append((summary["cell"]["f1"] + summary["value"]["f1"]) / 2)
+        return rewards
+
+    def reward_format(
+        completions: Sequence[Any], article: Sequence[str], table: Sequence[str], **kwargs: Any
+    ) -> list[float]:
+        return [
+            -1.0 if mapping_records(_text(completion), table_of(article_id, table_id)) is None else 0.0
+            for completion, article_id, table_id in zip(completions, article, table, strict=True)
+        ]
+
+    return [reward_records, reward_format]
+
+
+def table_resolver(links_path: Path = Path("outputs/evidence/links.jsonl")) -> TableOf:
+    """A table_of function that loads each article one time (the paths of bioparser-evidence)."""
+    from .document import Document, load_document
+    from .maprun import article_paths
+
+    paths = article_paths(links_path)
+    cache: dict[str, Document] = {}
+
+    def table_of(article_id: str, table_id: str) -> Table:
+        if article_id not in cache:
+            cache[article_id] = load_document(paths[article_id], key=article_id)
+        return cache[article_id].table(table_id)
+
+    return table_of
+
+
+def grpo_rows(
+    rows: Sequence[dict[str, Any]],
+    processor: Any,
+    *,
+    max_prompt_tokens: int,
+    max_gold_tokens: int,
+    include_empty: bool = False,
+) -> list[dict[str, str]]:
+    """The examples of the mapping task with a prompt and a target within the limits, as GRPO rows.
+
+    Each row has the prompt (chat.render_prompt, the prompt of the training), the target mapping, the
+    article and the table id. Without include_empty, the tables with the target "records": false are
+    not used. After the SFT, the model usually writes "records": false for these tables. Then all the
+    outputs get the same reward, and GRPO learns nothing from them.
+    """
+    from .chat import count_tokens, render_prompt
+
+    candidates = []
+    for r in rows:
+        target = r["messages"][-1]["content"]
+        empty = json.loads(target).get("records") is False
+        if include_empty or not empty:
+            candidates.append((r, target))
+    prompts = [render_prompt(processor, r["messages"]) for r, _ in candidates]
+    prompt_tokens = count_tokens(processor, prompts)
+    gold_tokens = count_tokens(processor, [t for _, t in candidates])
+    out = []
+    for (r, target), prompt, n_prompt, n_gold in zip(
+        candidates, prompts, prompt_tokens, gold_tokens, strict=True
+    ):
+        if n_prompt <= max_prompt_tokens and n_gold <= max_gold_tokens:
+            out.append(
+                {
+                    "id": r["id"],
+                    "prompt": prompt,
+                    "target": target,
+                    "article": r["article_id"],
+                    "table": r["table"],
+                }
+            )
+    return out
+
+
+def load_trainable_adapter(adapter_dir: Path, max_seq_length: int) -> tuple[Any, Any, dict[str, Any]]:
+    """Load the SFT adapter as a trainable LoRA model, on the base model commit of its training.
+
+    The function train.load_model makes the same Unsloth LoRA model as the training (TrainConfig of
+    bioparser_ft.json). Then the saved adapter weights go into it.
+    """
+    from .train import TrainConfig, load_model
+
+    meta = json.loads((adapter_dir / "bioparser_ft.json").read_text(encoding="utf-8"))
+    saved = meta["config"]
+    cfg = replace(
+        TrainConfig(),
+        model_name=saved["model_name"],
+        model_revision=meta.get("base_model_commit") or saved.get("model_revision"),
+        max_seq_length=max_seq_length,
+        lora_r=int(saved["lora_r"]),
+        lora_alpha=int(saved["lora_alpha"]),
+        target_modules=tuple(saved["target_modules"]),
+        tiled_mlp=bool(saved.get("tiled_mlp", True)),
+    )
+    model, processor = load_model(cfg)
+    from peft import set_peft_model_state_dict
+    from safetensors.torch import load_file
+
+    result = set_peft_model_state_dict(model, load_file(str(adapter_dir / "adapter_model.safetensors")))
+    unexpected = getattr(result, "unexpected_keys", []) or []
+    if unexpected:
+        raise SystemExit(
+            f"{adapter_dir}: {len(unexpected)} adapter weights do not fit the model, e.g. {unexpected[:3]}"
+        )
+    return model, processor, meta
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--adapter", type=Path, required=True, help="the lora_adapter folder of bioparser-train")
+    ap.add_argument(
+        "--dataset-dir", type=Path, required=True, help="the dataset of the adapter (train.jsonl)"
+    )
+    ap.add_argument("--output-dir", type=Path, required=True)
+    ap.add_argument("--steps", type=int, default=60)
+    ap.add_argument("--num-generations", type=int, default=NUM_GENERATIONS)
+    ap.add_argument("--max-prompt-tokens", type=int, default=8192)
+    ap.add_argument("--max-gold-tokens", type=int, default=1536)
+    ap.add_argument(
+        "--links",
+        type=Path,
+        default=Path("outputs/evidence/links.jsonl"),
+        help="the article paths (bioparser-evidence)",
+    )
+    ap.add_argument("--max-completion-length", type=int, default=2048)
+    ap.add_argument("--learning-rate", type=float, default=5e-6)
+    ap.add_argument("--beta", type=float, default=0.04, help="the weight of the KL term to the SFT model")
+    ap.add_argument("--temperature", type=float, default=1.0)
+    ap.add_argument("--seed", type=int, default=3407)
+    ap.add_argument("--save-steps", type=int, default=20, help="save a checkpoint after this number of steps")
+    ap.add_argument(
+        "--include-empty",
+        action="store_true",
+        help='also use the tables with the target "records": false (they give no learning signal after the SFT)',
+    )
+    args = ap.parse_args(argv)
+
+    # Unsloth compiles each decoder block (torch.compile). GRPO generates in inference mode between
+    # the training steps. A new, longer sequence then compiles a graph whose tensors are inference
+    # tensors, and the next backward pass stops with "Inference tensors cannot be saved for
+    # backward" (2 x RTX 3090, step 38 of 60, 12k prompt + 3.5k completion). Without the block
+    # compile, this cannot occur. Set the variable before Unsloth is imported.
+    os.environ.setdefault("UNSLOTH_BLOCK_COMPILE", "0")
+
+    from .train import read_split
+
+    train_raw = read_split(args.dataset_dir, "train")
+    if not train_raw:
+        raise SystemExit(f"no train.jsonl in {args.dataset_dir}")
+    max_seq_length = args.max_prompt_tokens + args.max_completion_length
+    model, processor, meta = load_trainable_adapter(args.adapter, max_seq_length)
+    from unsloth import FastLanguageModel  # noqa: F401, I001 - unsloth must patch trl first
+    from datasets import Dataset
+    from trl import GRPOConfig, GRPOTrainer
+
+    rows = grpo_rows(
+        train_raw,
+        processor,
+        max_prompt_tokens=args.max_prompt_tokens,
+        max_gold_tokens=args.max_gold_tokens,
+        include_empty=args.include_empty,
+    )
+    if not rows:
+        raise SystemExit("no training example is in the limits of --max-prompt-tokens and --max-gold-tokens")
+    print(f"GRPO: {len(rows)} of {len(train_raw)} training examples are within the limits", flush=True)
+
+    config = GRPOConfig(
+        output_dir=str(args.output_dir / "checkpoints"),
+        max_steps=args.steps,
+        per_device_train_batch_size=args.num_generations,  # One prompt for each step
+        gradient_accumulation_steps=1,
+        num_generations=args.num_generations,
+        max_completion_length=args.max_completion_length,
+        mask_truncated_completions=True,  # A cut output has no reward signal for its end
+        temperature=args.temperature,
+        learning_rate=args.learning_rate,
+        beta=args.beta,
+        loss_type="dapo",
+        optim="adamw_8bit",
+        logging_steps=1,
+        save_steps=max(1, min(args.steps, args.save_steps)),
+        report_to="none",
+        seed=args.seed,
+        log_completions=False,
+    )
+    trainer = GRPOTrainer(
+        model=model,
+        processing_class=processor,
+        reward_funcs=make_rewards(table_resolver(args.links)),
+        args=config,
+        train_dataset=Dataset.from_list(rows),
+    )
+    stats = trainer.train()
+    adapter_dir = args.output_dir / "lora_adapter"
+    model.save_pretrained(str(adapter_dir))
+    processor.save_pretrained(str(adapter_dir))
+    # bioparser-map reads the prompt version from this file (infer.check_prompt_version)
+    meta = dict(meta)
+    meta["grpo"] = {
+        "from_adapter": str(args.adapter),
+        "examples": len(rows),
+        "args": {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()},
+        "train_metrics": stats.metrics,
+        "log_history": trainer.state.log_history,
+    }
+    (adapter_dir / "bioparser_ft.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    print(f"adapter saved to {adapter_dir}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

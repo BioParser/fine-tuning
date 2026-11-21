@@ -21,7 +21,7 @@ repos:
         name: ruff format
         entry: uv run --locked --only-group dev ruff format
         language: system
-        # ruff also formats the Python code blocks in Markdown files. CI checks them.
+        # ruff also formats the notebooks and the Python code blocks in Markdown files. CI checks them.
         types_or: [python, jupyter, markdown]
 
       - id: mypy
@@ -29,6 +29,13 @@ repos:
         entry: uv run --locked --only-group dev --only-group fetch mypy
         language: system
         types: [python]
+        pass_filenames: false
+
+      - id: notebooks-clean
+        name: notebooks have no outputs
+        entry: uv run --locked --only-group dev pytest -q --no-header tests/test_notebook_clean.py
+        language: system
+        files: \.ipynb$
         pass_filenames: false
 
       # CI runs this hook and the next one on all files.

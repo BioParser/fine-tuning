@@ -1,0 +1,20 @@
+# One RTX 2060 (Max-Q) with 6 GB. The model is Qwen3.5-0.8B.
+#   uv run bioparser-train --config configs/rtx2060.toml
+#
+# Turing GPUs have no bf16 and no FlashAttention. Qwen3.5 trains in float32, and the attention uses
+# the memory-efficient kernel of PyTorch (infer.use_memory_efficient_attention).
+# Tested with the block model: examples of approximately 20,000 tokens trained with a peak of
+# 3.89 GiB GPU memory. The examples of the mapping task are much shorter. Use this profile for a
+# small test of the training before a long run on the large GPUs.
+
+model_name = "Qwen/Qwen3.5-0.8B"
+model_revision = "2fc06364715b967f1860aea9cf38778875588b17"
+output_dir = "outputs/map/sft_0.8b"
+max_seq_length = 20480
+num_gpus = 1
+grad_accum = 8
+tiled_mlp = true
+lora_r = 16
+lora_alpha = 16
+epochs = 3.0
+learning_rate = 2e-4

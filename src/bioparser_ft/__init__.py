@@ -22,6 +22,7 @@ The modules (the stdlib-only modules can go into the FastAPI service without the
 * ``evaluate``, ``analysis`` - the scores and the bootstrap intervals                  (stdlib only)
 * ``chat``        - the chat text of the training and the inference (needs a tokenizer)
 * ``train``, ``infer``, ``maprun`` - the training, the generation and the model runs (GPU stack)
+* ``grpo``        - GRPO after the training, with rewards from the records          (GPU stack)
 * ``distributed`` - one training process for each GPU (torchrun)
 * ``fetch``       - get the PDF files of the articles
 """

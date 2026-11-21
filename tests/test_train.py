@@ -95,6 +95,8 @@ def test_the_profiles_in_configs_are_valid(path: Path) -> None:
     profile = train.read_profile(path)
     cfg = TrainConfig(**profile)  # TrainConfig checks the values, for example --grad-accum and the GPUs
     assert cfg.model_revision and len(cfg.model_revision) == 40  # The same base weights in each run
+    # A profile of the small model does not write into the folder of a 4B adapter
+    assert "0.8b" in str(cfg.output_dir).lower() or "0.8B" not in cfg.model_name
 
 
 def test_read_profile_refuses_errors(tmp_path: Path) -> None:
