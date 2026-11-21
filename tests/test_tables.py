@@ -591,3 +591,14 @@ def test_pool_keeps_two_trait_lines_with_the_same_label_apart() -> None:
         "11.0",
         "21.0",
     ]  # Two summaries, not one
+
+
+def test_the_limits_against_slow_regex_searches() -> None:
+    with pytest.raises(MappingError, match="without a separator"):
+        compile_template("{mean}{sd}{min}")  # Three glued slots
+    with pytest.raises(MappingError, match="more than 8 slots"):
+        compile_template(" ".join(["{_}"] * 9))
+    assert parse_cell("40.1 12", "{mean} {n}") == {"mean": "40.1", "n": "12"}
+    assert parse_cell("40.112", "{mean} {n}") is None  # A space of the template must be in the cell
+    assert parse_cell("0.392.93", "{sd}{min}") == {"sd": "0.39", "min": "2.93"}  # Two glued slots
+    assert parse_cell("1" * 201, "{mean}") is None  # Too long for a value cell

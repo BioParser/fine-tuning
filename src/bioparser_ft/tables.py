@@ -69,6 +69,11 @@ EMPTY_CELLS = frozenset({"", "-", "–", "—", "−", "na", "n/a", "nd", "n.d."
 _MARKS = re.compile(r"\^\S*|[*†‡§¶]+")
 TRAITS_IN = ("rows", "columns")
 MAX_LINES = 100_000
+# The limits of a template and of a value cell. A number slot can take any part of a run of digits,
+# so many slots on a long cell give a very slow regex search: a model output must not stop a run.
+MAX_SLOTS = 8  # In one alternative of a template
+MAX_GLUED_SLOTS = 2  # Slots without a separator between them, for example {sd}{min} for "0.392.93"
+MAX_VALUE_CELL_CHARS = 200  # A longer cell is not a value cell: parse_cell does not read it
 
 
 # The codes that tables use for a sex or a life stage. The labels use the words (schema.CANONICAL_VALUES).
@@ -161,8 +166,17 @@ def compile_template(template: str) -> re.Pattern[str]:
     parts: list[str] = []
     seen: set[str] = set()
     pos = 0
-    for m in _SLOT.finditer(template):
-        parts.append(_literal(template[pos : m.start()]))
+    glued = 0
+    for slots, m in enumerate(_SLOT.finditer(template), start=1):
+        between = template[pos : m.start()]
+        glued = glued + 1 if pos and not between else 1
+        if slots > MAX_SLOTS or glued > MAX_GLUED_SLOTS:
+            raise MappingError(
+                f"template {template!r} has more than {MAX_SLOTS} slots, or more than "
+                f"{MAX_GLUED_SLOTS} slots without a separator"
+            )
+        # Only spaces between two slots: the cell must have a space there (the numbers stay apart)
+        parts.append(r"\s+" if pos and between and not between.strip() else _literal(between))
         name = m.group(1)
         if name in seen and name != "_":
             raise MappingError(f"template {template!r} has the slot {{{name}}} two times")
@@ -208,6 +222,8 @@ def parse_cell(text: str, template: str) -> dict[str, str] | None:
     """The slot values of a cell, as the cell writes them, or None if the cell fits no alternative of
     the template. The first alternative that fits gives the values."""
     clean = clean_cell(text)
+    if len(clean) > MAX_VALUE_CELL_CHARS:
+        return None
     for alternative in template_alternatives(template):
         m = compile_template(alternative).fullmatch(clean)
         if m is not None:
@@ -507,7 +523,12 @@ def check_mapping(mapping: TableMapping, table: Table) -> None:
                 raise MappingError(f"the field {key!r} of group {g.index}: line {index} is not in {table.id}")
 
 
-_VALUE_TEXT = re.compile(r"[\d.,±()\[\]\s–—−-]*\d[\d.,±()\[\]\s–—−-]*")  # "12.5", "40 ± 2 (38-42)"
+_VALUE_CHARS = frozenset("0123456789.,±()[]–—−-")
+
+
+def _is_value_text(text: str) -> bool:
+    """True for the text of a value cell ("12.5", "40 ± 2 (38-42)"): digits and value marks only."""
+    return any(c.isdigit() for c in text) and all(c in _VALUE_CHARS or c.isspace() for c in text)
 
 
 def trait_label(mapping: TableMapping, table: Table, trait: TraitLine) -> str:
@@ -521,7 +542,7 @@ def trait_label(mapping: TableMapping, table: Table, trait: TraitLine) -> str:
         texts = [table.text_at(r, index) for r in range(min(first, table.n_rows))]
     labels: list[str] = []
     for text in texts:
-        if _VALUE_TEXT.fullmatch(text.strip()):
+        if _is_value_text(text.strip()):
             break  # A value: the header of the line ends before it
         if label := plain_label(text):
             labels.append(label)

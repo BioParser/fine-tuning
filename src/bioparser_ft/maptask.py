@@ -186,6 +186,8 @@ def parse_output(text: str, table_id: str) -> tuple[dict[str, Any] | None, str]:
         data, _ = decoder.raw_decode(text[start:])
     except json.JSONDecodeError as exc:
         return None, f"not JSON: {exc.msg}"
+    except RecursionError:  # A very deep nesting of brackets
+        return None, "not JSON: too deep"
     if not isinstance(data, dict):
         return None, "not a JSON object"
     data.setdefault("table", table_id)
