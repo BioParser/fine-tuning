@@ -321,6 +321,56 @@ def test_specimens_in_the_positions_of_one_cell() -> None:
     assert x.failed == [(2, 1, "8.13 / - / 8.22", "{_} / {mean} / {_}")]  # The dash is no value
 
 
+def test_a_group_with_extra_cells() -> None:
+    table = make_table(
+        "<table><tr><td></td><td>This study</td><td>Görföl (2020)</td><td>Görföl (2020)</td><td>Thomas (1915)</td></tr>"
+        "<tr><td>FA</td><td>37.31</td><td>38.6 ±1.08</td><td>35.7 - 40.2(28)</td><td>39</td></tr></table>"
+    )
+    mapping = {
+        "table": "T1",
+        "fields": {"taxon": "Mirostrellus joffrei", "unit": "mm"},
+        "groups": [
+            {"index": 1, "n": "1", "source": "Original study"},
+            {
+                "index": 2,
+                "source": "Görföl et al. (2020)",
+                "template": "{mean} ±{sd}",
+                "extra": [[1, "{min} - {max}({n})"]],
+            },
+            {"index": 4, "source": "Thomas (1915)"},
+        ],
+        "traits": [{"index": 1, "trait": "forearm length (FA)"}],
+    }
+    m = mapping_from_json(mapping)
+    assert mapping_from_json(mapping_to_json(m)) == m
+    x = expand(m, table)
+    gorfol = x.records[1]
+    assert gorfol.cells == ((1, 2), (1, 3)) and not x.failed
+    assert {
+        k: gorfol.record[k]
+        for k in (
+            "verbatimTraitValue",
+            "dispersion",
+            "measurementValue_min",
+            "measurementValue_max",
+            "individualCount",
+        )
+    } == {
+        "verbatimTraitValue": "38.6",
+        "dispersion": "1.08",
+        "measurementValue_min": "35.7",
+        "measurementValue_max": "40.2",
+        "individualCount": "28",
+    }
+    assert [r.record["associatedReferences"] for r in x.records] == [
+        "Original study",
+        "Görföl et al. (2020)",
+        "Thomas (1915)",
+    ]
+    with pytest.raises(MappingError, match="extra cell"):
+        mapping_from_json({**mapping, "groups": [{"index": 2, "extra": [[1]]}]})
+
+
 def test_a_merged_cell_over_two_groups_gives_one_record() -> None:
     table = make_table(
         "<table><tr><td></td><td>Males</td><td>Females</td></tr>"

@@ -180,6 +180,9 @@ class GroupLine:
     fields: Mapping[str, str] = field(default_factory=dict)
     cells: Mapping[str, int] = field(default_factory=dict)  # field -> the index on the trait axis
     template: str = ""  # The template of the cells of this group ("" = the template of the trait or table)
+    # More cells of this group for each trait cell: (offset on the group axis, template). For example a
+    # source with the columns "mean ± SD | min - max (n)": the second column is the extra cell (1, ...).
+    extra: tuple[tuple[int, str], ...] = ()
 
 
 @dataclass
@@ -303,8 +306,22 @@ def mapping_from_json(data: Mapping[str, Any]) -> TableMapping:
                 raise MappingError(f"{where}: unknown field {key!r} in from")
             from_cells[key] = _index(value, where)
         literal = _check_fields(
-            {k: v for k, v in raw.items() if k not in ("index", "lines", "from", "skip", "template")}, where
+            {
+                k: v
+                for k, v in raw.items()
+                if k not in ("index", "lines", "from", "skip", "template", "extra")
+            },
+            where,
         )
+        extra_raw = raw.get("extra", [])
+        if not isinstance(extra_raw, list):
+            raise MappingError(f"{where}: extra must be a list of [offset, template]")
+        extra: list[tuple[int, str]] = []
+        for item in extra_raw:
+            if not isinstance(item, list) or len(item) != 2 or not isinstance(item[1], str):
+                raise MappingError(f"{where}: an extra cell is [offset, template]")
+            compile_template(item[1])
+            extra.append((_index(item[0], where), item[1]))
         group_template = raw.get("template", "")
         if not isinstance(group_template, str):
             raise MappingError(f"{where}: the template must be a text")
@@ -321,10 +338,10 @@ def mapping_from_json(data: Mapping[str, Any]) -> TableMapping:
             skip = {_index(s, where) for s in skip_list}
             for line in range(first, last + 1):
                 if line not in skip:
-                    mapping.groups.append(GroupLine(line, literal, from_cells, group_template))
+                    mapping.groups.append(GroupLine(line, literal, from_cells, group_template, tuple(extra)))
         else:
             mapping.groups.append(
-                GroupLine(_index(raw.get("index"), where), literal, from_cells, group_template)
+                GroupLine(_index(raw.get("index"), where), literal, from_cells, group_template, tuple(extra))
             )
     if not mapping.traits:
         raise MappingError("a mapping with records needs at least one trait")
@@ -355,10 +372,11 @@ def mapping_to_json(mapping: TableMapping) -> dict[str, Any]:
     runs: list[list[GroupLine]] = []
     for g in mapping.groups:
         last = runs[-1][-1] if runs else None
-        same = last is not None and (g.fields, g.cells, g.template) == (
+        same = last is not None and (g.fields, g.cells, g.template, g.extra) == (
             last.fields,
             last.cells,
             last.template,
+            last.extra,
         )
         if last is not None and same and g.index == last.index + 1:
             runs[-1].append(g)
@@ -372,6 +390,8 @@ def mapping_to_json(mapping: TableMapping) -> dict[str, Any]:
             item["from"] = dict(first.cells)
         if first.template:
             item["template"] = first.template
+        if first.extra:
+            item["extra"] = [[off, tpl] for off, tpl in first.extra]
         groups.append(item)
     out: dict[str, Any] = {
         "table": mapping.table,
@@ -436,7 +456,11 @@ def expand(mapping: TableMapping, table: Table) -> Expansion:
             cells: list[tuple[int, int]] = []
             texts: list[str] = []
             read: list[tuple[tuple[int, int], str]] = []
-            for index, cell_template, offset in trait.cells:
+            positions = [(index, tpl, offset) for index, tpl, offset in trait.cells]
+            positions += [
+                (index, tpl, offset + off) for index, _, offset in trait.cells for off, tpl in group.extra
+            ]
+            for index, cell_template, offset in positions:
                 r, c = _position(mapping, index, group.index + offset)
                 if r >= table.n_rows or c >= table.n_cols:
                     out.outside += 1  # A sub-column of the last group that the table does not have
