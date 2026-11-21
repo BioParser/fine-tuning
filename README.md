@@ -354,6 +354,8 @@ it: with 32,768 tokens, 21 of 100 articles were too long, and they had 56% of th
   model cannot write these names. With the glossary, 78% instead of 63% of the label trait names
   are in the input of the model, and the input is 3% longer. The glossary has only text of the
   article, so the inference makes the same glossary. The training records the setting.
+  In a 5-fold test, the glossary gave no clear difference (value F1 +0.007), thus it is off by
+  default.
 - The labels of a block are the ETS rows whose values are in that block (`blocks.assign_rows`). No
   row is in two blocks. On dataset v3, 36 of 18,351 rows have values in two blocks.
 - The builder removes a row if its block (with the head of the article) does not contain a value
@@ -397,6 +399,13 @@ Each simulated example must pass the checks of a real example: each row in its b
 `prune_cells` removes, and each number of the target in the input. The build report counts the
 examples that fail for each reason (`augment.dropped`). At most 30% of the simulated examples have
 no rows. `--augment-methods` selects the methods. The same `--salt` gives the same examples.
+
+Result with `--augment-factor 2.0` (5 folds, 2 seeds, 222 test blocks): numbers F1 +0.055 and value
+F1 +0.036 (higher in 5 and in 4 of the 5 folds), value_lenient +0.015. The corrected t-test shows no
+clear difference, and a seed change alone gives a gain of the same size. These changes occurred with
+both seeds: fewer generated numbers that are not in the text (4.7% to 3.3%, and 4.5% to 2.8%),
+fewer rows on the blocks without records (720 to 357, and 400 to 138), and value F1 on the text
+blocks 0.25 to 0.41 and 0.49. The training takes 2 times longer.
 
 ### System prompts
 
