@@ -12,6 +12,7 @@ that the numbers have the same form. Standard library only.
 
 from __future__ import annotations
 
+import html
 import json
 import re
 import zipfile
@@ -33,6 +34,11 @@ FURNITURE_TYPES = frozenset({"header", "footer", "page_number", "aside_text"})
 MAX_SPAN = 1_000
 MAX_GRID_CELLS = 2_000_000
 _PIPE_SEPARATOR = re.compile(r":?-{3,}:?")
+# Inline tags in the text of a pipe-table cell. The character limits keep the time linear.
+_SUP = re.compile(r"<sup>([^<]{0,200})</sup>", re.IGNORECASE)
+_SUB = re.compile(r"<sub>([^<]{0,200})</sub>", re.IGNORECASE)
+_BREAK = re.compile(r"<br\s{0,5}/?>", re.IGNORECASE)
+_TAG = re.compile(r"<[^<>]{0,200}>")
 
 
 @dataclass(frozen=True)
@@ -174,6 +180,16 @@ def _span(value: str | None) -> int:
         return 1
 
 
+def inline_text(text: str) -> str:
+    """The text of a pipe-table cell as the HTML parser gives it: "41.3<sup>a</sup>" -> "41.3^a"."""
+    if "<" not in text and "&" not in text:
+        return text
+    t = _SUP.sub(lambda m: "^" + m.group(1), text)
+    t = _SUB.sub(lambda m: "_" + m.group(1), t)
+    t = _TAG.sub("", _BREAK.sub(" ", t))
+    return " ".join(html.unescape(t).split())
+
+
 def _split_pipe_line(line: str) -> list[str]:
     """Split "| a | b \\| c |" into ["a", "b | c"]. An escaped pipe stays in its cell."""
     body = line.strip()
@@ -208,7 +224,7 @@ def pipe_rows(text: str) -> list[list[tuple[str, int, int]]]:
         cells = _split_pipe_line(line)
         if any(cells) and all(_PIPE_SEPARATOR.fullmatch(c) for c in cells if c):
             continue
-        rows.append([(c, 1, 1) for c in cells])
+        rows.append([(inline_text(c), 1, 1) for c in cells])
     return rows
 
 

@@ -133,6 +133,13 @@ def test_pipe_rows() -> None:
     ]
 
 
+def test_pipe_cells_get_the_inline_rules_of_html_cells() -> None:
+    rows = pipe_rows(
+        "| a | b |\n| --- | --- |\n| 1.27±0.05<sup>B</sup> | 10<sub>2</sub> &amp; x<br>y <i>z</i> |"
+    )
+    assert rows[1] == [("1.27±0.05^B", 1, 1), ("10_2 & x y z", 1, 1)]
+
+
 def test_table_kinds() -> None:
     assert table_grid("<TABLE><tr><td>1</td></tr></TABLE>")[0] == "html"
     assert table_grid("| a |\n| --- |")[0] == "pipe"

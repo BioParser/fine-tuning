@@ -1,0 +1,297 @@
+"""Table mappings (tables.py): cell templates, the mapping schema and the expander."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from bioparser_ft.coverage import numbers_in
+from bioparser_ft.document import build_document
+from bioparser_ft.tables import (
+    MappingError,
+    check_mapping,
+    clean_cell,
+    compile_template,
+    expand,
+    is_empty_cell,
+    mapping_from_json,
+    mapping_to_json,
+    parse_cell,
+    table_text,
+)
+
+
+def make_table(html: str, caption: str = "") -> Any:
+    blocks = [{"type": "table", "bbox": [0, 0, 1, 1], "content": html, "captions": [], "footnotes": []}]
+    if caption:
+        blocks[0]["captions"] = [{"bbox": [0, 0, 1, 1], "content": caption}]
+    return build_document({"pages": [{"page_idx": "2", "blocks": blocks}]}, "x").tables[0]
+
+
+TAXA_IN_COLUMNS = make_table(
+    "<table><tr><td></td><td>B. gabbii n = 13</td><td>B. medius n = 36</td></tr>"
+    "<tr><td>TL</td><td>873 ± 54.8(785 - 970)</td><td>819 ± 60.5(680 – 905)</td></tr>"
+    "<tr><td>HF</td><td>84 ± 8.7(65 - 100)</td><td>—</td></tr>"
+    "<tr><td>Mass (g)</td><td>1382 ± 165</td><td>1076 ± 71.6(915 - 1200)</td></tr></table>"
+)
+TAXA_IN_ROWS = make_table(
+    "<table><tr><td>Species</td><td>Sex</td><td>Body mass (g)</td><td>Diet</td><td>Ref.</td></tr>"
+    "<tr><td>Myotis ater</td><td>M</td><td>12.5^a</td><td>Insectivore</td><td>Doe 2001</td></tr>"
+    "<tr><td>Myotis nigra</td><td>F</td><td>NA</td><td>Insectivore</td><td>Roe 1999</td></tr>"
+    "<tr><td>Total</td><td></td><td>99</td><td></td><td></td></tr></table>"
+)
+SUBROWS = make_table(
+    "<table><tr><td>Trait</td><td></td><td>Myotis ater</td></tr>"
+    "<tr><td>FA</td><td>mean</td><td>40.1</td></tr>"
+    "<tr><td>FA</td><td>SD</td><td>1.2</td></tr>"
+    "<tr><td>FA</td><td>range</td><td>38.0–42.3</td></tr></table>"
+)
+
+
+@pytest.mark.parametrize(
+    ("template", "text", "expected"),
+    [
+        ("{mean}", "41.22", {"mean": "41.22"}),
+        ("{mean}", "41.3^a *", {"mean": "41.3"}),
+        ("{min}-{max}", "20.36 – 21.45", {"min": "20.36", "max": "21.45"}),
+        (
+            "{mean} ({min}-{max}) {n}",
+            "35.0 (33.7—36.8) 22",
+            {"mean": "35.0", "min": "33.7", "max": "36.8", "n": "22"},
+        ),
+        (
+            "{mean} ± {sd}({min} - {max})",
+            "873±54.8 (785-970)",
+            {"mean": "873", "sd": "54.8", "min": "785", "max": "970"},
+        ),
+        ("{mean} ± {sd}", "67.94 +/- 0.91", {"mean": "67.94", "sd": "0.91"}),
+        (
+            "{mean} ± {sd}({min} to {max})",
+            "154 ± 4.24(151 to 157)",
+            {"mean": "154", "sd": "4.24", "min": "151", "max": "157"},
+        ),
+        (
+            "{min}-{max} ({mean} ± {sd})",
+            "62-125 (84 ± 13.79)",
+            {"min": "62", "max": "125", "mean": "84", "sd": "13.79"},
+        ),
+        (
+            "{mean} ± {sd} ({min}-{max}) [{n}]",
+            "10.8 ± 0.9 (8.5–11.7) [15]",
+            {"mean": "10.8", "sd": "0.9", "min": "8.5", "max": "11.7", "n": "15"},
+        ),
+        (
+            "{mean}±{sd}({min}-{max} n ={n})",
+            "50.5±1.21(48-52 n =16)",
+            {"mean": "50.5", "sd": "1.21", "min": "48", "max": "52", "n": "16"},
+        ),
+        ("{mean} ({_})", "18.1 (22)", {"mean": "18.1"}),
+        ("{text}", "Insectivore^b", {"text": "Insectivore"}),
+        ("{mean}%", "12,5%", {"mean": "12,5"}),
+    ],
+)
+def test_parse_cell(template: str, text: str, expected: dict[str, str]) -> None:
+    assert parse_cell(text, template) == expected
+
+
+def test_parse_cell_no_fit() -> None:
+    assert parse_cell("41.2 (12)", "{mean}") is None
+    assert parse_cell("12-13", "{mean} ± {sd}") is None
+    assert parse_cell("", "{mean}") is None
+
+
+@pytest.mark.parametrize("template", ["no slot", "{mean} {mean}", "{avg}", "{mean} ({sd)"])
+def test_bad_templates(template: str) -> None:
+    with pytest.raises(MappingError):
+        compile_template(template)
+
+
+def test_clean_and_empty_cells() -> None:
+    assert clean_cell("  12.5^a  *† ") == "12.5"
+    assert all(is_empty_cell(t) for t in ["", "—", " - ", "NA", "n/a", "?", "–^b"])
+    assert not is_empty_cell("0")
+
+
+def gabbii_mapping(**extra: Any) -> dict[str, Any]:
+    return {
+        "table": "T1",
+        "traits_in": "rows",
+        "template": "{mean} ± {sd}({min} - {max})",
+        "fields": {"stat": "SD", "source": "Original study", "unit": "mm"},
+        "groups": [
+            {"index": 1, "taxon": "Bassaricyon gabbii", "n": "13"},
+            {"index": 2, "taxon": "Bassaricyon medius", "n": 36},
+        ],
+        "traits": [
+            {"index": 1, "trait": "total length (TL)"},
+            {"index": 2, "trait": "hind foot (HF)"},
+            {"index": 3, "trait": "body mass", "unit": "g", "template": "{mean} ± {sd}"},
+        ],
+        **extra,
+    }
+
+
+def test_expand_taxa_in_columns() -> None:
+    x = expand(mapping_from_json(gabbii_mapping()), TAXA_IN_COLUMNS)
+    assert x.empty_cells == 1  # "—"
+    assert x.failed == [(3, 2, "1076 ± 71.6(915 - 1200)", "{mean} ± {sd}")]
+    first = x.records[0]
+    assert (first.table, first.page, first.cells, first.text) == ("T1", 3, ((1, 1),), "873 ± 54.8(785 - 970)")
+    assert first.record == {
+        "statisticalMethod": "SD",
+        "associatedReferences": "Original study",
+        "verbatimTraitUnit": "mm",
+        "verbatimScientificName": "Bassaricyon gabbii",
+        "individualCount": "13",
+        "verbatimTraitName": "total length (TL)",
+        "verbatimTraitValue": "873",
+        "dispersion": "54.8",
+        "measurementValue_min": "785",
+        "measurementValue_max": "970",
+    }
+    mass = next(r for r in x.records if r.record["verbatimTraitName"] == "body mass")
+    assert mass.record["verbatimTraitUnit"] == "g" and mass.record["individualCount"] == "13"
+    assert [r.record["verbatimScientificName"] for r in x.records] == [
+        "Bassaricyon gabbii",
+        "Bassaricyon gabbii",
+        "Bassaricyon gabbii",
+        "Bassaricyon medius",
+    ]
+
+
+def test_each_number_of_a_record_is_in_its_cells() -> None:
+    for table, mapping in ((TAXA_IN_COLUMNS, gabbii_mapping()), (TAXA_IN_ROWS, rows_mapping())):
+        for rec in expand(mapping_from_json(mapping), table).records:
+            cell_numbers = numbers_in(rec.text, min_value=0)
+            for column in (
+                "verbatimTraitValue",
+                "dispersion",
+                "measurementValue_min",
+                "measurementValue_max",
+            ):
+                assert numbers_in(rec.record.get(column, ""), min_value=0) <= cell_numbers
+
+
+def rows_mapping() -> dict[str, Any]:
+    return {
+        "table": "T1",
+        "traits_in": "columns",
+        "groups": [{"lines": [1, 3], "skip": [3], "from": {"taxon": 0, "sex": 1, "source": 4}}],
+        "traits": [
+            {"index": 2, "trait": "Body mass", "unit": "g"},
+            {"index": 3, "trait": "Diet", "unit": "NA", "template": "{text}"},
+        ],
+    }
+
+
+def test_expand_taxa_in_rows_with_fields_from_cells() -> None:
+    x = expand(mapping_from_json(rows_mapping()), TAXA_IN_ROWS)
+    got = [
+        (r.record["verbatimScientificName"], r.record["verbatimTraitName"], r.record["verbatimTraitValue"])
+        for r in x.records
+    ]
+    assert got == [
+        ("Myotis ater", "Body mass", "12.5"),
+        ("Myotis ater", "Diet", "Insectivore"),
+        ("Myotis nigra", "Diet", "Insectivore"),
+    ]
+    assert x.records[0].record["sex"] == "M" and x.records[0].record["associatedReferences"] == "Doe 2001"
+    assert "statisticalMethod" not in x.records[0].record
+    assert x.empty_cells == 1  # NA
+
+
+def test_expand_a_trait_with_more_cells() -> None:
+    mapping = {
+        "table": "T1",
+        "traits_in": "rows",
+        "fields": {"stat": "SD"},
+        "groups": [{"index": 2, "taxon": "Myotis ater"}],
+        "traits": [
+            {"cells": [[1, "{mean}"], [2, "{sd}"], [3, "{min}-{max}"]], "trait": "Forearm length (FA)"}
+        ],
+    }
+    rec = expand(mapping_from_json(mapping), SUBROWS).records[0]
+    assert rec.cells == ((1, 2), (2, 2), (3, 2)) and rec.text == "40.1 | 1.2 | 38.0–42.3"
+    assert (rec.record["verbatimTraitValue"], rec.record["dispersion"], rec.record["statisticalMethod"]) == (
+        "40.1",
+        "1.2",
+        "SD",
+    )
+    assert (rec.record["measurementValue_min"], rec.record["measurementValue_max"]) == ("38.0", "42.3")
+
+
+def test_a_merged_cell_over_two_groups_gives_one_record() -> None:
+    table = make_table(
+        "<table><tr><td></td><td>Males</td><td>Females</td></tr>"
+        '<tr><td>FA</td><td colspan="2">40.1</td></tr><tr><td>GLS</td><td>15.2</td><td>15.0</td></tr></table>'
+    )
+    mapping = {
+        "table": "T1",
+        "groups": [{"index": 1, "sex": "Male"}, {"index": 2, "sex": "Female"}],
+        "traits": [{"index": 1, "trait": "FA"}, {"index": 2, "trait": "GLS"}],
+        "fields": {"taxon": "Myotis ater"},
+    }
+    got = [
+        (r.record["verbatimTraitName"], r.record["sex"])
+        for r in expand(mapping_from_json(mapping), table).records
+    ]
+    assert got == [("FA", "Male"), ("GLS", "Male"), ("GLS", "Female")]
+
+
+def test_no_records_mapping() -> None:
+    m = mapping_from_json({"table": "T1", "records": False})
+    assert not m.records and mapping_to_json(m) == {"table": "T1", "records": False}
+    assert expand(m, TAXA_IN_COLUMNS).records == []
+
+
+def test_round_trip() -> None:
+    m = mapping_from_json(rows_mapping())
+    data = mapping_to_json(m)
+    assert [g["index"] for g in data["groups"]] == [1, 2]  # The lines are expanded, without the skip line
+    assert data["groups"][0]["from"] == {"taxon": 0, "sex": 1, "source": 4}
+    assert mapping_from_json(data) == m
+    multi = mapping_from_json(
+        {"table": "T1", "groups": [{"index": 2}], "traits": [{"cells": [[1, "{mean}"], [2]], "trait": "FA"}]}
+    )
+    assert mapping_from_json(mapping_to_json(multi)) == multi
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"traits_in": "diagonal"}, "traits_in"),
+        ({"template": "{avg}"}, "unknown slot"),
+        ({"fields": {"colour": "red"}}, "unknown field"),
+        ({"fields": {"rank": "Species"}}, "unknown field"),
+        ({"traits": []}, "at least one trait"),
+        ({"groups": []}, "at least one group"),
+        ({"groups": [{"index": -1}]}, "not a line index"),
+        ({"groups": [{"index": True}]}, "not a line index"),
+        ({"groups": [{"lines": [1]}]}, "lines is"),
+        ({"groups": [{"index": 1, "from": {"taxon": "c0"}}]}, "not a line index"),
+        ({"traits": [{"cells": [[1, "{mean}", 3]], "trait": "FA"}]}, "a cell is"),
+        ({"table": ""}, "no table id"),
+    ],
+)
+def test_bad_mappings(change: dict[str, Any], message: str) -> None:
+    with pytest.raises(MappingError, match=message):
+        mapping_from_json({**gabbii_mapping(), **change})
+
+
+def test_check_mapping_against_the_table() -> None:
+    check_mapping(mapping_from_json(gabbii_mapping()), TAXA_IN_COLUMNS)
+    with pytest.raises(MappingError, match="group line 5"):
+        check_mapping(mapping_from_json({**gabbii_mapping(), "groups": [{"index": 5}]}), TAXA_IN_COLUMNS)
+    with pytest.raises(MappingError, match="trait line 9"):
+        check_mapping(
+            mapping_from_json({**gabbii_mapping(), "traits": [{"index": 9, "trait": "x"}]}), TAXA_IN_COLUMNS
+        )
+    with pytest.raises(MappingError, match="not for T1"):
+        check_mapping(mapping_from_json({**gabbii_mapping(), "table": "T7"}), TAXA_IN_COLUMNS)
+
+
+def test_table_text() -> None:
+    text = table_text(SUBROWS)
+    assert text.splitlines()[0] == "   | c0 | c1 | c2"
+    assert text.splitlines()[2] == "r1 | FA | mean | 40.1"
