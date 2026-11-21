@@ -83,6 +83,7 @@ class _TableInfo:
     row_words: list[set[str]]
     header_words: list[set[str]]  # For each column: the words of its header
     words: set[str]  # All the words of the table, its caption and its footnotes
+    numbers: dict[tuple[int, int], set[str]] = field(default_factory=dict)  # Of each cell (row, column)
 
 
 @dataclass(frozen=True)
@@ -149,6 +150,7 @@ def _table_info(table: Table) -> _TableInfo:
         row_words=[_words(" ".join(c.text for c in row)) for row in table.grid],
         header_words=[_words(h) for h in col_headers],
         words=words,
+        numbers={(c.row, c.col): numbers_in(c.text, min_value=0) for c in table.cells()},
     )
 
 
@@ -277,9 +279,9 @@ def _table_candidates(record: Mapping[str, str], main: set[str], index: Document
             by_row[(table_id, r)][(r, c)].add(number)
             by_col[(table_id, c)][(r, c)].add(number)
     out: list[_Candidate] = []
-    for (table_id, r), cells in by_row.items():
+    for (table_id, r), found in by_row.items():
         info = index.tables[table_id]
-        cover = set().union(*cells.values())
+        cells, cover = _fewest_cells(found, main, info)
         first = min(cells)
         # One row of the table: the taxon is in the row, or in the header of a value cell (a cell of
         # a table with the taxa in the columns)
@@ -287,17 +289,17 @@ def _table_candidates(record: Mapping[str, str], main: set[str], index: Document
         level = _level(taxon, line, info.words, index.words)
         trait = _trait_match(record, [info.col_headers[c] for _, c in cells] + [info.row_labels[r]])
         out.append(_candidate(record, main, index, info, sorted(cells), cover, level, trait, first))
-    for (table_id, c), cells in by_col.items():
+    for (table_id, c), found in by_col.items():
         info = index.tables[table_id]
-        rows = sorted({r for r, _ in cells})
+        rows = sorted({r for r, _ in found})
         # The densest window of COLUMN_WINDOW rows: one row of the label has its values close together
         best: list[tuple[int, int]] = []
         best_cover: set[str] = set()
         for start in rows:
-            window = [rc for rc in cells if start <= rc[0] < start + COLUMN_WINDOW]
-            cover = set().union(*(cells[rc] for rc in window))
-            if len(cover) > len(best_cover):
-                best, best_cover = window, cover
+            window = {rc: n for rc, n in found.items() if start <= rc[0] < start + COLUMN_WINDOW}
+            chosen, cover = _fewest_cells(window, main, info)
+            if len(cover) > len(best_cover) or (len(cover) == len(best_cover) and len(chosen) < len(best)):
+                best, best_cover = chosen, cover
         if len(best) < 2:
             continue  # One cell: the row candidate has it
         line = info.header_words[c].union(*(info.row_words[r] for r, _ in best))
@@ -305,6 +307,34 @@ def _table_candidates(record: Mapping[str, str], main: set[str], index: Document
         trait = _trait_match(record, [info.col_headers[c]] + [info.row_labels[r] for r, _ in best])
         out.append(_candidate(record, main, index, info, sorted(best), best_cover, level, trait, min(best)))
     return out
+
+
+def _fewest_cells(
+    found: Mapping[tuple[int, int], set[str]], main: set[str], info: _TableInfo
+) -> tuple[list[tuple[int, int]], set[str]]:
+    """The fewest cells that hold the values of the row (a greedy cover), and the values that they hold.
+
+    A cell with more values of the row comes first. Then a cell with fewer other numbers: for the
+    value "62", the cell "62" and not the cell "64.8 (62 - 73) 5". Then the cell on the left.
+    """
+    remaining = set(main)
+    chosen: list[tuple[int, int]] = []
+    while remaining:
+        best = max(
+            found,
+            key=lambda rc: (
+                len(found[rc] & remaining),
+                -len(info.numbers.get(rc, set()) - main),
+                -rc[1],
+                -rc[0],
+            ),
+        )
+        gain = found[best] & remaining
+        if not gain:
+            break
+        chosen.append(best)
+        remaining -= gain
+    return sorted(chosen), set(main) - remaining
 
 
 def _candidate(

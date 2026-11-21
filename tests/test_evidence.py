@@ -128,6 +128,20 @@ def test_some_values_and_no_values() -> None:
     assert (count_only.kind, count_only.reason) == ("none", "no value")
 
 
+def test_the_fewest_and_purest_cells() -> None:
+    html = (
+        "<table><tr><td></td><td>Bolivia</td><td>Brazil</td></tr>"
+        "<tr><td>TL</td><td>62</td><td>64.8 (62 - 73) 5</td></tr></table>"
+    )
+    doc = doc_of(table(html, "Table 1. Myotis ater."))
+    ev = link_rows(doc, [row(verbatimTraitName="total length (TL)", verbatimTraitValue="62")])[0]
+    assert ev.cells == ((1, 1),) and ev.quote == "62"
+    both = link_rows(
+        doc, [row(verbatimTraitValue="64.8", measurementValue_min="62", measurementValue_max="73")]
+    )[0]
+    assert both.cells == ((1, 2),)
+
+
 def test_decimals_with_zeros_are_values() -> None:
     doc = doc_of(
         table(
