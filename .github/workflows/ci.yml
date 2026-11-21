@@ -13,8 +13,8 @@ permissions:
   contents: read # to fetch code (actions/checkout)
 
 env:
-  # The setup action installs only the dev and fetch groups. Without this, each `uv run` would
-  # first install the full GPU training stack.
+  # The setup action installs only the dev and fetch groups. Without this setting, each `uv run`
+  # first installs the full GPU training stack.
   UV_NO_SYNC: "1"
 
 jobs:

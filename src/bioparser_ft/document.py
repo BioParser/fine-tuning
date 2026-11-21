@@ -30,7 +30,7 @@ MAX_JSON_BYTES = 64 * 1024 * 1024  # The largest file of the delivered articles 
 # Block types that are not article text: the parts that repeat on each page.
 FURNITURE_TYPES = frozenset({"header", "footer", "page_number", "aside_text"})
 # The largest rowspan and colspan that the grid accepts. A larger value is an error in the HTML, and
-# a hostile value (rowspan="100000000") would make a very large grid.
+# a hostile value (rowspan="100000000") can make a very large grid.
 MAX_SPAN = 1_000
 MAX_GRID_CELLS = 2_000_000
 _PIPE_SEPARATOR = re.compile(r":?-{3,}:?")

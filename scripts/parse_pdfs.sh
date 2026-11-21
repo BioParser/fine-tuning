@@ -4,7 +4,7 @@
 #   scripts/parse_pdfs.sh [PDF_DIR] [OUT_DIR]      (defaults: fine_tuning_data/pdfs, fine_tuning_data/parsed)
 #
 # * MinerU runs in an isolated, version-pinned uv tool environment and never touches the
-#   training venv (its dependencies would conflict with the Unsloth stack).
+#   training venv (its packages are not compatible with the packages of Unsloth).
 # * MINERU_VERSION must equal the version used in production. Otherwise the model is trained
 #   on one markdown dialect and sees another at inference.
 # * Output: one <pdf-stem>.zip per PDF with markdown.md, middle_json.json,

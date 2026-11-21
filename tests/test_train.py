@@ -23,7 +23,7 @@ def test_last_checkpoint(tmp_path: Path) -> None:
 def test_train_config_refuses_a_warmup_fraction_of_one_or_more() -> None:
     TrainConfig(warmup_fraction=0.0)
     with pytest.raises(ValueError, match="warmup_fraction"):
-        TrainConfig(warmup_fraction=1.0)  # transformers would read 1.0 as 1 step, not 100 %
+        TrainConfig(warmup_fraction=1.0)  # transformers reads 1.0 as 1 step, not as 100%
 
 
 def test_per_device_grad_accum() -> None:

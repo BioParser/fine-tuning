@@ -45,8 +45,8 @@ def _canonical_numbers(token: str) -> set[str]:
 
 
 def numbers_in(text: str, *, min_value: int = 10) -> set[str]:
-    """Canonical numbers in text. Integers < min_value are skipped: small counts such
-    as "3" occur in any article and would make the check meaningless."""
+    """The canonical numbers of the text. The function skips the integers below min_value: a small
+    count such as "3" is in almost all articles, so it does not show if a value is in the text."""
     out: set[str] = set()
     for token in _NUMBER.findall(text):
         if len(token) > MAX_NUMBER_CHARS:

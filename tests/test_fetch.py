@@ -282,7 +282,7 @@ def test_overrides_split_and_fix(tmp_path: Path) -> None:
 
 
 def test_report_round_trip_is_stable(tmp_path: Path) -> None:
-    """The fetch command and bioparser-link-pdfs read the report and write it again. No cell may change."""
+    """The fetch command and bioparser-link-pdfs read the report and write it again. A cell must not change."""
     from bioparser_ft.fetch.citations import Paper
     from bioparser_ft.fetch.cli import Outcome, read_report, write_report, write_report_rows
     from bioparser_ft.fetch.scholarly import Resolution

@@ -6,7 +6,7 @@ of the client. The model is `Qwen/Qwen3.5-4B`, fine-tuned with Unsloth and LoRA.
 
 The model does not write the records. For each table, it writes a short JSON mapping: the lines
 with traits, the lines with groups (taxon, sex, locality) and the form of the value cells. Then code
-copies each value from its cell. Thus each record has its evidence (the page, the table and the
+copies each value from its cell. So each record has its evidence (the page, the table and the
 cells), and a record cannot have a number that is not in the table.
 
 ```

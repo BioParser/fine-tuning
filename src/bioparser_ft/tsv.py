@@ -1,15 +1,10 @@
-"""Client ETS TSV reader, model-TSV writer and model-TSV parser (stdlib only).
+"""The reader and the writer of the client ETS TSV files (stdlib only).
 
-Two TSV dialects exist in this project:
-
-1. Client ETS files (the labels) are Excel-style exports: a cell may be quoted and
-   contain TABs and CRLF line breaks, e.g. ``"Greatest Length of Skull<TAB>/Breadth
-   Across Molars"`` (Claudio et al. 2023) or several references separated by CRLF
-   (Menendez et al. 2022). They must be read with the quote-aware ``csv`` module;
-   ``line.split("\\t")`` breaks 150 rows of the delivered data.
-2. Model TSV (training target and model output): one record per line, no quoting,
-   cells never contain TAB or newline. Easy to generate token by token and to parse
-   even when the model makes mistakes. ``normalize_cell`` maps (1) onto (2).
+The client files (the labels) are exports of Excel: a cell can be in quotes and contain TABs and
+CRLF line breaks, for example ``"Greatest Length of Skull<TAB>/Breadth Across Molars"`` or more
+references with CRLF between them. The reader uses the ``csv`` module, which knows the quotes:
+``line.split("\\t")`` breaks 150 rows of the delivered data. ``normalize_cell`` gives each cell one
+line without TAB, so that the written TSV files have one record on each line.
 """
 
 from __future__ import annotations
@@ -54,7 +49,7 @@ def normalize_cell(value: str | None) -> str:
     NFC; drop control/zero-width chars; strip (2,275 delivered cells had stray
     leading/trailing spaces such as "mm " or " 0.1 mm"); join internal line breaks
     with " | "; collapse all other whitespace, incl. TAB and NBSP, to one space.
-    NFKC is deliberately not used: it would rewrite units such as "mm²" -> "mm2".
+    The code does not use NFKC on purpose: NFKC changes units such as "mm²" to "mm2".
     """
     if not value:
         return ""
@@ -99,7 +94,7 @@ def read_ets_tsv(path: str | Path) -> EtsTable:
         text = raw.decode("cp1252", errors="replace")
         warnings.append("not valid UTF-8; decoded as cp1252 (check special characters)")
 
-    # newline="" + csv: quoted cells may contain CR/LF and TAB (Excel export).
+    # newline="" and csv: a cell in quotes can contain CR, LF and TAB (an export of Excel).
     reader = csv.reader(io.StringIO(text, newline=""), delimiter="\t", quotechar='"', strict=False)
     try:
         rows = list(reader)

@@ -213,8 +213,8 @@ def exclusion_reason(
         if cov.value_ratio < min_coverage:
             return f"value coverage {cov.value_ratio:.0%} < {min_coverage:.0%}"
         return None
-    # Names are a weaker signal (curators may update taxonomy), so they decide only
-    # when there are too few numbers to judge.
+    # The names are a weaker sign (a curator can change the taxonomy), so they decide only when the
+    # numbers are too few.
     if cov.name_ratio is not None and cov.name_ratio < min_name_coverage:
         return f"name coverage {cov.name_ratio:.0%} < {min_name_coverage:.0%}"
     return None

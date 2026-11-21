@@ -110,7 +110,7 @@ def test_paired_bootstrap() -> None:
 
 def test_bootstrap_resamples_whole_articles() -> None:
     # The two blocks of article "a" change in opposite directions, so for each article A = B.
-    # A resample of single blocks could take "a#1" two times and give a wide interval.
+    # A resample of single blocks can take "a#1" two times and give a wide interval.
     perfect, empty = score_document(GOLD, GOLD), score_document([], GOLD)
     a = {"a#1": perfect, "a#2": empty, "b": perfect}
     b = {"a#1": empty, "a#2": perfect, "b": perfect}

@@ -116,7 +116,7 @@ def use_memory_efficient_attention() -> bool:
 
 def load_for_inference(model_path: str | Path, *, max_seq_length: int = 32768) -> tuple[Any, Any]:
     """Load the base model and the adapter as they were trained: 16-bit LoRA, not 4-bit. With 4-bit
-    weights, the adapter would work on other weights than in the training."""
+    weights, the adapter works on other weights than in the training."""
     check_prompt_version(model_path)  # A fast check before the slow model load
     from unsloth import FastLanguageModel  # Before transformers, so that the changes of Unsloth apply
 
