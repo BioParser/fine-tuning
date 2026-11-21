@@ -123,7 +123,9 @@ sections 2 and 5, these rules apply.
   the ETS vocabulary, the row gets a warning. The earlier rule (an empty field for a value that is
   not in the vocabulary) is not used.
   A code of the article for a sex or a life stage (`F`, `M`, `♀`, `♂`, `ad.`, `juv.`) is written as
-  its ETS word (`female`, `male`, `adult`, `juvenile`).
+  its ETS word (`female`, `male`, `adult`, `juvenile`). A sample of both sexes has the words of
+  the article ("2 females, 1 male", "both sexes"). If the article does not state the sexes, `sex`
+  is empty.
 - **`taxonRank`** in lowercase, as in the ETS examples: `species`, `genus`, `subspecies`.
 - **`statisticalMethod`:** empty if the article does not state the method. Else the words of the
   article (for example `SD`, `SE`, `standard deviation`, `error of the mean`), with the reference
@@ -145,6 +147,12 @@ sections 2 and 5, these rules apply.
   article or from a taxonomy. Else it is empty. `verbatimTraitName` and `traitName` have the same
   split: the trait name as the article writes it ("HB"), and the accepted name ("head and body
   length") if it can be found.
+  - The verbatim trait name of a table is its label without the unit ("FA (mm)": `FA`, unit `mm`).
+    Superscripts and subscripts stay as they are written (`CM³L` and `CM₃L` are different traits).
+  - `traitName` is the name that the article defines for the trait, without the abbreviation and
+    without the description of the measurement. If the label is a full name, it is the same name.
+  - A sentence of a species account that does not repeat the name: `verbatimScientificName` is the
+    name of the account.
 - **Similar to the manual samples.** Where these rules leave a choice, follow the practice of the
   delivered samples (the client, 2026-11-21: "as you see fit, so that the values are similar to
   the samples").
