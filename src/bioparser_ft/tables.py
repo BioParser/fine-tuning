@@ -179,6 +179,7 @@ class GroupLine:
     index: int
     fields: Mapping[str, str] = field(default_factory=dict)
     cells: Mapping[str, int] = field(default_factory=dict)  # field -> the index on the trait axis
+    template: str = ""  # The template of the cells of this group ("" = the template of the trait or table)
 
 
 @dataclass
@@ -302,8 +303,13 @@ def mapping_from_json(data: Mapping[str, Any]) -> TableMapping:
                 raise MappingError(f"{where}: unknown field {key!r} in from")
             from_cells[key] = _index(value, where)
         literal = _check_fields(
-            {k: v for k, v in raw.items() if k not in ("index", "lines", "from", "skip")}, where
+            {k: v for k, v in raw.items() if k not in ("index", "lines", "from", "skip", "template")}, where
         )
+        group_template = raw.get("template", "")
+        if not isinstance(group_template, str):
+            raise MappingError(f"{where}: the template must be a text")
+        if group_template:
+            compile_template(group_template)
         if "lines" in raw:
             lines = raw["lines"]
             if not isinstance(lines, Sequence) or len(lines) != 2:
@@ -315,9 +321,11 @@ def mapping_from_json(data: Mapping[str, Any]) -> TableMapping:
             skip = {_index(s, where) for s in skip_list}
             for line in range(first, last + 1):
                 if line not in skip:
-                    mapping.groups.append(GroupLine(line, literal, from_cells))
+                    mapping.groups.append(GroupLine(line, literal, from_cells, group_template))
         else:
-            mapping.groups.append(GroupLine(_index(raw.get("index"), where), literal, from_cells))
+            mapping.groups.append(
+                GroupLine(_index(raw.get("index"), where), literal, from_cells, group_template)
+            )
     if not mapping.traits:
         raise MappingError("a mapping with records needs at least one trait")
     if not mapping.groups:
@@ -347,12 +355,12 @@ def mapping_to_json(mapping: TableMapping) -> dict[str, Any]:
     runs: list[list[GroupLine]] = []
     for g in mapping.groups:
         last = runs[-1][-1] if runs else None
-        if (
-            last is not None
-            and g.index == last.index + 1
-            and g.fields == last.fields
-            and g.cells == last.cells
-        ):
+        same = last is not None and (g.fields, g.cells, g.template) == (
+            last.fields,
+            last.cells,
+            last.template,
+        )
+        if last is not None and same and g.index == last.index + 1:
             runs[-1].append(g)
         else:
             runs.append([g])
@@ -362,6 +370,8 @@ def mapping_to_json(mapping: TableMapping) -> dict[str, Any]:
         item.update(first.fields)
         if first.cells:
             item["from"] = dict(first.cells)
+        if first.template:
+            item["template"] = first.template
         groups.append(item)
     out: dict[str, Any] = {
         "table": mapping.table,
@@ -436,7 +446,8 @@ def expand(mapping: TableMapping, table: Table) -> Expansion:
                     continue
                 if (t, origin) in used:
                     continue
-                template = cell_template or mapping.template
+                # The template of the cell of the trait, else of the group, else of the table
+                template = cell_template or group.template or mapping.template
                 values = parse_cell(cell.text, template)
                 if values is None:
                     out.failed.append((r, c, cell.text, template))

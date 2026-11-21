@@ -255,6 +255,43 @@ def test_sub_columns_of_a_group() -> None:
     assert x.outside == 1 and len(x.records) == 2  # Column 7 is outside the table
 
 
+def test_a_group_with_its_own_template() -> None:
+    table = make_table(
+        "<table><tr><td></td><td>Male</td><td>Bates (1997)</td></tr>"
+        "<tr><td>T (mm)</td><td>51</td><td>40.00-50.00</td></tr><tr><td>FA (mm)</td><td>52</td><td>44.10-50.10</td></tr></table>"
+    )
+    mapping = {
+        "table": "T1",
+        "fields": {"taxon": "Harpiocephalus harpia", "unit": "mm"},
+        "groups": [
+            {"index": 1, "sex": "Male", "n": "1"},
+            {"index": 2, "source": "Bates (1997)", "template": "{min}-{max}"},
+        ],
+        "traits": [{"index": 1, "trait": "T - Tail length"}, {"index": 2, "trait": "FA - Forearm length"}],
+    }
+    m = mapping_from_json(mapping)
+    assert (
+        mapping_from_json(mapping_to_json(m)) == m
+        and mapping_to_json(m)["groups"][1]["template"] == "{min}-{max}"
+    )
+    x = expand(m, table)
+    assert not x.failed
+    got = [
+        (
+            r.record.get("verbatimTraitValue"),
+            r.record.get("measurementValue_min"),
+            r.record.get("associatedReferences"),
+        )
+        for r in x.records
+    ]
+    assert got == [
+        ("51", None, None),
+        ("52", None, None),
+        (None, "40.00", "Bates (1997)"),
+        (None, "44.10", "Bates (1997)"),
+    ]
+
+
 def test_a_merged_cell_over_two_groups_gives_one_record() -> None:
     table = make_table(
         "<table><tr><td></td><td>Males</td><td>Females</td></tr>"

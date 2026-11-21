@@ -165,9 +165,51 @@ def gold_records(gold: Mapping[str, Any], doc: Document, references: str = "") -
     return out
 
 
+def draft(
+    doc: Document, links: Sequence[Mapping[str, Any]], induced: Mapping[str, Mapping[str, Any]]
+) -> dict[str, Any]:
+    """The start of a gold.json: the induced mapping of each linked table, "records": false for the
+    other tables, and the client rows that the links find in the text (to check one by one)."""
+    tables: dict[str, Any] = {}
+    for table in doc.tables:
+        if table.block.back_matter or not table.grid:
+            continue
+        found = induced.get(table.id)
+        if found is not None:
+            tables[table.id] = {
+                "mapping": found["mapping"],
+                "note": f"induced: {found['reproduced']}/{found['rows']}",
+            }
+        else:
+            tables[table.id] = {"records": False, "note": "no linked label rows"}
+    text_records = [
+        {
+            "record": {
+                k: v
+                for k, v in item["record"].items()
+                if v and k not in ("references", "author", "taxonRank")
+            },
+            "page": item["evidence"]["page"],
+            "quote": item["evidence"]["quote"],
+            "client_row": item["row"],
+        }
+        for item in links
+        if item["evidence"]["kind"] == "text"
+    ]
+    return {
+        "article": doc.key,
+        "checked": False,
+        "pages": [],
+        "rules": [],
+        "tables": tables,
+        "text_records": text_records,
+        "notes": [],
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="The review sheets and the records of the gold set.")
-    ap.add_argument("action", choices=("sheets", "records"))
+    ap.add_argument("action", choices=("sheets", "draft", "records"))
     ap.add_argument("--links", type=Path, default=Path("outputs/evidence/links.jsonl"))
     ap.add_argument("--mappings", type=Path, default=Path("outputs/mappings/mappings.jsonl"))
     ap.add_argument("--out-dir", type=Path, default=Path("outputs/gold"))
@@ -185,6 +227,18 @@ def main(argv: Sequence[str] | None = None) -> None:
                 review_sheet(doc, items, induced.get(article, {})), encoding="utf-8"
             )
             print(f"{article}: {len(items)} label rows -> {folder / 'review.md'}")
+        return
+    if args.action == "draft":
+        induced = _read_induced(args.mappings)
+        for article in args.articles:
+            path = args.out_dir / article / "gold_draft.json"
+            items = links[article]
+            doc = load_document(Path(items[0]["path"]), key=article)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                json.dumps(draft(doc, items, induced.get(article, {})), ensure_ascii=False, indent=1)
+            )
+            print(f"{article}: draft -> {path}")
         return
     for article in args.articles:
         path = args.out_dir / article / "gold.json"

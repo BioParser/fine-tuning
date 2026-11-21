@@ -323,7 +323,22 @@ def induce(table: Table, rows: Sequence[tuple[Record, Evidence]]) -> Induction:
             template = tcounts.most_common(1)[0][0] if tcounts else ""
             cells.append((t, "" if template == table_template else template, offset))
         traits.append(TraitLine(tuple(cells), trait_fields[pattern]))
-    groups = [GroupLine(g, group_fields[g], group_cells[g]) for g in sorted(by_group)]
+    # A group whose one-cell values have another form than the table template gets its own template
+    # (for example the column of a reference range "{min}-{max}" next to columns of one value)
+    group_templates: dict[int, str] = {}
+    one_cell: dict[int, list[str]] = defaultdict(list)
+    for _, group, pattern, tpls in kept:
+        if len(pattern) == 1:
+            one_cell[group].append(tpls[0])
+    for g, group_tpls in one_cell.items():
+        tally = Counter(t for t in group_tpls if t)
+        if tally:
+            template, count = tally.most_common(1)[0]
+            if template != table_template and count * 2 > len(group_tpls):
+                group_templates[g] = template
+    groups = [
+        GroupLine(g, group_fields[g], group_cells[g], group_templates.get(g, "")) for g in sorted(by_group)
+    ]
     mapping = TableMapping(
         table=table.id,
         traits_in=traits_in,
