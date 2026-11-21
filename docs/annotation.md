@@ -64,3 +64,36 @@ data, so it is not in git.
 2. After the training, run `uv run bioparser-evaluate ... --analysis`. The column agreement shows
    the columns in which the model and the labels do not agree. A column with a low agreement can
    show a label rule that is not consistent.
+
+## 5. The rules of the gold set
+
+The gold set (plan v2) has 15 articles that were checked against the PDF pages (the table images
+of the parsed files, and the text). Each gold record has its evidence: the cells of its table, or
+its sentence. The gold uses these rules. Some rules differ from the delivered labels; the client
+must confirm them (`fine_tuning_data/client_questions.md`).
+
+- **R1. Each stated value is a record.** A value that the article states for a specimen or for a
+  group is one record, in a table or in the text.
+- **R2. A repeat is not a new record.** A sentence that repeats the numbers of a table, and a
+  summary table that repeats another table, give no records. The first table is the evidence.
+- **R3. Copy, do not calculate.** A table of specimens gives one record for each specimen value. A
+  mean, an SD or a range that the article does not state is not a record (the delivered labels
+  often have summaries that the curator calculated over specimen columns).
+- **R4. Specimens and stated summaries.** If a table states both the specimen values and their
+  mean ± SD, both are records.
+- **Copy errors of the article as written.** For example a mean that is outside its range. The
+  validator can mark such a record.
+- **One value of one specimen:** the value only (`verbatimTraitValue`), with `individualCount` 1.
+  Not `min` = `max` = the value.
+- **Sex and life stage** when the table, its caption or the sentence states them for the values,
+  or for each specimen in a list ("adult males"). `Mixed` when the article states one value for
+  both sexes. A code that the article does not define (for example "H") gives no sex.
+- **Source.** `Original study` for the measurements of the article. Else the citation that the
+  table, its caption, a footnote mark or the sentence gives for the values, without the footnote
+  mark. A header text that is not a citation ("from literature") stays as written.
+- **n** as stated: in the cell, in a column or row of sample sizes, in the header ("n = 13"), or in
+  the text. The number of the specimens that a table lists counts as stated.
+- **Not records:** descriptions with approximate values ("~4.5 mm"), limits ("shorter than 5 mm",
+  ">47 mm"), pelage lengths, and statistics (loadings, distances, tests).
+- **Trait names:** the definition of the article (methods, caption or a definition table) in the
+  form of the delivered labels. Obvious typos of the labels are corrected.
