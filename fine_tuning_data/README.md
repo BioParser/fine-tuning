@@ -267,39 +267,30 @@ MINERU_VERSION=4.2.3 TIER=standard scripts/parse_pdfs.sh
 
 When you change the version or the tier, delete the old files in `fine_tuning_data/parsed/`. Then
 parse all the PDF files again. If a PDF file fails, MinerU does not replace its old zip file, and
-the training data gets the Markdown of two versions. In each zip file, `middle_json.json` gives
+the data gets the text of two versions. In each zip file, `middle_json.json` gives
 the version in `metadata.producer.version`.
 
-The old notebook had three manual steps. It numbered the files, it extracted `markdown.md` from
-the zip files, and it filtered the files by the page count. Now the tools do this work. The
-dataset builder finds the pairs by the file names, and it reads `markdown.md` directly from the
-zip file. The training removes the examples that are too long.
-
-## Step 3. Make the dataset
+## Step 3. Link the labels to the parsed PDF files
 
 ```bash
-uv run bioparser-build-dataset
+uv run bioparser-evidence --out-dir outputs/evidence
 ```
 
-The command writes `data/processed/train.jsonl`, `val.jsonl`, `test.jsonl` and
-`build_report.json`. Each line is one block of an article: a long article is split into blocks of
-`--block-chars` characters, and each block gets the label rows of its values. Refer to
-[Long articles](../README.md#long-articles). `--prompt` selects the system prompt. Refer to
-[System prompts](../README.md#system-prompts).
+The command writes `outputs/evidence/links.jsonl` (one line for each label row, with its evidence)
+and `report.json`. Refer to [Evidence links](../README.md#evidence-links). The steps after it are in
+the [Quickstart](../README.md#quickstart) of the root README.
 
 ### Pairs of TSV files and parsed PDF files
 
-The builder makes a pair from `ETS_<name>.tsv` and `<name>.zip`, `<name>.md` or
-`<name>/markdown.md`. Upper case and lower case, Unicode dash types and repeated spaces do not
-change the result.
+The command makes a pair from `ETS_<name>.tsv` and `<name>.zip` (`pairing.py`). Upper case and
+lower case, Unicode dash types and repeated spaces do not change the result.
 
 One article can have more TSV files, for example `Abraham et al., 2022` and
 `Abraham et al., 2022 part 2`. A TSV file without its own parsed file joins the article whose TSV
-files have the same `references` value. The report shows these files in `joined_by_citation`.
-Two parsed files with the same text are one article (one PDF under two names), for example
-`Froidevaux et al., 2023 - 02` and `Jérémy et al., 2023_02`. The report shows them in `same_text`.
+files have the same `references` value. Two parsed files with the same text are one article (one
+PDF under two names), for example `Froidevaux et al., 2023 - 02` and `Jérémy et al., 2023_02`.
 
-For TSV files with other names and other citations, add a row to `manifest.tsv`. The builder uses
+For TSV files with other names and other citations, add a row to `manifest.tsv`. The command uses
 this file automatically. This file is **tab-separated**, because the file names contain commas:
 
 ```
@@ -307,50 +298,37 @@ tsv	markdown
 ETS_Abraham et al., 2022 part 2.tsv	Abraham et al., 2022.zip
 ```
 
-The builder merges all TSV files of one article into one training example, with one citation:
-the citation of most rows. It removes the duplicate rows, for example the rows of a "part 2" file
-that are also in the first file. The build report shows the files without a pair, and it gives
-possible pairs with the same first author and year. Examine each possible pair before you add it.
+The command merges all the TSV files of one article, with one citation: the citation of most rows.
+It removes the duplicate rows, for example the rows of a "part 2" file that are also in the first
+file.
 
 ### Coverage of the labels
 
-For each pair, the builder finds which numbers of the labels are also in the parsed text. The
-report shows this result as `value_coverage`. The builder removes the pairs below
-`--min-coverage`. The default value is 50%. Usually, these pairs have an incorrect PDF file,
-tables that the parser lost, or values from supplementary material. In an article with more TSV
-files, each file has its own check: a file with the values of an external data set does not
-remove the other files.
-
-The model can only copy a value that is in its input. For this reason, the builder also removes
-each row that has no value in the parsed text (`unsupported_rows` in the report), for example a
-value from a supplementary file. `partly_supported_rows` counts the rows with some values that are
-not in the text, for example an SD that the curator calculated from an SE. The builder keeps these
-rows: examine them in the labels. To keep all rows, use `--keep-unsupported-rows`.
+For each article, the command finds which numbers of the labels are also in the parsed text. If
+less than 50% of the numbers are in the text, the article is excluded (`excluded` in
+`report.json`). Usually, such an article has an incorrect PDF file, tables that the parser lost, or
+values from supplementary material. In an article with more TSV files, each file has its own check:
+a file with the values of an external data set does not exclude the other files.
 
 ### Cross-validation
 
-The test split has few articles, so one article changes the scores very much. For a more reliable
-result, use cross-validation: build and train 5 times, with `--fold 0` to `--fold 4`, and use the
-mean of the test scores. Each article is in the test split one time.
-
-```bash
-uv run bioparser-build-dataset --folds 5 --fold 0 --out-dir data/processed/fold0
-```
-
-After step 3, train the model. Refer to [Training](../README.md#training) in the root README.
+The test split of one fold has few articles, so one article changes the scores very much. For this
+reason, the scores use 5-fold cross-validation: `configs/cv_folds.json` gives the test articles of
+each fold, and `bioparser-build-mapping` writes one dataset for each fold. Each article is in the
+test split one time.
 
 ## Known problems in the labels of the 2026-09-14 delivery (181 TSV files, 175 papers)
 
 - The column `author` contains the ORCID of the curator. The client wants "BioParser". The
-  function `to_ets_records` adds this value.
+  output (`postprocess.ets_dataset`) writes this value.
 - `Morenikeji et al., 2022` and `Morenikeji et al., 2023` have the same `references` value. Ask
   the client which value is correct.
-- The code changes these variants to one form: `species`/`Species`, `Famale`, `males`,
-  `both`/`sexes combined` → `Mixed`, `standard deviation` → `SD`.
+- The labels have more forms of one value: `species`/`Species`, `Famale`, `males`,
+  `both`/`sexes combined`/`Mixed`, `standard deviation`/`SD`. The silver targets use one form
+  (`schema.CANONICAL_VALUES`). The ETS output keeps the words of the article (section 6 of
+  `docs/annotation.md`).
 - Some files have incorrect cells, for example `lifeStage = "55"`, and numbers in
   `measurementDeterminedBy`.
-- The output size changes very much from paper to paper. The median is approximately 4,000
-  tokens. But some compilations, for example Lundgren 2023, Wimberly 2023_2 and McNab 2008, have
-  thousands of rows. The builder splits them into blocks, and each block has its own rows. Only
-  some blocks of these compilations have labels. The builder does not use a block with a table
-  but without labels (`table_blocks_without_rows` in the report).
+- The number of rows changes very much from paper to paper. Some compilations, for example
+  Lundgren 2023, Wimberly 2023_2 and McNab 2008, have thousands of rows. Only some tables of these
+  compilations have labels.

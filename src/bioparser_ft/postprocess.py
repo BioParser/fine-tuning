@@ -1,42 +1,20 @@
-"""Model output (rowformat records) -> ETS records (JSON-ready dicts) for the FastAPI service.
+"""The taxon rank of a name, and the outputs of the table pipeline (stdlib only).
 
-Stdlib only. The model writes the records of one block of an article at a time (blocks.py). Use the
-settings of the training (infer.prompt_settings), generate each block, and join the outputs::
-
-    from bioparser_ft.infer import generate_article, prompt_settings
-    from bioparser_ft.postprocess import block_outputs_to_ets_records
-    gens = generate_article(model, processor, markdown, **prompt_settings(adapter_dir), max_new_tokens=16384)
-    result = block_outputs_to_ets_records([g.text for g in gens], [g.complete for g in gens],
-                                          references=citation_or_None)
-    return {"records": result.records, "warnings": result.warnings}
-
-to_ets_records reads the output of one block. Do not give it the output of a whole long article:
-the model was trained on blocks, not on long articles.
-
-Deterministic fixes applied here instead of trusting the model:
-* ``author`` is always "BioParser" (client rule; never generated);
-* ``references`` forward-filled from the first row, or replaced by a citation the
-  caller already has (client: it comes from Google Scholar, not from the PDF);
-* empty ``taxonRank`` inferred from the name (client rule, see infer_taxon_rank);
-* "H. sapiens" expanded to "Homo sapiens" when the genus is unambiguous in the output;
-* controlled vocabularies canonicalised exactly as in the training labels.
-
-The table pipeline of plan v2 (tables.py, maptask.py) has its own output: ets_dataset gives the ETS
-form of the client decisions (schema.ETS_RECORD_COLUMNS, with the evidence of each record), and
-delivered_tsv_records gives the 20 columns of the delivered files (write them with tsv.to_ets_tsv).
+* infer_taxon_rank: the rank of a name by the rule of the client (one word: genus, two words:
+  species, three words: subspecies; the suffix of a higher rank).
+* ets_record and ets_dataset: the ETS form of the client decisions (schema.ETS_RECORD_COLUMNS), with
+  the evidence of each record.
+* delivered_tsv_records: the 20 columns of the delivered files. Write them with tsv.to_ets_tsv.
 """
 
 from __future__ import annotations
 
-import json
 import re
-from collections.abc import Iterable, Mapping, MutableMapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from .rowformat import parse_model_text
 from .schema import CONSTANT_COLUMNS, ETS_COLUMNS, ETS_RECORD_COLUMNS, ORIGINAL_STUDY
-from .tsv import Record, canonicalize
+from .tsv import Record
 
 _PARENTHESES = re.compile(r"\([^)]*\)")  # "(Subgenus)" or "(Linnaeus, 1758)"
 _QUALIFIERS = frozenset({"cf.", "cf", "aff.", "aff", "nr.", "nr", "?"})
@@ -79,131 +57,6 @@ def infer_taxon_rank(name: str) -> str:
                 return rank
         return "Genus"
     return {2: "Species", 3: "Subspecies"}.get(len(epithets), "")
-
-
-_ABBREVIATED = re.compile(r"^([A-Z])\.\s*([a-z].*)$")
-_GENUS = re.compile(r"^[A-Z][a-z]+$")
-
-
-def expand_abbreviated_genera(
-    records: Sequence[MutableMapping[str, str]], column: str = "verbatimScientificName"
-) -> int:
-    """Client rule "H. sapiens" -> "Homo sapiens", using genera spelled out in the same output.
-
-    Only expands when exactly one genus with that initial occurs, so it never guesses.
-    Returns the number of changed cells.
-    """
-    by_initial: dict[str, set[str]] = {}
-    for rec in records:
-        first = rec.get(column, "").split(" ", 1)[0]
-        if _GENUS.match(first):
-            by_initial.setdefault(first[0], set()).add(first)
-    changed = 0
-    for rec in records:
-        m = _ABBREVIATED.match(rec.get(column, ""))
-        if m and len(candidates := by_initial.get(m[1], set())) == 1:
-            rec[column] = f"{next(iter(candidates))} {m[2]}"
-            changed += 1
-    return changed
-
-
-@dataclass
-class EtsResult:
-    records: list[Record]
-    warnings: list[str] = field(default_factory=list)
-    complete: bool = True  # False: generation was cut by max_new_tokens
-
-    def to_json(self) -> str:
-        return json.dumps(
-            {"records": self.records, "warnings": self.warnings, "complete": self.complete},
-            ensure_ascii=False,
-        )
-
-
-def to_ets_records(
-    model_output: str,
-    *,
-    references: str | None = None,
-    complete: bool = True,
-    fill_taxon_rank: bool = True,
-    expand_genera: bool = True,
-) -> EtsResult:
-    """Turn raw generated text into full 20-column ETS records (ETS column order).
-
-    references: a verified citation (e.g. from the client's Google Scholar lookup or a
-        DOI resolver); when given it replaces whatever the model generated.
-    complete:   pass False when generation stopped without EOS (see infer.Generation).
-    """
-    return block_outputs_to_ets_records(
-        [model_output],
-        [complete],
-        references=references,
-        fill_taxon_rank=fill_taxon_rank,
-        expand_genera=expand_genera,
-    )
-
-
-def block_outputs_to_ets_records(
-    outputs: Sequence[str],
-    completes: Sequence[bool],
-    *,
-    references: str | None = None,
-    fill_taxon_rank: bool = True,
-    expand_genera: bool = True,
-) -> EtsResult:
-    """Like to_ets_records, for the outputs of the blocks of one article (blocks.py), in sequence.
-
-    The parser reads each output separately: a DITTO cell in the first row of a block has no cell
-    above, and it does not get a value of the block before. The citation of the first block that has
-    one is used for all the rows, because the model sees the title and the authors best in the first
-    block. complete is False if a block was cut by the token budget.
-    """
-    if len(outputs) != len(completes):
-        raise ValueError("one complete value for each output")
-    warnings: list[str] = []
-    rows: list[Record] = []
-    for part, (output, complete) in enumerate(zip(outputs, completes, strict=True), start=1):
-        parsed = parse_model_text(output, complete=complete)
-        prefix = f"part {part}: " if len(outputs) > 1 else ""
-        warnings += [prefix + w for w in parsed.warnings]
-        rows += parsed.records
-    citation = next((r["references"] for r in rows if r.get("references")), "")
-    if len(outputs) > 1 and citation:
-        for rec in rows:
-            rec["references"] = citation
-    complete = all(completes)
-    if expand_genera and (n := expand_abbreviated_genera(rows)):
-        warnings.append(f"expanded {n} abbreviated genus names")
-
-    out: list[Record] = []
-    rank_disagreements = 0
-    for rec in rows:
-        full: Record = {}
-        for col in ETS_COLUMNS:
-            full[col] = CONSTANT_COLUMNS.get(col) or canonicalize(col, rec.get(col, ""))
-        if references is not None:
-            full["references"] = references
-        inferred = infer_taxon_rank(full["verbatimScientificName"])
-        if not full["taxonRank"] and fill_taxon_rank:
-            full["taxonRank"] = inferred
-        elif inferred and full["taxonRank"] != inferred:
-            rank_disagreements += 1
-        out.append(full)
-
-    if rank_disagreements:
-        warnings.append(f"{rank_disagreements} rows: taxonRank differs from the name-based rule")
-    if out and not out[0]["references"]:
-        warnings.append("no citation in output; pass references= to fill it")
-    if not out:
-        warnings.append("no records parsed")
-    return EtsResult(records=out, warnings=warnings, complete=complete)
-
-
-def records_from_json(payload: str | bytes) -> list[Record]:
-    """Inverse of EtsResult.to_json()['records'] with column validation (for API tests)."""
-    data = json.loads(payload)
-    records = data["records"] if isinstance(data, Mapping) else data
-    return [{c: str(r.get(c, "")) for c in ETS_COLUMNS} for r in records]
 
 
 def ets_record(record: Mapping[str, str]) -> Record:

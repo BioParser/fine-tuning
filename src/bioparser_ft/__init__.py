@@ -1,26 +1,29 @@
-"""BioParser fine-tuning toolkit.
+"""The table pipeline of BioParser: trait records with evidence from the tables of an article.
 
-Pipeline::
+The pipeline::
 
-    client PDF --MinerU--> markdown --clean_markdown--> prompt --Qwen3.5+LoRA--> model TSV
-        --postprocess.to_ets_records--> list[dict] (JSON) --> FastAPI response
+    PDF --MinerU--> structured_content.json --document--> tables (grids of cells)
+        --Qwen3.5 + LoRA (maptask)--> one JSON mapping for each table --tables.expand--> records
+        --postprocess.ets_dataset--> ETS JSON
 
-Training pairs are (parsed PDF markdown, client ETS TSV).
+The modules (the stdlib-only modules can go into the FastAPI service without the GPU stack):
 
-Module overview (stdlib-only modules can be vendored into the FastAPI service):
-
-* ``schema``      - column contract, client field definitions, prompt   (stdlib only)
-* ``markdown``    - deterministic cleaning of parser output             (stdlib only)
-* ``tsv``         - client ETS TSV reader, model TSV writer/parser       (stdlib only)
-* ``postprocess`` - model TSV -> ETS JSON records                       (stdlib only)
-* ``coverage``    - checks that a parsed PDF really contains the labels  (stdlib only)
-* ``linking``     - pairs ETS TSV files with parsed PDFs                 (stdlib only)
-* ``evaluate``    - field-level metrics                                  (stdlib only)
-* ``build_dataset`` - CLI: builds train/val/test JSONL                   (stdlib only)
-* ``chat``        - chat-template rendering shared by train + inference (needs a tokenizer)
-* ``train`` / ``infer`` - Unsloth training and generation               (GPU stack)
-* ``distributed`` - start and coordinate one training process for each GPU (torchrun)
-* ``callbacks``   - extraction metrics on the validation articles after each epoch (GPU stack)
+* ``document``    - the parsed PDF: blocks, sections and tables as grids of cells   (stdlib only)
+* ``tables``      - the table mapping, the cell templates and the expander           (stdlib only)
+* ``maptask``     - the prompt and the parser of the mapping task, the derived fields (stdlib only)
+* ``schema``      - the columns of the delivered files and of the ETS form            (stdlib only)
+* ``postprocess`` - the taxon rank, the ETS form and the 20 delivered columns          (stdlib only)
+* ``tsv``         - the reader and the writer of the client ETS TSV files              (stdlib only)
+* ``pairing``, ``linking`` - the pairs of TSV files and parsed PDF files               (stdlib only)
+* ``evidence``    - the evidence of each label row: table cells or a sentence          (stdlib only)
+* ``induce``      - the silver mappings from the label rows                            (stdlib only)
+* ``mapdata``     - the dataset of the mapping task                                    (stdlib only)
+* ``gold``        - the gold set                                                       (stdlib only)
+* ``evaluate``, ``analysis`` - the scores and the bootstrap intervals                  (stdlib only)
+* ``chat``        - the chat text of the training and the inference (needs a tokenizer)
+* ``train``, ``infer``, ``maprun`` - the training, the generation and the model runs (GPU stack)
+* ``distributed`` - one training process for each GPU (torchrun)
+* ``fetch``       - get the PDF files of the articles
 """
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"

@@ -8,12 +8,8 @@ from bioparser_ft.postprocess import (
     delivered_tsv_records,
     ets_dataset,
     ets_record,
-    expand_abbreviated_genera,
     infer_taxon_rank,
-    records_from_json,
-    to_ets_records,
 )
-from bioparser_ft.rowformat import to_model_text
 from bioparser_ft.schema import ETS_COLUMNS, ETS_RECORD_COLUMNS
 from bioparser_ft.tsv import to_ets_tsv
 
@@ -46,62 +42,11 @@ def test_infer_taxon_rank(name: str, rank: str) -> None:
     assert infer_taxon_rank(name) == rank
 
 
-def test_expand_abbreviated_genera() -> None:
-    recs = [{"verbatimScientificName": n} for n in ("Myotis ater", "M. ater", "Murina sp.", "R. ferrum")]
-    # "M." is ambiguous (Myotis, Murina) -> untouched; "R." has no spelled-out genus
-    assert expand_abbreviated_genera(recs) == 0
-    recs = [{"verbatimScientificName": n} for n in ("Homo sapiens", "H. neanderthalensis")]
-    assert expand_abbreviated_genera(recs) == 1
-    assert recs[1]["verbatimScientificName"] == "Homo neanderthalensis"
-
-
-def _model_output(*rows: dict[str, str]) -> str:
-    return to_model_text(rows)
-
-
-def test_to_ets_records_fills_deterministic_columns() -> None:
-    text = _model_output(
-        {
-            "references": "Cit.",
-            "verbatimScientificName": "Homo sapiens",
-            "taxonRank": "species",
-            "sex": "males",
-        },
-        {"verbatimScientificName": "H. erectus", "verbatimTraitValue": "1.2"},
-    )
-    res = to_ets_records(text)
-    assert [list(r) for r in res.records] == [list(ETS_COLUMNS)] * 2  # full layout, ordered
-    a, b = res.records
-    assert a["author"] == b["author"] == "BioParser"
-    assert b["references"] == "Cit."  # forward-filled
-    assert a["taxonRank"] == "Species" and a["sex"] == "Male"  # canonicalised
-    assert (
-        b["verbatimScientificName"] == "Homo erectus" and b["taxonRank"] == "Species"
-    )  # expanded + inferred
-    assert res.complete
-
-    override = to_ets_records(text, references="Verified citation.")
-    assert {r["references"] for r in override.records} == {"Verified citation."}
-
-
-def test_to_ets_records_bad_output_never_raises() -> None:
-    res = to_ets_records("I could not find any traits.", complete=False)
-    assert isinstance(res.records, list)
-    assert res.warnings and not res.complete
-
-
-def test_json_round_trip() -> None:
-    res = to_ets_records(_model_output({"references": "C.", "verbatimScientificName": "Mus spretus"}))
-    payload = json.loads(res.to_json())
-    assert payload["complete"] is True and payload["records"][0]["author"] == "BioParser"
-    assert records_from_json(res.to_json()) == res.records
-
-
 CITATION = "Smith, A., 2020. A title. Journal, 1(2), pp.3-4."
 
 
 def _pipeline_record(**kw: str) -> dict[str, str]:
-    """A record of the table pipeline: the column names of the block model and three new columns."""
+    """A record of the table pipeline: the column names of the delivered files and three new columns."""
     record = {
         "references": CITATION,
         "verbatimScientificName": "M. ater",

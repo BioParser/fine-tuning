@@ -1,6 +1,6 @@
 """The dataset of the mapping task: one example for each table (plan v2, Phase 3.1; stdlib only).
 
-    uv run bioparser-build-mapping --out-dir data/map/v1
+    uv run bioparser-build-mapping --out-dir data/map/v3
 
 The targets come from the evidence links (bioparser-evidence) and the induced mappings
 (bioparser-induce):
@@ -13,9 +13,9 @@ The targets come from the evidence links (bioparser-evidence) and the induced ma
 * a continued table without its own label rows is not an example: the runner gives it the mapping of
   its first table.
 
-The gold articles of plan v2 are never in the dataset. The folds are the folds of the v10 block
-datasets (data/cv/v10_base_f<k>/test.jsonl), so the scores of the two designs are on the same
-articles. Each fold k gets data/map/<name>_f<k>/train.jsonl and test.jsonl.
+The gold articles of plan v2 are never in the dataset. The folds are the folds of the cross-validation
+of plan v1 (configs/cv_folds.json), so the scores of the mapping task and of the v10 block model are
+on the same articles. Each fold k gets data/map/<name>_f<k>/train.jsonl and test.jsonl.
 """
 
 from __future__ import annotations
@@ -32,7 +32,6 @@ from typing import Any
 from .document import load_document
 from .maprun import GOLD_ARTICLES
 from .maptask import MAPPING_PROMPT_VERSION, mapping_messages, tables_to_map
-from .schema import PROMPT_VERSION
 
 MIN_REPRODUCED = 0.8
 # A table without labels whose caption or header has these words is a clear table without trait values
@@ -56,15 +55,10 @@ def compact(data: dict[str, Any]) -> str:
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
 
-def fold_articles(cv_dir: Path, tag: str = "v10", folds: int = 5) -> dict[str, int]:
-    """The test fold of each article in the v10 cross-validation."""
-    out: dict[str, int] = {}
-    for k in range(folds):
-        path = cv_dir / f"{tag}_base_f{k}" / "test.jsonl"
-        with path.open(encoding="utf-8") as fh:
-            for line in fh:
-                out[json.loads(line)["article_id"]] = k
-    return out
+def fold_articles(path: Path = Path("configs/cv_folds.json")) -> dict[str, int]:
+    """The test fold of each article in the cross-validation."""
+    folds = json.loads(path.read_text(encoding="utf-8"))["folds"]
+    return {article: k for k, articles in enumerate(folds) for article in articles}
 
 
 def negative_kind(table: Any) -> str:
@@ -108,7 +102,7 @@ def build_examples(
         if info["excluded"] is not None or article in GOLD_ARTICLES:
             continue
         doc = load_document(paths[article], key=article)
-        well_found = (info.get("builder_found") or 0) >= MIN_ARTICLE_FOUND
+        well_found = (info.get("found_values") or 0) >= MIN_ARTICLE_FOUND
         examples = []
         for table in tables_to_map(doc):
             item = induced.get((article, table.id))
@@ -144,8 +138,7 @@ def build_examples(
                     "task": "mapping",
                     "article_id": article,
                     "table": table.id,
-                    "prompt_version": PROMPT_VERSION,
-                    "mapping_prompt_version": MAPPING_PROMPT_VERSION,
+                    "prompt_version": MAPPING_PROMPT_VERSION,
                     "negative": target.get("records") is False,
                     "negative_kind": negative_kind(table) if target.get("records") is False else "",
                     "messages": messages,
@@ -173,7 +166,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--links", type=Path, default=Path("outputs/evidence/links.jsonl"))
     ap.add_argument("--report", type=Path, default=Path("outputs/evidence/report.json"))
     ap.add_argument("--mappings", type=Path, default=Path("outputs/mappings/mappings.jsonl"))
-    ap.add_argument("--cv-dir", type=Path, default=Path("data/cv"))
+    ap.add_argument("--folds", type=Path, default=Path("configs/cv_folds.json"))
     ap.add_argument(
         "--out-dir", type=Path, default=Path("data/map/v1"), help="the folds go to <out-dir>_f<k>"
     )
@@ -189,10 +182,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     examples, counts = build_examples(
         args.links, args.report, args.mappings, min_reproduced=args.min_reproduced, negatives=args.negatives
     )
-    folds = fold_articles(args.cv_dir)
+    folds = fold_articles(args.folds)
     missing = sorted(a for a in examples if a not in folds)
     if missing:
-        raise SystemExit(f"articles without a v10 fold: {missing}")
+        raise SystemExit(f"articles without a fold in {args.folds}: {missing}")
     for k in range(5):
         out = Path(f"{args.out_dir}_f{k}")
         out.mkdir(parents=True, exist_ok=True)

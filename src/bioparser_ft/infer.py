@@ -1,47 +1,22 @@
-"""Generation with a fine-tuned adapter (GPU) and the bioparser-predict CLI.
+"""Model loading and generation (GPU) for the mapping task (maprun.py).
 
-    # one parsed PDF -> ETS JSON (what the FastAPI endpoint does)
-    uv run bioparser-predict --model outputs/qwen3.5-0.8b-ets/lora_adapter \\
-        --markdown paper.md --out paper.json
-    # a dataset split -> predictions JSONL for bioparser-evaluate
-    uv run bioparser-predict --model outputs/qwen3.5-0.8b-ets/lora_adapter \\
-        --dataset data/processed/test.jsonl --out outputs/preds_test.jsonl
-
-With --markdown, the command splits a long article into blocks, as the dataset builder did for the
-training (blocks.py), writes the rows of each block, and joins them. It uses the system prompt, the
-block size and the steps that bioparser_ft.json of the model gives.
-
-With --dataset, a step-2 example of a two-step dataset gets the list that the model wrote in step 1,
-not the gold list of the dataset.
-
-With --dataset, each line is one block, and the command compares each prediction with the gold table of the example, if the
-example has one. It shows the metrics of the article and of all the articles until then. At the
-end, it shows the same summary as bioparser-evaluate.
+load_for_inference loads a base model or a trained adapter, and generate_from_messages writes the
+answer to one chat (greedy decoding). An adapter keeps the prompt version of its training in
+bioparser_ft.json, and check_prompt_version stops if the code has another version.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import logging
-import sys
 import time
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .blocks import DEFAULT_BLOCK_CHARS
 from .chat import render_prompt, text_tokenizer
-from .evaluate import aggregate, format_summary, gold_tsv, score_output
-from .schema import (
-    DEFAULT_FORMAT,
-    DEFAULT_PROMPT,
-    PROMPT_VERSION,
-    TRAITS_PROMPT,
-    article_blocks,
-    block_messages,
-)
+from .maptask import MAPPING_PROMPT_VERSION
 
 log = logging.getLogger(__name__)
 
@@ -65,7 +40,7 @@ def read_training_metadata(model_path: str | Path) -> dict[str, Any] | None:
 
 
 def check_prompt_version(model_path: str | Path) -> None:
-    """Stop if the model was trained with a different PROMPT_VERSION.
+    """Stop if the model was trained with another MAPPING_PROMPT_VERSION.
 
     With a different version, the model gets a prompt that it did not learn. Then the output is
     worse, but no error occurs. train.save_artifacts writes the version to bioparser_ft.json.
@@ -77,28 +52,11 @@ def check_prompt_version(model_path: str | Path) -> None:
         )
         return
     trained = meta.get("prompt_version")
-    if trained != PROMPT_VERSION:
+    if trained != MAPPING_PROMPT_VERSION:
         raise ValueError(
             f"{model_path} was trained with prompt_version {trained!r}, but the code uses "
-            f"{PROMPT_VERSION!r}. Train the model again, or use the code of its version."
+            f"{MAPPING_PROMPT_VERSION!r}. Train the model again, or use the code of its version."
         )
-
-
-def prompt_settings(model_path: str | Path) -> dict[str, Any]:
-    """Return the keyword arguments of generate_article: prompt, block_chars, two_step, output_format,
-    glossary.
-
-    The model must get the prompt, the blocks and the steps that it learned (bioparser_ft.json). A
-    model folder without the file (for example a Hub id) gets the defaults.
-    """
-    meta = read_training_metadata(model_path) or {}
-    return {
-        "prompt": meta.get("prompt", DEFAULT_PROMPT),
-        "block_chars": int(meta.get("block_chars") or DEFAULT_BLOCK_CHARS),
-        "two_step": bool(meta.get("two_step")),
-        "output_format": meta.get("output_format", DEFAULT_FORMAT),
-        "glossary": bool(meta.get("glossary")),  # Not in the files of ets-v5 and before
-    }
 
 
 def base_model_of_adapter(model_path: str | Path) -> tuple[str, str] | None:
@@ -157,13 +115,10 @@ def use_memory_efficient_attention() -> bool:
 
 
 def load_for_inference(model_path: str | Path, *, max_seq_length: int = 32768) -> tuple[Any, Any]:
-    """Load base + adapter exactly as trained: 16-bit LoRA, NOT 4-bit.
-
-    (The original notebook trained 16-bit and reloaded with load_in_4bit=True,
-    i.e. served the adapter on differently quantised weights.)
-    """
+    """Load the base model and the adapter as they were trained: 16-bit LoRA, not 4-bit. With 4-bit
+    weights, the adapter would work on other weights than in the training."""
     check_prompt_version(model_path)  # A fast check before the slow model load
-    from unsloth import FastLanguageModel  # import before transformers so patches apply
+    from unsloth import FastLanguageModel  # Before transformers, so that the changes of Unsloth apply
 
     base = base_model_of_adapter(model_path)
     if base is not None:
@@ -194,37 +149,6 @@ def _stop_token_ids(tok: Any) -> list[int]:
     return sorted(i for i in ids if i is not None)
 
 
-# A loop of the model repeats a few lines again and again (measured: 429 lines with 10 different
-# lines). A table of the labels gives a new value on almost each line, and the builder removes the
-# repeated rows. The generation stops when the last LOOP_WINDOW lines have LOOP_MAX_DISTINCT
-# different lines or less.
-LOOP_WINDOW = 40
-LOOP_MAX_DISTINCT = 10
-_LOOP_CHECK_EVERY = 64  # tokens
-
-
-def is_looping(text: str, window: int = LOOP_WINDOW, max_distinct: int = LOOP_MAX_DISTINCT) -> bool:
-    """True if the last `window` full lines of the text have `max_distinct` different lines or less."""
-    lines = [ln for ln in text.split("\n")[:-1] if ln.strip()]  # The last line can be partial
-    return len(lines) >= window and len(set(lines[-window:])) <= max_distinct
-
-
-class _LoopStop:
-    """A transformers stopping criterion: stop when is_looping() is True for the generated text."""
-
-    def __init__(self, tok: Any, n_prompt: int) -> None:
-        self.tok, self.n_prompt, self.calls, self.stopped = tok, n_prompt, 0, False
-
-    def __call__(self, input_ids: Any, scores: Any, **kwargs: Any) -> Any:
-        import torch
-
-        self.calls += 1
-        if self.calls % _LOOP_CHECK_EVERY == 0:
-            text = self.tok.decode(input_ids[0, self.n_prompt :].tolist(), skip_special_tokens=True)
-            self.stopped = self.stopped or is_looping(text)
-        return torch.full((input_ids.shape[0],), self.stopped, dtype=torch.bool, device=input_ids.device)
-
-
 def generate_from_messages(
     model: Any,
     processor: Any,
@@ -232,33 +156,24 @@ def generate_from_messages(
     *,
     max_new_tokens: int = 8192,
     max_seq_length: int | None = None,
-    streamer: Any = None,
-    inference_mode: bool = True,
 ) -> Generation:
-    """Greedy decoding (deterministic; sampling only adds noise to table extraction).
+    """The answer to the messages, with greedy decoding (the same output each time).
 
-    The generation stops at EOS, at the token budget, or at a loop (is_looping). A loop gives
-    complete=False, so the parser drops the partial last line.
-
-    inference_mode=False uses torch.no_grad() in place of torch.inference_mode(). Use it during
-    training: a tensor that inference mode makes, for example a longer rotary cache, cannot go
-    into autograd in the next training step.
+    The generation stops at EOS or at the token budget (then complete is False). An assistant
+    message before the last user message stays in the prompt (render_prompt).
     """
     import torch
 
     tok = text_tokenizer(processor)
-    prompt = render_prompt(processor, [m for m in messages if m["role"] != "assistant"])
+    prompt = render_prompt(processor, messages)
     enc = tok(prompt, return_tensors="pt", add_special_tokens=False).to(model.device)
     n_prompt = int(enc["input_ids"].shape[1])
     budget = max_new_tokens if max_seq_length is None else min(max_new_tokens, max_seq_length - n_prompt)
     if budget <= 0:
         return Generation("", False, n_prompt, 0, 0.0)
     stop = _stop_token_ids(tok)
-    from transformers import StoppingCriteriaList
-
-    loop_stop = _LoopStop(tok, n_prompt)
     start = time.perf_counter()
-    with torch.inference_mode() if inference_mode else torch.no_grad():
+    with torch.inference_mode():
         out = model.generate(
             **enc,
             max_new_tokens=budget,
@@ -266,12 +181,8 @@ def generate_from_messages(
             use_cache=True,
             eos_token_id=stop,
             pad_token_id=tok.pad_token_id if tok.pad_token_id is not None else stop[0],
-            streamer=streamer,
-            stopping_criteria=StoppingCriteriaList([loop_stop]),
         )
     new = out[0, n_prompt:].tolist()
-    if loop_stop.stopped:
-        log.warning("the generation repeated a few lines (a loop): stopped after %d tokens", len(new))
     return Generation(
         text=tok.decode(new, skip_special_tokens=True),
         complete=bool(new) and new[-1] in stop,
@@ -279,146 +190,3 @@ def generate_from_messages(
         new_tokens=len(new),
         seconds=time.perf_counter() - start,
     )
-
-
-def generate_article(
-    model: Any,
-    processor: Any,
-    markdown: str,
-    *,
-    prompt: str = DEFAULT_PROMPT,
-    block_chars: int = DEFAULT_BLOCK_CHARS,
-    two_step: bool = False,
-    output_format: str = DEFAULT_FORMAT,
-    glossary: bool = False,
-    **kwargs: Any,
-) -> list[Generation]:
-    """Write the records of each block of a parsed article. Use the settings of the training
-    (prompt_settings). postprocess.block_outputs_to_ets_records joins the outputs.
-
-    two_step: for each block, first generate the list of taxa and traits, then the records with that
-    list after the article. The time of a Generation then includes step 1.
-    """
-    gens: list[Generation] = []
-    for where in article_blocks(markdown, block_chars=block_chars, glossary=glossary):
-        if two_step:
-            # The <traits> placeholder is replaced by the list that the model writes in step 1
-            messages = block_messages(**where, prompt=prompt, traits="", output_format=output_format)
-            gens.append(generate_two_steps(model, processor, messages, **kwargs))
-        else:
-            messages = block_messages(**where, prompt=prompt, output_format=output_format)
-            gens.append(generate_from_messages(model, processor, messages, **kwargs))
-    return gens
-
-
-def step1_messages(messages: Sequence[dict[str, str]]) -> list[dict[str, str]]:
-    """The step-1 messages (the list of taxa and traits) of a step-2 example of two steps."""
-    user = next(m["content"] for m in messages if m["role"] == "user")
-    marker = "\n<traits>\n"
-    if marker not in user:
-        raise ValueError("the example has no <traits> list")
-    return [
-        {"role": "system", "content": TRAITS_PROMPT},
-        {"role": "user", "content": user[: user.index(marker)]},
-    ]
-
-
-def generate_two_steps(
-    model: Any, processor: Any, messages: Sequence[dict[str, str]], **kwargs: Any
-) -> Generation:
-    """Two steps for one block: generate the list of taxa and traits, then the records with that list.
-
-    messages are the step-2 messages (their <traits> list is replaced). The result has the text of
-    step 2, the time and the new tokens of both steps, and complete is False if one step was cut:
-    a cut list gives fewer records.
-    """
-    step1 = generate_from_messages(model, processor, step1_messages(messages), **kwargs)
-    if not step1.complete:
-        log.warning("step 1 (the list of traits) hit the token budget; step 2 gets a partial list")
-    gen = generate_from_messages(model, processor, with_traits(messages, step1.text), **kwargs)
-    return Generation(
-        text=gen.text,
-        complete=gen.complete and step1.complete,
-        prompt_tokens=gen.prompt_tokens,
-        new_tokens=gen.new_tokens + step1.new_tokens,
-        seconds=gen.seconds + step1.seconds,
-    )
-
-
-def with_traits(messages: Sequence[dict[str, str]], traits: str) -> list[dict[str, str]]:
-    """Replace the <traits> list of a step-2 example of a dataset with the list that the model wrote."""
-    out = [dict(m) for m in messages if m["role"] != "assistant"]
-    user = out[1]["content"]
-    marker = "\n<traits>\n"
-    if marker not in user:
-        raise ValueError("the example has no <traits> list")
-    out[1]["content"] = user[: user.index(marker)] + f"{marker}{traits.strip()}\n</traits>"
-    return out
-
-
-def main(argv: Sequence[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--model", required=True, help="adapter dir (or merged model dir / hub id)")
-    src = ap.add_mutually_exclusive_group(required=True)
-    src.add_argument("--markdown", type=Path, help="one parsed PDF (.md)")
-    src.add_argument("--dataset", type=Path, help="split JSONL from bioparser-build-dataset")
-    ap.add_argument("--references", help="verified Harvard citation; overrides the generated one")
-    ap.add_argument("--max-new-tokens", type=int, default=8192)
-    ap.add_argument("--max-seq-length", type=int, default=32768, help="prompt + output token cap")
-    ap.add_argument("--out", type=Path, help="output file (default: stdout for --markdown)")
-    args = ap.parse_args(argv)
-
-    from .postprocess import block_outputs_to_ets_records
-
-    model, processor = load_for_inference(args.model, max_seq_length=args.max_seq_length)
-    kw = {"max_new_tokens": args.max_new_tokens, "max_seq_length": args.max_seq_length}
-    if args.markdown:
-        gens = generate_article(
-            model, processor, args.markdown.read_text(encoding="utf-8"), **prompt_settings(args.model), **kw
-        )
-        for i, gen in enumerate(gens, start=1):
-            print(f"part {i}/{len(gens)}: {gen.new_tokens} tokens in {gen.seconds:.0f}s", file=sys.stderr)
-        result = block_outputs_to_ets_records(
-            [g.text for g in gens], [g.complete for g in gens], references=args.references
-        )
-        payload = result.to_json()
-        if args.out:
-            args.out.write_text(payload, encoding="utf-8")
-        else:
-            sys.stdout.write(payload + "\n")
-        return
-
-    if args.out is None:
-        ap.error("--out is required with --dataset")
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    scores: list[dict[str, Any]] = []  # One item for each example with a gold table
-    # Two steps: the list of step 1 of each block replaces the gold list in its step-2 example.
-    # build_dataset writes step 1 of a block before step 2.
-    traits_of_block: dict[str, str] = {}
-    with args.dataset.open(encoding="utf-8") as fin, args.out.open("w", encoding="utf-8") as fout:
-        for line in fin:
-            if not line.strip():
-                continue
-            ex = json.loads(line)
-            messages = ex["messages"]
-            if ex.get("two_step") and ex.get("task") == "records":
-                if ex["id"] not in traits_of_block:
-                    raise SystemExit(f"{ex['id']}: no step-1 example before it in {args.dataset}")
-                messages = with_traits(messages, traits_of_block[ex["id"]])
-            gen = generate_from_messages(model, processor, messages, **kw)
-            if ex.get("task") == "traits":
-                traits_of_block[ex["id"].removesuffix(":traits")] = gen.text
-            row = {"id": ex["id"], "output": gen.text} | {k: v for k, v in asdict(gen).items() if k != "text"}
-            fout.write(json.dumps(row, ensure_ascii=False) + "\n")
-            fout.flush()
-            print(f"{ex['id']}: {gen.new_tokens} tokens in {gen.seconds:.0f}s complete={gen.complete}")
-            if (gold := gold_tsv(ex)) is not None:
-                scores.append(score_output(gen.text, gold, complete=gen.complete))
-                print(f"    this article: {format_summary(aggregate(scores[-1:]))}")
-                print(f"    all articles: {format_summary(aggregate(scores))}")
-    if scores:
-        print(json.dumps(aggregate(scores), indent=2))
-
-
-if __name__ == "__main__":
-    main()

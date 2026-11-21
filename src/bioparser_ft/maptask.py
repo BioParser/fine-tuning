@@ -2,7 +2,7 @@
 
 The input of the model is one table of the document model with the index of each row and column
 (tables.table_text), its caption and footnotes, the title of the article, and the definitions of the
-abbreviations of the table (blocks.definitions). The output is one JSON mapping (tables.py). Code then
+abbreviations of the table (abbreviations.definitions). The output is one JSON mapping (tables.py). Code then
 expands the mapping into records, so each value comes from its cell.
 
 A table that continues the table before it (on the next page) with the taxa in its rows gets the
@@ -17,7 +17,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from .blocks import definitions, is_abbreviation
+from .abbreviations import definitions, is_abbreviation
 from .document import Document, Table
 from .tables import (
     GroupLine,

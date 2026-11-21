@@ -1,14 +1,16 @@
-"""Run the mapping task on articles, and score it against the block model (plan v2, Phase 2.7).
+"""Run the mapping task on articles, and score the records (plan v2).
 
-    uv run bioparser-map --model Qwen/Qwen3.5-4B --out-dir outputs/map/qwen4b-zero --shard 0/2
-    uv run bioparser-map-score --run outputs/map/qwen4b-zero
+    uv run bioparser-map --model outputs/map/sft_v3_f0/lora_adapter --no-examples --out-dir outputs/map/sft_v3
+    uv run bioparser-map-score --run outputs/map/sft_v3
 
 bioparser-map writes one JSON file for each article: for each table, the model output, the mapping,
 the error, and the records with their cells. A second run skips the articles that are done.
 
-bioparser-map-score compares the records of the mapping task with the label rows of the v10 test
-folds (the rows that the builder keeps), and with the predictions of the v10 block model on the
-same articles. Both use evaluate.score_document. The gold articles of plan v2 are not used.
+bioparser-map-score compares the records of a run with all the client rows of each article
+(outputs/evidence/links.jsonl), or with the gold set (--gold-dir). It also scores the fixed
+predictions of the v10 block model of plan v1 on the same articles
+(outputs/baseline/v10_predictions.jsonl), and compares the two with a paired bootstrap over the
+articles. All the scores come from evaluate.score_document.
 """
 
 from __future__ import annotations
@@ -24,7 +26,6 @@ from typing import Any
 
 from .document import load_document
 from .maptask import MAPPING_PROMPT_VERSION, map_article
-from .rowformat import parse_model_text
 
 log = logging.getLogger(__name__)
 # The gold set of plan v2 (Phase 1.4): never in a model run before the gold is made
@@ -131,73 +132,63 @@ def main(argv: Sequence[str] | None = None) -> None:
 Records = list[dict[str, str]]
 
 
-def v10_gold_and_predictions(
-    cv_dir: Path, run_dir: Path, tag: str, run: str
-) -> tuple[dict[str, Records], dict[str, Records]]:
-    """The label rows (the targets of the test blocks) and the v10 predictions, for each article."""
-    gold: dict[str, list[dict[str, str]]] = defaultdict(list)
-    pred: dict[str, list[dict[str, str]]] = defaultdict(list)
-    for fold in range(5):
-        test = cv_dir / f"{tag}_base_f{fold}" / "test.jsonl"
-        preds = run_dir / f"{tag}_{run}_f{fold}" / "preds_test.jsonl"
-        if not test.is_file() or not preds.is_file():
-            continue
-        for line in test.open(encoding="utf-8"):
-            ex = json.loads(line)
-            target = next(m["content"] for m in ex["messages"] if m["role"] == "assistant")
-            gold[ex["article_id"]] += parse_model_text(target).records
-        block_article = {
-            json.loads(line)["id"]: json.loads(line)["article_id"] for line in test.open(encoding="utf-8")
-        }
-        for line in preds.open(encoding="utf-8"):
-            p = json.loads(line)
-            pred[block_article[p["id"]]] += parse_model_text(
-                p["output"], complete=p.get("complete", True)
-            ).records
-    return dict(gold), dict(pred)
+def baseline_records(path: Path, run: str) -> dict[str, Records]:
+    """The records of a fixed baseline run for each article: the v10 block model of plan v1
+    (outputs/baseline/v10_predictions.jsonl has the runs "base" and "base_s2")."""
+    out: dict[str, Records] = defaultdict(list)
+    with path.open(encoding="utf-8") as fh:
+        for line in fh:
+            item = json.loads(line)
+            if item["run"] == run:
+                out[item["article"]] += item["records"]
+    if not out:
+        raise SystemExit(f"{path}: no records of the run {run!r}")
+    return dict(out)
+
+
+def client_records(links_path: Path = Path("outputs/evidence/links.jsonl")) -> dict[str, Records]:
+    """All the client rows of each used article (the articles that the evidence report does not exclude)."""
+    out: dict[str, Records] = defaultdict(list)
+    with links_path.open(encoding="utf-8") as fh:
+        for line in fh:
+            item = json.loads(line)
+            if item["excluded"] is None:
+                out[item["article"]].append(item["record"])
+    return dict(out)
+
+
+def gold_set(gold_dir: Path) -> dict[str, Records]:
+    """The gold records of each gold article (outputs/gold/<article>/gold_records.jsonl)."""
+    return {
+        path.parent.name: [json.loads(line)["record"] for line in path.open(encoding="utf-8")]
+        for path in sorted(gold_dir.glob("*/gold_records.jsonl"))
+    }
 
 
 def score_main(argv: Sequence[str] | None = None) -> None:
     from .analysis import format_comparison, paired_bootstrap
     from .evaluate import aggregate, format_summary, score_document
 
-    ap = argparse.ArgumentParser(description="Score the mapping task against the v10 block model.")
+    ap = argparse.ArgumentParser(
+        description="Score a run of the mapping task and compare it with the v10 block model."
+    )
     ap.add_argument("--run", type=Path, required=True, help="the --out-dir of bioparser-map")
-    ap.add_argument("--cv-dir", type=Path, default=Path("data/cv"))
-    ap.add_argument("--cv-runs", type=Path, default=Path("outputs/cv"))
-    ap.add_argument("--tag", default="v10")
-    ap.add_argument("--baseline", default="base", help="the v10 run to compare: base or base_s2")
+    ap.add_argument("--baseline-file", type=Path, default=Path("outputs/baseline/v10_predictions.jsonl"))
+    ap.add_argument(
+        "--baseline", default="base", choices=("base", "base_s2"), help="the v10 run: seed 3407 or 3408"
+    )
     ap.add_argument(
         "--gold-dir",
         type=Path,
         default=None,
-        help="score against the gold set (outputs/gold/<article>/gold_records.jsonl), not the client rows",
-    )
-    ap.add_argument(
-        "--client-rows",
-        action="store_true",
-        help="score against all the client rows of each article (links.jsonl), not the pruned v10 targets",
+        help="score against the gold set (for example outputs/gold), not against the client rows",
     )
     args = ap.parse_args(argv)
-    gold, v10 = v10_gold_and_predictions(args.cv_dir, args.cv_runs, args.tag, args.baseline)
-    if args.client_rows:
-        # The v10 targets are pruned (blocks.prune_cells empties a cell that is not in the block, for
-        # example a locality of the methods). A full record needs the unpruned client rows.
-        client: dict[str, Records] = defaultdict(list)
-        with Path("outputs/evidence/links.jsonl").open(encoding="utf-8") as fh:
-            for line in fh:
-                item = json.loads(line)
-                if item["excluded"] is None and item["article"] in gold:
-                    client[item["article"]].append(item["record"])
-        gold = dict(client)
-    if args.gold_dir is not None:
-        gold = {
-            path.parent.name: [json.loads(line)["record"] for line in path.open(encoding="utf-8")]
-            for path in sorted(args.gold_dir.glob("*/gold_records.jsonl"))
-        }
-    done = sorted(p.stem for p in args.run.glob("*.json") if p.stem != "run" and p.stem in gold)
+    reference = gold_set(args.gold_dir) if args.gold_dir is not None else client_records()
+    baseline = baseline_records(args.baseline_file, args.baseline)
+    done = sorted(p.stem for p in args.run.glob("*.json") if p.stem != "run" and p.stem in reference)
     if not done:
-        raise SystemExit("no mapped article with gold rows")
+        raise SystemExit("no mapped article has reference records")
     mapped: dict[str, Any] = {}
     block: dict[str, Any] = {}
     errors = tables = 0
@@ -206,10 +197,10 @@ def score_main(argv: Sequence[str] | None = None) -> None:
         tables += len(results)
         errors += sum(bool(r["error"]) for r in results)
         records = [r["record"] for res in results for r in res["records"]]
-        mapped[article] = score_document(records, gold[article])
-        block[article] = score_document(v10.get(article, []), gold[article])
+        mapped[article] = score_document(records, reference[article])
+        block[article] = score_document(baseline.get(article, []), reference[article])
     print(f"{len(done)} articles, {tables} tables, {errors} tables with a bad mapping")
-    print(f"\n== block model ({args.tag} {args.baseline})\n{format_summary(aggregate(list(block.values())))}")
+    print(f"\n== block model (v10 {args.baseline})\n{format_summary(aggregate(list(block.values())))}")
     print(f"\n== mapping task ({args.run.name})\n{format_summary(aggregate(list(mapped.values())))}")
     print("\nB = mapping task, A = block model")
     print(format_comparison(paired_bootstrap(block, mapped)))

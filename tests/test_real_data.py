@@ -12,9 +12,7 @@ from pathlib import Path
 import pytest
 
 from bioparser_ft.postprocess import infer_taxon_rank
-from bioparser_ft.rowformat import parse_model_text, to_model_text
-from bioparser_ft.schema import MODEL_COLUMNS
-from bioparser_ft.tsv import EtsTable, parse_model_tsv, read_ets_tsv, to_model_tsv
+from bioparser_ft.tsv import EtsTable, read_ets_tsv
 
 ETS_DIR = os.environ.get("BIOPARSER_ETS_DIR")
 pytestmark = pytest.mark.skipif(not ETS_DIR, reason="set BIOPARSER_ETS_DIR to the client TSV folder")
@@ -26,27 +24,6 @@ def tables() -> list[EtsTable]:
     paths = sorted(Path(ETS_DIR).glob("*.tsv"))
     assert paths, f"no .tsv files in {ETS_DIR}"
     return [read_ets_tsv(p) for p in paths]
-
-
-def test_every_file_reads_and_round_trips(tables: list[EtsTable]) -> None:
-    total = 0
-    for t in tables:
-        expected = [{c: r[c] for c in MODEL_COLUMNS} for r in t.records]
-        parsed = parse_model_tsv(to_model_tsv(t.records))
-        assert parsed.header_ok and parsed.malformed_rows == 0, t.path.name
-        assert parsed.records == expected, t.path.name
-        # The output format of the model. Without the curator columns, some rows of a file are equal:
-        # the parser (and build_dataset) keep each record one time.
-        seen: set[tuple[str, ...]] = set()
-        unique = []
-        for r in expected:
-            if tuple(r.values()) not in seen:
-                seen.add(tuple(r.values()))
-                unique.append(r)
-        keyed = parse_model_text(to_model_text(t.records))
-        assert keyed.malformed_rows == 0 and keyed.records == unique, t.path.name
-        total += len(t.records)
-    print(f"\n{len(tables)} files, {total} records round-trip losslessly")
 
 
 def test_no_cell_breaks_the_model_dialect(tables: list[EtsTable]) -> None:

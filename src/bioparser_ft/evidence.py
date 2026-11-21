@@ -8,8 +8,8 @@ The evidence of a row is the place of its values in the document model (document
 * ``text``: a block, its page and section, and the sentence that holds the values;
 * ``none``: no place holds a value of the row. The reason tells why.
 
-The rules are the rules of the builder (blocks.in_block). The values of a row are the numbers of
-coverage.SUPPORT_COLUMNS: decimals, and integers of 10 or more. A small integer such as "3" is in
+The values of a row are the numbers of coverage.SUPPORT_COLUMNS: decimals, and integers of 10 or
+more. A small integer such as "3" is in
 almost every table, so it cannot find a place. A row without such a number (a category such as
 "Insectivore", or a small count) needs a cell or a sentence with the same text, and its taxon on the
 same line.
@@ -38,8 +38,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .blocks import is_abbreviation, label_blocks
-from .coverage import _NUMBER, MAX_NUMBER_CHARS, SUPPORT_COLUMNS, _name_key, numbers_in, row_support
+from .abbreviations import is_abbreviation
+from .coverage import _NUMBER, MAX_NUMBER_CHARS, SUPPORT_COLUMNS, _name_key, numbers_in
 from .document import Block, Document, Table, load_document
 from .evaluate import trait_keys
 from .tsv import Record
@@ -195,8 +195,8 @@ def index_document(doc: Document) -> DocumentIndex:
 
 
 def row_numbers(record: Mapping[str, str]) -> set[str]:
-    """The numbers that find the place of a row: as blocks._row_numbers, and also the decimals that
-    end in zeros. "2.0" is the number 2, but it is written as a decimal, so it is not a small count."""
+    """The numbers that find the place of a row: the numbers of coverage.SUPPORT_COLUMNS, and also the
+    decimals that end in zeros. "2.0" is the number 2, but it is written as a decimal, so it is not a small count."""
     numbers: set[str] = set()
     for column in SUPPORT_COLUMNS:
         value = record.get(column, "")
@@ -226,7 +226,7 @@ def trait_parts(name: str) -> tuple[frozenset[str], str]:
 
     "Ear height - EH" -> ({"eh"}, "ear height"); "Tr - Tragus" -> ({"tr"}, "tragus");
     "GLS: greatest length of skull" -> ({"gls"}, "greatest length of skull"). An abbreviation is a
-    token of blocks.is_abbreviation, or a token of 1 or 2 letters with a capital ("Tr"). The phrase is
+    token of abbreviations.is_abbreviation, or a token of 1 or 2 letters with a capital ("Tr"). The phrase is
     the other tokens in their sequence. Units ("mm", "g") are not part of a trait name.
     """
     abbreviations: set[str] = set()
@@ -611,8 +611,6 @@ class ArticleLinks:
     rows: list[Record]
     evidence: list[Evidence]
     excluded: str | None
-    builder_rows: list[Record]
-    builder_evidence: list[Evidence]
 
 
 def link_articles(
@@ -624,9 +622,9 @@ def link_articles(
     min_name_coverage: float = 0.5,
     only: Sequence[str] = (),
 ) -> list[ArticleLinks]:
-    """Link the rows of each article, as the builder pairs and selects them (build_dataset)."""
-    from .build_dataset import exclusion_reason, pair_articles, read_article_records, unique_article_rows
+    """Link the rows of each article, paired and selected as in pairing.py."""
     from .coverage import label_coverage
+    from .pairing import exclusion_reason, pair_articles, read_article_records, unique_article_rows
 
     out = []
     pairing = pair_articles(tsv_dir, markdown_dir, manifest)
@@ -644,12 +642,6 @@ def link_articles(
         reason = exclusion_reason(
             records, label_coverage(article.markdown, records), min_coverage, min_name_coverage
         )
-        builder_rows: list[Record] = []
-        if reason is None:
-            text_numbers = numbers_in(article.markdown)
-            supported = [r for r in records if row_support(r, text_numbers) != "none"]
-            if supported:
-                builder_rows = label_blocks(article.markdown, supported).records
         out.append(
             ArticleLinks(
                 id=article.id,
@@ -658,11 +650,15 @@ def link_articles(
                 rows=records,
                 evidence=evidence,
                 excluded=reason,
-                builder_rows=builder_rows,
-                builder_evidence=link_records(builder_rows, index),
             )
         )
     return out
+
+
+def _found_values(evidence: Sequence[Evidence]) -> float | None:
+    """The part of the rows with a value that have evidence."""
+    with_value = [e for e in evidence if e.reason != "no value"]
+    return round(sum(e.kind != "none" for e in with_value) / len(with_value), 3) if with_value else None
 
 
 def _share(counter: Counter[str], total: int) -> dict[str, float]:
@@ -672,25 +668,11 @@ def _share(counter: Counter[str], total: int) -> dict[str, float]:
 def report(articles: Sequence[ArticleLinks]) -> dict[str, Any]:
     rows = [(a, r, e) for a in articles for r, e in zip(a.rows, a.evidence, strict=True)]
     used = [(a, r, e) for a, r, e in rows if a.excluded is None]
-    # The gate counts the rows with a value: a row with only individualCount has nothing to link
-    builder = [e for a in articles for e in a.builder_evidence if e.reason != "no value"]
-    found = [e for e in builder if e.kind != "none"]
     out: dict[str, Any] = {
         "articles": len(articles),
         "articles_excluded": sum(a.excluded is not None for a in articles),
         "rows": len(rows),
         "rows_of_used_articles": len(used),
-        "builder_rows": sum(len(a.builder_rows) for a in articles),
-        "builder_rows_with_a_value": len(builder),
-        "gate": {
-            "builder_rows_found": round(len(found) / len(builder), 4) if builder else None,
-            "builder_rows_found_all_values": (
-                round(sum(e.values == "all" for e in found) / len(builder), 4) if builder else None
-            ),
-            "builder_rows_taxon_on_line": (
-                round(sum(e.taxon == "line" for e in found) / len(builder), 4) if builder else None
-            ),
-        },
     }
     for name, group in (("all_rows", rows), ("used_articles", used)):
         n = len(group)
@@ -726,12 +708,8 @@ def report(articles: Sequence[ArticleLinks]) -> dict[str, Any]:
             "rows": len(a.rows),
             "excluded": a.excluded,
             "found": round(sum(e.kind != "none" for e in a.evidence) / len(a.rows), 3) if a.rows else None,
-            "builder_rows": len(a.builder_rows),
-            "builder_found": (
-                round(sum(e.kind != "none" for e in a.builder_evidence) / len(a.builder_rows), 3)
-                if a.builder_rows
-                else None
-            ),
+            # The rows with a value (a row with only individualCount has nothing to link)
+            "found_values": _found_values(a.evidence),
         }
         for a in articles
     }
@@ -769,14 +747,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     write_links(articles, args.out_dir / "links.jsonl")
     result = report(articles)
     (args.out_dir / "report.json").write_text(json.dumps(result, indent=2, ensure_ascii=False))
-    gate = result["gate"]
     print(
         f"{result['articles']} articles ({result['articles_excluded']} excluded), {result['rows']} label rows, "
-        f"{result['builder_rows']} rows that the builder keeps ({result['builder_rows_with_a_value']} with a value)"
-    )
-    print(
-        f"gate: builder rows with evidence {gate['builder_rows_found']}, with all values "
-        f"{gate['builder_rows_found_all_values']}, taxon on the same line {gate['builder_rows_taxon_on_line']}"
+        f"{result['rows_of_used_articles']} in the used articles"
     )
     for name in ("all_rows", "used_articles"):
         part = result[name]

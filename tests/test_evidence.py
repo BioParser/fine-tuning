@@ -285,9 +285,7 @@ def test_link_articles_report_and_links_file(tmp_path: Path) -> None:
     assert [e.kind for e in a.evidence] == ["table", "table", "table"]
     assert a.evidence[0].cells == ((1, 1),) and a.evidence[0].values == "all"
     assert a.evidence[2].quote == "5.85"
-    assert len(a.builder_rows) == 3 and all(e.kind == "table" for e in a.builder_evidence)
     result = report(articles)
-    assert result["gate"]["builder_rows_found"] == 1.0
     assert result["per_article"][a.id]["found"] == 1.0
     write_links(articles, tmp_path / "links.jsonl")
     lines = [json.loads(line) for line in (tmp_path / "links.jsonl").read_text().splitlines()]

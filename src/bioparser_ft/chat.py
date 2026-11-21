@@ -1,18 +1,15 @@
-"""Prompt/training-text rendering shared by training, inference and serving.
+"""The chat text of the model for the training and the inference (no torch).
 
-The training text and the inference prompt must come from the same function, or
-the model is trained on one format and queried with another. This module needs
-only a tokenizer/processor object (no torch), so it is unit-testable with a stub.
+The training text and the inference prompt must come from the same function. If they do not, the
+model learns one format and gets another one. The functions need only a tokenizer or a processor
+object, so the tests can use a stub.
 
-Format (Qwen ChatML, non-thinking; the same prefix Unsloth's own Qwen3.5 code uses)::
+The format is Qwen ChatML without thinking (the same prefix as the Qwen3.5 code of Unsloth)::
 
-    <|im_start|>system\\n{SYSTEM_PROMPT}<|im_end|>\\n
-    <|im_start|>user\\n<article>...</article><|im_end|>\\n
-    <|im_start|>assistant\\n<think>\\n\\n</think>\\n\\n{TSV}<|im_end|>
-                             '-- prompt ends here --'   '-- trained span --'
-
-Serving: build the prompt with render_prompt() and call a raw completion endpoint,
-or use a chat endpoint with chat_template_kwargs={"enable_thinking": False}.
+    <|im_start|>system\n{maptask.SYSTEM_PROMPT}<|im_end|>\n
+    <|im_start|>user\n{the table message}<|im_end|>\n
+    <|im_start|>assistant\n<think>\n\n</think>\n\n{the JSON mapping}<|im_end|>
+                             '-- the prompt ends here --'  '-- the trained part --'
 """
 
 from __future__ import annotations
@@ -20,26 +17,30 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .schema import NO_RECORDS, OUTPUT_KEYS, SYSTEM_PROMPT, TRAITS_PROMPT
-
 NO_THINK_PREFIX = "<think>\n\n</think>\n\n"
 OPEN_THINK = "<think>\n"
-INSTRUCTION_PART = "<|im_start|>user\n"  # markers for unsloth's train_on_responses_only
+INSTRUCTION_PART = "<|im_start|>user\n"  # The markers for train_on_responses_only of Unsloth
 RESPONSE_PART = "<|im_start|>assistant\n"
 
 Message = Mapping[str, str]
 
 
 def text_tokenizer(processing_class: Any) -> Any:
-    """Unsloth returns a multimodal processor (Qwen3VLProcessor) for Qwen3.5, because
-    the checkpoint is Qwen3_5ForConditionalGeneration. Text APIs (eos_token, decode,
-    calling on plain text) live on its ``.tokenizer``."""
+    """The text tokenizer of a processor. For Qwen3.5, Unsloth gives a multimodal processor
+    (Qwen3VLProcessor), because the checkpoint is Qwen3_5ForConditionalGeneration. Its text
+    functions (eos_token, decode, the call on text) are on its ``.tokenizer``."""
     return getattr(processing_class, "tokenizer", processing_class)
 
 
 def render_prompt(processing_class: Any, messages: Sequence[Message]) -> str:
-    """System + user turns + non-thinking assistant prefix, as a string."""
-    prompt_messages = [dict(m) for m in messages if m["role"] != "assistant"]
+    """The messages before the answer, and the assistant prefix without thinking, as one text.
+
+    A last assistant message (the target of a training example) is not in the text. An earlier
+    assistant message is: the answer of an example, or the first answer before a retry.
+    """
+    prompt_messages = [dict(m) for m in messages]
+    if prompt_messages and prompt_messages[-1]["role"] == "assistant":
+        prompt_messages.pop()
     errors: list[str] = []
     text: str | None = None
     for owner in (text_tokenizer(processing_class), processing_class):
@@ -51,12 +52,12 @@ def render_prompt(processing_class: Any, messages: Sequence[Message]) -> str:
             )
             text = out[0] if isinstance(out, list) else out
             break
-        except Exception as exc:  # try the next owner; all failures are reported
+        except Exception as exc:  # Try the next owner. The error shows all the failures.
             errors.append(f"{type(owner).__name__}: {exc!r}")
     if text is None:
         raise RuntimeError(f"no usable chat template on {type(processing_class).__name__}: {errors}")
-    # Template versions differ: some ignore enable_thinking=False and open a thinking
-    # block, some emit no think block. Normalise to the explicit empty block.
+    # Some template versions ignore enable_thinking=False and open a thinking block. Others write
+    # no thinking block. The text always gets the empty block.
     if text.endswith(OPEN_THINK):
         text = text[: -len(OPEN_THINK)]
     if not text.endswith(NO_THINK_PREFIX):
@@ -65,7 +66,7 @@ def render_prompt(processing_class: Any, messages: Sequence[Message]) -> str:
 
 
 def render_training_text(processing_class: Any, messages: Sequence[Message]) -> str:
-    """Prompt + target TSV + EOS. Ends exactly with EOS, so TRL does not append a second one."""
+    """The prompt, the target and EOS. The text ends with EOS, so TRL does not add a second EOS."""
     if messages[-1]["role"] != "assistant":
         raise ValueError("training messages must end with the assistant turn")
     eos: str = text_tokenizer(processing_class).eos_token
@@ -82,11 +83,10 @@ def count_tokens(processing_class: Any, texts: Sequence[str]) -> list[int]:
 def prepare_training_texts(
     processing_class: Any, rows: Sequence[Mapping[str, Any]], max_seq_length: int
 ) -> tuple[list[dict[str, Any]], list[tuple[str, int]]]:
-    """Render dataset rows and drop (never truncate) those longer than max_seq_length.
+    """The training texts of the dataset rows. A text longer than max_seq_length is dropped, not
+    cut: a cut removes the end of the text, that is the target.
 
-    Truncation cuts the end of the sequence, i.e. the TSV answer: the original
-    notebook (max_seq_length=2048, 14k-character prompt) trained on zero answer tokens.
-    Returns (kept rows with id/text/n_tokens, dropped (id, n_tokens)).
+    Returns (the kept rows with id, text and n_tokens; the dropped rows as (id, n_tokens)).
     """
     texts = [render_training_text(processing_class, r["messages"]) for r in rows]
     lengths = count_tokens(processing_class, texts)
@@ -100,7 +100,7 @@ def prepare_training_texts(
 
 
 def check_prompt(processing_class: Any, messages: Sequence[Message]) -> list[str]:
-    """Human-readable problems with the rendered prompt; empty list means OK."""
+    """The problems of the prompt text, for a person to read. An empty list: no problem."""
     text = render_prompt(processing_class, messages)
     problems = []
     if RESPONSE_PART not in text:
@@ -112,27 +112,19 @@ def check_prompt(processing_class: Any, messages: Sequence[Message]) -> list[str
 
 
 def check_label_masking(dataset: Any, processing_class: Any, n: int = 3) -> list[str]:
-    """After train_on_responses_only: the trained span must be the target only.
-
-    The target is records in the keyed format (taxon=...) or the JSON format ("taxon": ...), the
-    list of step 1 of two steps (taxon=...), NO_RECORDS, or a table mapping of the mapping task
-    (maptask.py: a JSON object with "table").
-    """
-    from .maptask import SYSTEM_PROMPT as MAPPING_PROMPT
+    """After train_on_responses_only: the trained part must be the target only, a table mapping
+    (maptask.py: a JSON object with "table")."""
+    from .maptask import SYSTEM_PROMPT
 
     tok = text_tokenizer(processing_class)
     problems = []
     fully_masked = sum(all(t == -100 for t in ex["labels"]) for ex in dataset)
     if fully_masked:
-        problems.append(f"{fully_masked} examples have no trainable tokens (marker not found?)")
+        problems.append(f"{fully_masked} examples have no trained tokens (marker not found?)")
     for i in range(min(n, len(dataset))):
-        kept = [t for t in dataset[i]["labels"] if t != -100]
-        decoded = tok.decode(kept)
-        keys = OUTPUT_KEYS.values()
-        has_records = any(f"{k}=" in decoded or f'"{k}":' in decoded for k in keys) or '"table":' in decoded
-        if not has_records and NO_RECORDS not in decoded:
-            problems.append(f"example {i}: no records are in the trained span")
-        prompts = (SYSTEM_PROMPT, TRAITS_PROMPT, MAPPING_PROMPT)
-        if any(p[:60] in decoded for p in prompts) or "<article" in decoded or "\nr0 | " in decoded:
-            problems.append(f"example {i}: prompt tokens are being trained")
+        decoded = tok.decode([t for t in dataset[i]["labels"] if t != -100])
+        if '"table":' not in decoded:
+            problems.append(f"example {i}: the trained part has no table mapping")
+        if SYSTEM_PROMPT[:60] in decoded or "\nr0 | " in decoded:
+            problems.append(f"example {i}: the prompt tokens are trained")
     return problems

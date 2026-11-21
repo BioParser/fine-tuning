@@ -1,20 +1,14 @@
-"""Error analysis of a prediction file (stdlib only).  `bioparser-evaluate --analysis`
+"""Row alignment and bootstrap intervals of the scores (stdlib only).
 
-evaluate.py gives the scores. This module shows where the errors are:
+evaluate.py gives the scores. This module adds:
 
-* columns  - each generated row is paired with one gold row of the same block (align_rows). For the
-             pairs, the part of the rows in which each column agrees. A column with low agreement
-             is the reason why the rows do not match (row F1).
-* trait_pairs - the most frequent (generated, gold) trait names that do not agree in the pairs.
-* slices   - the scores for table blocks and text blocks, for the parse coverage of the article
-             (value_coverage of build_dataset), and for each article.
-* intervals - 95% bootstrap intervals (BOOTSTRAP_SAMPLES resamples, fixed seed). Each resample takes
-             whole articles with all their blocks, because the blocks of one article are not
-             independent: they have the same trait names and tables, and a model often makes the
-             same error in all of them. A difference smaller than the interval is noise.
-* compare  - a paired bootstrap of the difference between two prediction files on the same gold.
-             The intervals show the noise of the test articles only. They do not show the noise
-             between two training runs: compare two training recipes over folds or seeds.
+* align_rows: each extracted row with one reference row (the agreement of each field).
+* bootstrap: 95% intervals of the scores (BOOTSTRAP_SAMPLES resamples, fixed seed). Each resample
+  takes whole articles, because the records of one article are not independent: they have the same
+  trait names and tables, and a model often makes the same error in all of them.
+* paired_bootstrap: the interval of the difference between two runs on the same references. A
+  difference smaller than the interval is noise. The intervals show the noise of the test articles
+  only, not the noise between two training runs: compare two training recipes over folds or seeds.
 """
 
 from __future__ import annotations
@@ -22,29 +16,19 @@ from __future__ import annotations
 import random
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from pathlib import Path
 from typing import Any
 
-from .blocks import has_table
 from .coverage import SUPPORT_COLUMNS, VALUE_COLUMNS
 from .evaluate import (
-    SCORED_COLUMNS,
-    TRAIT,
     _norm,
-    _read_jsonl,
     aggregate,
-    block_input,
-    evaluate_files,
-    gold_tsv,
 )
-from .rowformat import parse_model_text
 
 Record = Mapping[str, str]
 
 BOOTSTRAP_SAMPLES = 1000
 BOOTSTRAP_SEED = 0
 INTERVAL_METRICS = ("record_lenient", "cell", "value", "numbers", "value_lenient")
-TOP_TRAIT_PAIRS = 10
 
 
 def _values(record: Record, columns: Sequence[str]) -> Counter[str]:
@@ -79,26 +63,6 @@ def align_rows(pred: Sequence[Record], gold: Sequence[Record]) -> list[tuple[int
             used_g.add(j)
             pairs.append((i, j))
     return sorted(pairs)
-
-
-def document_errors(pred: Sequence[Record], gold: Sequence[Record]) -> dict[str, Any]:
-    """The column agreement and the trait-name pairs of the aligned rows of one block.
-
-    columns[c] = [agree, compared]: the pairs in which column c is not empty in one of the two rows,
-    and how many of them have the same normalised value.
-    """
-    columns: dict[str, list[int]] = {c: [0, 0] for c in SCORED_COLUMNS}
-    trait_pairs: Counter[tuple[str, str]] = Counter()
-    pairs = align_rows(pred, gold)
-    for i, j in pairs:
-        for c in SCORED_COLUMNS:
-            p, g = _norm(pred[i].get(c, "")), _norm(gold[j].get(c, ""))
-            if p or g:
-                columns[c][1] += 1
-                columns[c][0] += p == g
-        if _norm(pred[i].get(TRAIT, "")) != _norm(gold[j].get(TRAIT, "")):
-            trait_pairs[(pred[i].get(TRAIT, ""), gold[j].get(TRAIT, ""))] += 1
-    return {"aligned": len(pairs), "columns": columns, "trait_pairs": trait_pairs}
 
 
 def _f1s(doc_scores: Sequence[dict[str, Any]]) -> dict[str, float]:
@@ -180,97 +144,6 @@ def paired_bootstrap(a: Mapping[str, dict[str, Any]], b: Mapping[str, dict[str, 
     }
 
 
-def _coverage_bin(coverage: float | None) -> str:
-    if coverage is None:
-        return "unknown"
-    if coverage >= 1.0:
-        return "1.0"
-    return "0.9-1.0" if coverage >= 0.9 else "<0.9"
-
-
-def _slice_scores(groups: Mapping[str, list[dict[str, Any]]]) -> dict[str, dict[str, Any]]:
-    out = {}
-    for name in sorted(groups):
-        docs = groups[name]
-        summary = aggregate(docs)
-        out[name] = {"blocks": len(docs), "rows_gold": summary.get("rows_gold", 0), **_f1s(docs)}
-    return out
-
-
-def analyse(dataset: Path, predictions: Path) -> dict[str, Any]:
-    """evaluate_files plus the error analysis: columns, trait_pairs, slices and intervals."""
-    report = evaluate_files(dataset, predictions)
-    per_doc: dict[str, dict[str, Any]] = report["documents"]
-    examples = {ex["id"]: ex for ex in _read_jsonl(dataset)}
-    preds = {p["id"]: p for p in _read_jsonl(predictions)}
-
-    columns: dict[str, list[int]] = {c: [0, 0] for c in SCORED_COLUMNS}
-    trait_pairs: Counter[tuple[str, str]] = Counter()
-    aligned = 0
-    by_type: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    by_coverage: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    by_article: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for ex_id, scores in per_doc.items():
-        ex = examples[ex_id]
-        pred = preds.get(ex_id, {"output": "", "complete": True})
-        gold_text = gold_tsv(ex) or ""
-        errors = document_errors(
-            parse_model_text(pred["output"], complete=pred.get("complete", True)).records,
-            parse_model_text(gold_text).records,
-        )
-        aligned += errors["aligned"]
-        trait_pairs += errors["trait_pairs"]
-        for c, (agree, compared) in errors["columns"].items():
-            columns[c][0] += agree
-            columns[c][1] += compared
-        by_type["table" if has_table(block_input(ex) or "") else "text"].append(scores)
-        by_coverage[_coverage_bin(ex.get("value_coverage"))].append(scores)
-        by_article[str(ex.get("article_id", ex_id.split("#")[0]))].append(scores)
-
-    summary = report["summary"]
-    report["analysis"] = {
-        "aligned_rows": aligned,
-        "aligned_share_of_gold": aligned / summary["rows_gold"] if summary.get("rows_gold") else None,
-        "columns": {
-            c: {"agreement": agree / compared, "compared": compared}
-            for c, (agree, compared) in columns.items()
-            if compared
-        },
-        "trait_pairs": [
-            {"generated": p, "gold": g, "rows": n} for (p, g), n in trait_pairs.most_common(TOP_TRAIT_PAIRS)
-        ],
-        "slices": {
-            "block_type": _slice_scores(by_type),
-            "value_coverage": _slice_scores(by_coverage),
-            "article": _slice_scores(by_article),
-        },
-        "intervals": bootstrap(per_doc),
-    }
-    return report
-
-
-def format_analysis(analysis: Mapping[str, Any]) -> str:
-    """The analysis as text for the terminal."""
-    lines = [
-        f"aligned rows: {analysis['aligned_rows']} (share of the gold rows: {analysis['aligned_share_of_gold']})"
-    ]
-    lines.append("column agreement in the aligned rows (lowest first):")
-    for c, v in sorted(analysis["columns"].items(), key=lambda kv: kv[1]["agreement"]):
-        lines.append(f"  {c:28s} {v['agreement']:.3f}  ({v['compared']} pairs)")
-    lines.append("most frequent trait names that do not agree (generated -> gold):")
-    for t in analysis["trait_pairs"]:
-        lines.append(f"  {t['rows']:4d}  {t['generated']!r} -> {t['gold']!r}")
-    lines.append("95% bootstrap intervals of F1:")
-    for m, (low, high) in analysis["intervals"].items():
-        lines.append(f"  {m:14s} [{low:.3f}, {high:.3f}]")
-    for name, groups in analysis["slices"].items():
-        lines.append(f"slice {name}:")
-        for g, v in groups.items():
-            scores = "  ".join(f"{m} {v[m]:.3f}" for m in INTERVAL_METRICS)
-            lines.append(f"  {g:10s} {v['blocks']:3d} blocks {v['rows_gold']:5d} gold rows  {scores}")
-    return "\n".join(lines)
-
-
 def format_comparison(result: Mapping[str, Any]) -> str:
     lines = [
         f"paired bootstrap on {result['blocks']} shared blocks of {result['articles']} articles "
@@ -284,9 +157,3 @@ def format_comparison(result: Mapping[str, Any]) -> str:
             f"  {m:14s} A {r['a']:.3f}  B {r['b']:.3f}  diff {r['difference']:+.3f}  [{low:+.3f}, {high:+.3f}]  {verdict}"
         )
     return "\n".join(lines)
-
-
-def compare_files(dataset: Path, predictions_a: Path, predictions_b: Path) -> dict[str, Any]:
-    a = evaluate_files(dataset, predictions_a)["documents"]
-    b = evaluate_files(dataset, predictions_b)["documents"]
-    return paired_bootstrap(a, b)

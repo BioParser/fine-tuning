@@ -1,13 +1,13 @@
 # Two RTX 3090 GPUs with 24 GB each. The model is Qwen3.5-4B.
-#   uv run bioparser-train --config configs/rtx3090x2.toml
+#   uv run bioparser-train --config configs/rtx3090x2.toml --dataset-dir data/map/v3_f0
 #
 # Ampere GPUs have bf16 and FlashAttention. Each GPU has a full copy of the model (data parallel).
-# Not tested yet. If the training stops with a memory error, use --max-seq-length 24576. If the
-# peak memory in the log is low, try --max-seq-length 49152.
+# The examples of the mapping task are short (a table, its caption and its definitions). An example
+# that is longer than max_seq_length is dropped, not cut.
 
 model_name = "Qwen/Qwen3.5-4B"
 model_revision = "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a"
-output_dir = "outputs/qwen3.5-4b-ets"
+output_dir = "outputs/map/sft"
 max_seq_length = 32768
 num_gpus = 2
 grad_accum = 8  # Each GPU accumulates 4 steps. The effective batch is 8 examples.
@@ -15,11 +15,8 @@ tiled_mlp = true
 lora_r = 16
 lora_alpha = 16
 learning_rate = 1e-4
-# Validation on all the blocks after each epoch: with only 4 blocks, the metric is too noisy to
-# select a checkpoint. Early stopping stops after 2 epochs without an increase of more than 0.005.
-# In the 10-epoch test (one GPU), value F1 was 0.179, 0.120, 0.201, 0.170 and 0.119: epoch 3 was best.
-epochs = 10.0
-best_metric = "value_f1"
-eval_max_new_tokens = 20000
+# The recipe of the mapping runs v1 and v2: 3 epochs. With a val split, early stopping stops after
+# 2 epochs without a decrease of the validation loss by more than 0.005.
+epochs = 3.0
 early_stopping_patience = 2
 early_stopping_threshold = 0.005

@@ -104,7 +104,6 @@ def test_the_profiles_in_configs_are_valid(path: Path) -> None:
     profile = train.read_profile(path)
     cfg = TrainConfig(**profile)  # TrainConfig checks the values, for example --grad-accum and the GPUs
     assert cfg.model_revision and len(cfg.model_revision) == 40  # The same base weights in each run
-    assert "4b" in str(cfg.output_dir).lower() or "4B" not in cfg.model_name  # No mix of model outputs
 
 
 def test_read_profile_refuses_errors(tmp_path: Path) -> None:
@@ -164,14 +163,6 @@ def test_a_profile_with_two_gpus_starts_torchrun(tmp_path: Path, monkeypatch: py
     with pytest.raises(SystemExit):
         train.main(["--config", str(p)])
     assert started == [(2, ["--config", str(p)])]  # Each GPU process reads the same profile
-
-
-def test_train_config_validates_the_metric_options() -> None:
-    TrainConfig(best_metric="loss", eval_docs=0)
-    with pytest.raises(ValueError, match="best_metric"):
-        TrainConfig(best_metric="cell_f2")
-    with pytest.raises(ValueError, match="eval_docs"):
-        TrainConfig(eval_docs=-1)
 
 
 def test_the_default_model_is_the_pinned_4b_model() -> None:

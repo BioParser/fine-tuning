@@ -1,11 +1,8 @@
-"""Does a parsed PDF actually contain the values in its ETS labels? (stdlib only)
+"""The numbers of the label rows that are in the parsed text of their article (stdlib only).
 
-A training pair is only useful if the answer is in the input. Low coverage means
-the TSV is linked to the wrong PDF, the parser lost the tables (e.g. tables
-rendered as images), or the values come from supplementary files that were not
-parsed. Such pairs teach the model to hallucinate and should not be trained on.
-
-Measured on the three MinerU samples from the original notebook: 100% value coverage.
+An article is useful only if its label values are in its parsed text. A low coverage shows a TSV
+file linked to the wrong PDF, tables that the parser lost (for example tables as images), or values
+from supplementary files that were not parsed. pairing.exclusion_reason excludes such an article.
 """
 
 from __future__ import annotations
@@ -58,19 +55,6 @@ def numbers_in(text: str, *, min_value: int = 10) -> set[str]:
             if "." in canon or int(canon) >= min_value:
                 out.add(canon)
     return out
-
-
-def invented_numbers(records: Iterable[Mapping[str, str]], text: str) -> tuple[int, int]:
-    """Return (invented, generated): the numbers in the VALUE_COLUMNS of the records, and how many of
-    them are not in text. A number that is not in the input is a value that the model invented.
-
-    All numbers count here (min_value=0), also small counts, because the check is on the output.
-    """
-    allowed = numbers_in(text, min_value=0)
-    generated = [
-        n for rec in records for col in VALUE_COLUMNS for n in numbers_in(rec.get(col, ""), min_value=0)
-    ]
-    return sum(n not in allowed for n in generated), len(generated)
 
 
 def _name_key(name: str) -> str:

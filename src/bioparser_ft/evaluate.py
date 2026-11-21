@@ -1,58 +1,41 @@
-"""Field-level evaluation of generated TSV against the gold labels (stdlib only).
+"""Scores of extracted records against reference records (stdlib only).
 
-Training loss says little about extraction quality; these metrics do. All are
-computed on normalised values (case, whitespace, "5.20" == "5.2"):
+The scores compare the values after normalization: case and spaces are not important, and "5.20" is
+"5.2". The levels:
 
-* row   - exact match of whole records (all generated columns except references)
-* cell  - (taxon, trait, column, value) facts for non-empty cells: robust to row
-          order and to one wrong cell spoiling a whole row
-* value - cell metric restricted to the numeric columns (the core of the task)
-* numbers - (taxon, column, value) facts for the numeric columns. The trait name is not compared,
-          so this metric shows if the model copies the correct numbers for the correct taxon.
-* value_lenient - the value metric with a lenient trait name: "ZYW", "zygomatic width (ZYW)",
-          "ZYW - zygomatic width" and "ZYW: zygomatic width" are the same trait (trait_keys).
-          The difference between value and value_lenient is the error from the form of the name.
+* row: whole records (all the scored columns are equal).
+* record_lenient: whole records, with the lenient trait name. This is the metric of the requirement
+  "correct full records".
+* cell: facts (taxon, trait, column, value) for the cells that are not empty. One wrong cell does
+  not make the other cells of its record wrong.
+* value: the cell level for the number columns only.
+* numbers: facts (taxon, column, value) for the number columns. This level does not compare the
+  trait name, so it shows if the numbers of each taxon are correct.
+* value_lenient: the value level with the lenient trait name (trait_keys). "ZYW", "zygomatic width
+  (ZYW)", "ZYW - zygomatic width" and "ZYW: zygomatic width" are the same trait.
 
-For each level, TP is the number of generated items that are also gold items, FP the other
-generated items, and FN the other gold items:
+For each level, TP is the number of extracted items that are also reference items. FP is the number
+of the other extracted items, and FN is the number of the other reference items:
 
-* precision = TP / (TP + FP): the part of the generated items that are correct
-* f1        = 2 * precision * R / (precision + R), with R = TP / (TP + FN)
-* accuracy  = TP / (TP + FP + FN). An extraction task has no true negatives, so the usual
-              (TP + TN) / all is not defined. This is the Jaccard index of the two multisets.
+* precision = TP / (TP + FP)
+* f1 = 2 * precision * recall / (precision + recall), with recall = TP / (TP + FN)
+* accuracy = TP / (TP + FP + FN). An extraction has no true negatives, so this is the Jaccard index
+  of the two multisets.
 
-The code adds the counts of all documents, then it calculates these values (micro average).
-Two values are the part of the documents that agree (macro average):
-
-* exact_match      - the generated rows are the gold rows, in any sequence (row P = R = 1)
-* references_exact - citation identical
-
-When the input text of each block is known (evaluate_files), the summary also has:
-
-* grounded_share - the part of the generated numbers that are in the input of their block.
-          A number that is not in the input is a value that the model invented.
-* empty_blocks, empty_blocks_with_records - the blocks with no gold records ("no records"), and
-          the part of them for which the model wrote records (it did not abstain).
-
-The false-positive rate of a level is 1 - precision, and the false-negative rate is 1 - recall.
-
-CLI:  bioparser-evaluate --dataset data/processed/test.jsonl --predictions preds.jsonl
-      [--analysis] [--compare other_preds.jsonl] [--out report.json]
+aggregate adds the counts of all the articles, then it calculates the scores (micro average). Two
+values are the part of the articles that agree (macro average): exact_match (the same records in
+any sequence) and references_exact (the same citation).
 """
 
 from __future__ import annotations
 
-import argparse
-import json
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from decimal import Decimal
-from pathlib import Path
 from typing import Any
 
-from .coverage import VALUE_COLUMNS, invented_numbers
-from .rowformat import parse_model_text
+from .coverage import VALUE_COLUMNS
 from .schema import DOCUMENT_COLUMNS, MODEL_COLUMNS
 
 SCORED_COLUMNS = tuple(c for c in MODEL_COLUMNS if c not in DOCUMENT_COLUMNS)
@@ -61,12 +44,6 @@ TRAIT = "verbatimTraitName"
 KEY_COLUMNS = (TAXON, TRAIT)
 METRICS = ("row", "record_lenient", "cell", "value", "numbers", "value_lenient")
 SCORES = ("precision", "f1", "accuracy")
-# The keys of scalar_metrics(), for example "cell_f1"
-SCALAR_METRICS = (
-    *(f"{level}_{score}" for level in METRICS for score in SCORES),
-    "exact_match",
-    "references_exact",
-)
 
 
 def _norm(value: str) -> str:
@@ -170,14 +147,8 @@ def lenient_trait_groups(names: Iterable[str]) -> dict[str, str]:
     return {name: root(f"trait:{name}") for name in names}
 
 
-def score_document(
-    pred: Sequence[Mapping[str, str]], gold: Sequence[Mapping[str, str]], block: str | None = None
-) -> dict[str, Any]:
-    """Counts (tp, n_pred, n_gold) per metric for one article.
-
-    block: the input text of the model for this example. With it, the result also has
-    "grounding" = (generated numbers in the block, generated numbers).
-    """
+def score_document(pred: Sequence[Mapping[str, str]], gold: Sequence[Mapping[str, str]]) -> dict[str, Any]:
+    """The counts (tp, n_pred, n_gold) of each metric for the records of one article."""
     rows_p = Counter(tuple(_norm(r.get(c, "")) for c in SCORED_COLUMNS) for r in pred)
     rows_g = Counter(tuple(_norm(r.get(c, "")) for c in SCORED_COLUMNS) for r in gold)
     groups = lenient_trait_groups(r.get(TRAIT, "") for r in (*pred, *gold))
@@ -210,9 +181,6 @@ def score_document(
     out["references_exact"] = bool(ref_g) and ref_p == ref_g
     out["exact_match"] = rows_p == rows_g
     out["rows_pred"], out["rows_gold"] = len(pred), len(gold)
-    if block is not None:
-        invented, generated = invented_numbers(pred, block)
-        out["grounding"] = (generated - invented, generated)
     return out
 
 
@@ -228,25 +196,7 @@ def aggregate(doc_scores: Sequence[dict[str, Any]]) -> dict[str, Any]:
         result["references_exact"] = sum(d["references_exact"] for d in doc_scores) / len(doc_scores)
         result["rows_pred"] = sum(d["rows_pred"] for d in doc_scores)
         result["rows_gold"] = sum(d["rows_gold"] for d in doc_scores)
-    grounded = [d["grounding"] for d in doc_scores if "grounding" in d]
-    if grounded:
-        generated = sum(g[1] for g in grounded)
-        result["grounded_share"] = sum(g[0] for g in grounded) / generated if generated else 1.0
-        result["generated_numbers"] = generated
-    empty = [d for d in doc_scores if d["rows_gold"] == 0]
-    result["empty_blocks"] = len(empty)
-    if empty:
-        result["empty_blocks_with_records"] = sum(d["rows_pred"] > 0 for d in empty) / len(empty)
     return result
-
-
-def scalar_metrics(summary: Mapping[str, Any]) -> dict[str, float]:
-    """Return the aggregate() values as one flat dict for a log, for example {"cell_f1": 0.8}."""
-    out = {f"{level}_{score}": float(summary[level][score]) for level in METRICS for score in SCORES}
-    for key in ("exact_match", "references_exact"):
-        if key in summary:  # Not there for 0 documents
-            out[key] = float(summary[key])
-    return out
 
 
 def format_summary(summary: Mapping[str, Any]) -> str:
@@ -260,122 +210,3 @@ def format_summary(summary: Mapping[str, Any]) -> str:
     if "exact_match" in summary:
         text += f", exact match {summary['exact_match']:.3f}"
     return f"{text} ({summary['documents']} documents)"
-
-
-def gold_tsv(example: Mapping[str, Any]) -> str | None:
-    """Return the gold records of a dataset example, or None if it has no assistant turn.
-
-    None also for step 1 of two steps (task "traits"): its target is a list of traits, not records.
-    """
-    if example.get("task") == "traits":
-        return None
-    messages = example.get("messages") or []
-    if messages and messages[-1]["role"] == "assistant":
-        content: str = messages[-1]["content"]
-        return content
-    return None
-
-
-def _read_jsonl(path: Path) -> list[dict[str, Any]]:
-    with path.open(encoding="utf-8") as fh:
-        return [json.loads(line) for line in fh if line.strip()]
-
-
-def block_input(example: Mapping[str, Any]) -> str | None:
-    """The input text of the model for a dataset example: its last user message (the head of the
-    article and the block). None if the example has no user message."""
-    users = [m["content"] for m in example.get("messages") or [] if m["role"] == "user"]
-    return users[-1] if users else None
-
-
-def score_output(
-    output: str, gold_tsv: str, *, complete: bool = True, block: str | None = None
-) -> dict[str, Any]:
-    """Counts for the generated records and the gold records of the same block (rowformat)."""
-    parsed = parse_model_text(output, complete=complete)
-    doc = score_document(parsed.records, parse_model_text(gold_tsv).records, block)
-    doc["complete"] = complete
-    doc["parse_warnings"] = len(parsed.warnings)
-    return doc
-
-
-def evaluate_files(dataset: Path, predictions: Path) -> dict[str, Any]:
-    """Score the predictions of a dataset split.
-
-    An article without a prediction counts as an empty table. If the code ignored it, a run that
-    stopped early would get a better score. Raises ValueError if no prediction id is in the dataset.
-    """
-    gold = {ex["id"]: ex for ex in _read_jsonl(dataset)}
-    preds: dict[str, dict[str, Any]] = {}
-    unknown: set[str] = set()
-    duplicates: set[str] = set()
-    for pred in _read_jsonl(predictions):
-        if pred["id"] not in gold:
-            unknown.add(pred["id"])
-        elif pred["id"] in preds:
-            duplicates.add(pred["id"])
-        preds[pred["id"]] = pred  # The last line wins, for example after a second run appended to the file
-    if not gold.keys() & preds.keys():
-        # Without this check, aggregate() gives the score 1.0 for 0 documents
-        raise ValueError(f"no prediction id in {predictions} is in {dataset}: examine the two files")
-    per_doc = {}
-    for ex_id, ex in gold.items():
-        if gold_tsv(ex) is None:
-            continue  # Step 1 of two steps, or no gold records
-        pred = preds.get(ex_id, {"output": "", "complete": True})
-        per_doc[ex_id] = score_output(
-            pred["output"],
-            ex["messages"][-1]["content"],
-            complete=pred.get("complete", True),
-            block=block_input(ex),
-        )
-    summary = aggregate(list(per_doc.values()))
-    summary["missing_predictions"] = sorted(per_doc.keys() - preds.keys())
-    summary["unknown_predictions"] = sorted(unknown)
-    summary["duplicate_predictions"] = sorted(duplicates)
-    summary["incomplete_generations"] = sum(not d["complete"] for d in per_doc.values())
-    return {"summary": summary, "documents": per_doc}
-
-
-def main(argv: Sequence[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--dataset", type=Path, required=True, help="split JSONL from bioparser-build-dataset")
-    ap.add_argument("--predictions", type=Path, required=True, help="JSONL from bioparser-predict")
-    ap.add_argument("--out", type=Path, help="write the full report as JSON")
-    ap.add_argument(
-        "--analysis",
-        action="store_true",
-        help="also show the error analysis: column agreement, trait names, slices, bootstrap intervals"
-        " (analysis.py; --out then includes it)",
-    )
-    ap.add_argument(
-        "--compare",
-        type=Path,
-        metavar="PREDICTIONS_B",
-        help="a second prediction file on the same dataset: show a paired bootstrap of B - A",
-    )
-    args = ap.parse_args(argv)
-    from . import analysis  # analysis imports this module
-
-    try:
-        if args.analysis:
-            report = analysis.analyse(args.dataset, args.predictions)
-        else:
-            report = evaluate_files(args.dataset, args.predictions)
-        comparison = (
-            analysis.compare_files(args.dataset, args.predictions, args.compare) if args.compare else None
-        )
-    except ValueError as exc:
-        raise SystemExit(str(exc)) from exc
-    print(json.dumps(report["summary"], indent=2))
-    if args.analysis:
-        print(analysis.format_analysis(report["analysis"]))
-    if comparison:
-        report["comparison"] = comparison
-        print(analysis.format_comparison(comparison))
-    if args.out:
-        args.out.write_text(json.dumps(report, indent=2), encoding="utf-8")
-
-
-if __name__ == "__main__":
-    main()

@@ -9,16 +9,12 @@ import pytest
 
 from bioparser_ft.analysis import (
     align_rows,
-    analyse,
     article_of,
     bootstrap,
-    compare_files,
-    document_errors,
     paired_bootstrap,
 )
 from bioparser_ft.evaluate import aggregate, lenient_trait_groups, score_document, trait_keys
-from bioparser_ft.rowformat import to_model_text
-from bioparser_ft.schema import MODEL_COLUMNS, NO_RECORDS
+from bioparser_ft.schema import MODEL_COLUMNS
 
 
 def _rec(**kw: str) -> dict[str, str]:
@@ -39,14 +35,6 @@ GOLD = [
         sex="female",
     ),
 ]
-BLOCK = "Mus spretus, females: ZYW 12.4 mm, HB 81.7 mm."
-
-
-def test_perfect_output_gets_1_for_all_metrics() -> None:
-    s = aggregate([score_document(GOLD, GOLD, BLOCK)])
-    for level in ("row", "record_lenient", "cell", "value", "numbers", "value_lenient"):
-        assert s[level]["f1"] == 1.0, level
-    assert s["grounded_share"] == 1.0 and s["generated_numbers"] == 2
 
 
 def test_other_form_of_the_trait_name_lowers_only_the_strict_metrics() -> None:
@@ -87,30 +75,6 @@ def test_trait_keys() -> None:
     groups = lenient_trait_groups(["ZYW", "zygomatic width (ZYW)", "zygomatic width", "BCW", ""])
     assert groups["ZYW"] == groups["zygomatic width (ZYW)"] == groups["zygomatic width"] != groups["BCW"]
     assert groups[""] != groups["BCW"]
-
-
-def test_invented_number_lowers_grounding() -> None:
-    pred = [GOLD[0], dict(GOLD[1], verbatimTraitValue="91.7")]
-    s = aggregate([score_document(pred, GOLD, BLOCK)])
-    assert s["grounded_share"] == 0.5
-    assert "grounded_share" not in aggregate([score_document(pred, GOLD)])  # No block, no grounding
-
-
-def test_abstention_on_blocks_without_gold_records() -> None:
-    s = aggregate(
-        [score_document([], [], BLOCK), score_document(GOLD, [], BLOCK), score_document(GOLD, GOLD, BLOCK)]
-    )
-    assert s["empty_blocks"] == 2 and s["empty_blocks_with_records"] == 0.5
-
-
-def test_align_rows_pairs_the_rows_with_the_same_values() -> None:
-    pred = [dict(GOLD[1], sex="male"), dict(GOLD[0], verbatimTraitName="ZYW"), _rec(verbatimTraitValue="5.5")]
-    assert align_rows(pred, GOLD) == [(0, 1), (1, 0)]  # The third row has no gold row
-    errors = document_errors(pred, GOLD)
-    assert errors["aligned"] == 2
-    assert errors["columns"]["sex"] == [1, 2] and errors["columns"]["verbatimTraitValue"] == [2, 2]
-    assert errors["columns"]["lifeStage"] == [0, 0]  # Empty in both rows: not compared
-    assert errors["trait_pairs"] == {("ZYW", "zygomatic width (ZYW)"): 1}
 
 
 def test_individual_count_alone_does_not_pair_rows() -> None:
@@ -162,53 +126,14 @@ def _write(path: Path, rows: list[dict[str, object]]) -> Path:
     return path
 
 
-def _example(ex_id: str, user: str, records: list[dict[str, str]]) -> dict[str, object]:
-    target = to_model_text(records) if records else NO_RECORDS
-    messages = [
-        {"role": "system", "content": "s"},
-        {"role": "user", "content": user},
-        {"role": "assistant", "content": target},
-    ]
-    return {"id": ex_id, "article_id": ex_id.split("#")[0], "value_coverage": 1.0, "messages": messages}
+def test_perfect_output_gets_1_for_all_metrics() -> None:
+    s = aggregate([score_document(GOLD, GOLD)])
+    for level in ("row", "record_lenient", "cell", "value", "numbers", "value_lenient"):
+        assert s[level]["f1"] == 1.0, level
+    assert s["exact_match"] == 1.0 and (s["rows_pred"], s["rows_gold"]) == (2, 2)
 
 
-def test_analyse_and_compare_files(tmp_path: Path) -> None:
-    table = "<table><tr><td>ZYW</td><td>12.4</td></tr><tr><td>HB</td><td>81.7</td></tr></table> Mus spretus"
-    dataset = _write(
-        tmp_path / "val.jsonl",
-        [_example("001#1", table, GOLD), _example("001#2", BLOCK, GOLD), _example("002", "no values", [])],
-    )
-    good = _write(
-        tmp_path / "a.jsonl",
-        [
-            {"id": "001#1", "output": to_model_text(GOLD), "complete": True},
-            {"id": "001#2", "output": to_model_text(GOLD), "complete": True},
-            {"id": "002", "output": NO_RECORDS, "complete": True},
-        ],
-    )
-    worse = _write(
-        tmp_path / "b.jsonl",
-        [
-            {"id": "001#1", "output": to_model_text(GOLD[:1]), "complete": True},
-            {
-                "id": "001#2",
-                "output": to_model_text([dict(GOLD[0], verbatimTraitName="ZYW")]),
-                "complete": True,
-            },
-            {"id": "002", "output": to_model_text(GOLD), "complete": True},
-        ],
-    )
-    report = analyse(dataset, good)
-    analysis = report["analysis"]
-    assert report["summary"]["value"]["f1"] == 1.0 and report["summary"]["grounded_share"] == 1.0
-    assert analysis["aligned_rows"] == 4 and analysis["aligned_share_of_gold"] == 1.0
-    assert set(analysis["slices"]["block_type"]) == {"table", "text"}
-    assert set(analysis["slices"]["article"]) == {"001", "002"}
-    assert analysis["columns"]["verbatimTraitName"]["agreement"] == 1.0
-
-    worse_report = analyse(dataset, worse)
-    assert worse_report["summary"]["empty_blocks_with_records"] == 1.0
-    assert worse_report["analysis"]["trait_pairs"] == [
-        {"generated": "ZYW", "gold": "zygomatic width (ZYW)", "rows": 1}
-    ]
-    assert compare_files(dataset, good, worse)["value"]["difference"] < 0
+def test_align_rows_pairs_the_rows_with_the_same_values() -> None:
+    pred = [dict(GOLD[1], verbatimTraitName="HB"), dict(GOLD[0], verbatimScientificName="Mus musculus")]
+    assert align_rows(pred, GOLD) == [(0, 1), (1, 0)]  # Each row with the gold row of its value
+    assert align_rows([_rec(verbatimTraitValue="99.9")], GOLD) == []  # No shared value: no pair

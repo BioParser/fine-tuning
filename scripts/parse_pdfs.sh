@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Parse PDFs with MinerU into the layout bioparser-build-dataset expects.
+# Parse PDFs with MinerU into the layout that the document model (document.py) reads.
 #
 #   scripts/parse_pdfs.sh [PDF_DIR] [OUT_DIR]      (defaults: fine_tuning_data/pdfs, fine_tuning_data/parsed)
 #
@@ -57,4 +57,4 @@ else
     exit 1
   fi
 fi
-echo "Parsed into $OUT_DIR. Next: uv run bioparser-build-dataset"
+echo "Parsed into $OUT_DIR. Next: uv run bioparser-evidence"

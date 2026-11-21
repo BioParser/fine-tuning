@@ -24,13 +24,8 @@ from pathlib import Path
 
 from .schema import (
     CANONICAL_VALUES,
-    DITTO,
-    DITTO_COLUMNS,
-    DITTO_READ_COLUMNS,
-    DOCUMENT_COLUMNS,
     ETS_COLUMNS,
     LIST_SEPARATOR,
-    MODEL_COLUMNS,
 )
 
 Record = dict[str, str]
@@ -143,140 +138,8 @@ def read_ets_tsv(path: str | Path) -> EtsTable:
 # --------------------------------------------------------------------------- model dialect
 
 
-def to_model_tsv(records: Sequence[Mapping[str, str]], columns: Sequence[str] = MODEL_COLUMNS) -> str:
-    """Serialise records as the training target: header + one line per record.
-
-    Document-level columns (``references``) are written only when they change, i.e.
-    normally on the first data row; ``parse_model_tsv`` forward-fills them. A cell of
-    DITTO_COLUMNS that is equal to the cell above is written as DITTO; ``parse_model_tsv``
-    gives it the value of the cell above again. No trailing newline: the training text
-    ends with the EOS token directly after the last cell (TRL appends EOS only when the
-    text does not already end with it).
-    """
-    lines = ["\t".join(columns)]
-    last: dict[str, str] = {}  # The last non-empty value of each document column
-    above: dict[str, str] = {}  # The values of the row above
-    for rec in records:
-        cells = []
-        for col in columns:
-            value = normalize_cell(rec.get(col, ""))
-            cell = value
-            if col in DOCUMENT_COLUMNS:
-                if value and value == last.get(col):
-                    cell = ""  # same as the row above -> "ditto"
-                elif value:
-                    last[col] = value
-            elif col in DITTO_COLUMNS and value and value == above.get(col):
-                cell = DITTO
-            above[col] = value
-            cells.append(cell)
-        lines.append("\t".join(cells))
-    return "\n".join(lines)
-
-
 def to_ets_tsv(records: Sequence[Mapping[str, str]]) -> str:
     """Write records in the client's full 20-column ETS layout (plain TSV, LF)."""
     lines = ["\t".join(ETS_COLUMNS)]
     lines += ["\t".join(normalize_cell(r.get(c, "")) for c in ETS_COLUMNS) for r in records]
     return "\n".join(lines) + "\n"
-
-
-@dataclass
-class ParsedTsv:
-    records: list[Record]
-    warnings: list[str]
-    header_ok: bool
-    malformed_rows: int
-
-
-_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S)
-_FENCE = re.compile(r"^\s*```")
-REPETITION_WARN_RUN = 25  # identical consecutive rows usually mean a degenerate loop
-
-
-def parse_model_tsv(text: str, columns: Sequence[str] = MODEL_COLUMNS, *, complete: bool = True) -> ParsedTsv:
-    """Parse model output into records with ``columns`` keys; never raises on bad output.
-
-    ``complete=False`` means generation stopped at max_new_tokens (no EOS). Then the text
-    after the last line break is a partial row, and the parser drops it. If the cut is
-    directly after a line break, all rows are full and the parser keeps them. Repairs are reported in
-    ``warnings``: missing header, header in another order (mapped by name), rows with
-    the wrong number of cells (padded/truncated), code fences, think blocks.
-    """
-    warnings: list[str] = []
-    text = _THINK_BLOCK.sub("", text)
-    if "<think>" in text:
-        warnings.append("unterminated <think> block; text after it ignored")
-        text = text.split("<think>", 1)[0]
-    lines = [ln.rstrip("\r") for ln in text.split("\n")]
-    after_last_break = lines[-1]  # The text after the last line break. It is "" if the cut is after a row.
-    if any(_FENCE.match(ln) for ln in lines):
-        warnings.append("code fences removed")
-    lines = [ln for ln in lines if ln.strip() and not _FENCE.match(ln)]
-    if not complete:
-        if after_last_break.strip() and not _FENCE.match(after_last_break):
-            lines.pop()  # This line is the last item of `lines`, because the filter keeps it
-            warnings.append("generation hit max_new_tokens; dropped the last (partial) row")
-        else:
-            warnings.append("generation hit max_new_tokens after a full row; the next rows are not there")
-
-    expected = list(columns)
-    names = expected
-    header_ok = False
-    if lines:
-        first = [c.strip() for c in lines[0].split("\t")]
-        if first == expected:
-            header_ok = True
-            lines = lines[1:]
-        elif sum(c in ETS_COLUMNS for c in first) >= max(3, len(first) // 2):
-            names = first  # a header with another order/column set: map by name
-            unknown = [c for c in first if c not in expected]
-            warnings.append(f"header differs from expected columns; mapped by name (ignored: {unknown})")
-            lines = lines[1:]
-        else:
-            warnings.append("no header line; assuming the expected column order")
-
-    records: list[Record] = []
-    malformed = 0
-    run, prev = 0, None
-    for n, line in enumerate(lines, start=1):
-        cells = line.split("\t")
-        if [c.strip() for c in cells] == names:
-            continue  # header repeated mid-output
-        while len(cells) > len(names) and not cells[-1].strip():
-            cells.pop()  # trailing empty cells are harmless
-        if len(cells) != len(names):
-            malformed += 1
-            if malformed <= MAX_WARNINGS:
-                warnings.append(f"row {n}: {len(cells)} cells, expected {len(names)}")
-            cells = (cells + [""] * len(names))[: len(names)]
-        rec = dict.fromkeys(expected, "")
-        for name, cell in zip(names, cells, strict=True):
-            if name in rec:
-                rec[name] = normalize_cell(cell)
-        run = run + 1 if line == prev else 1
-        prev = line
-        if run == REPETITION_WARN_RUN:
-            warnings.append(f"row {n}: {run} identical consecutive rows (repetition loop?)")
-        records.append(rec)
-
-    last: dict[str, str] = {}
-    above: dict[str, str] = {}
-    first_row_dittos = 0
-    for rec in records:  # forward-fill "ditto" cells of document-level columns
-        for col in DOCUMENT_COLUMNS:
-            if col not in rec:
-                continue
-            if rec[col]:
-                last[col] = rec[col]
-            elif col in last:
-                rec[col] = last[col]
-        for col in DITTO_READ_COLUMNS:  # DITTO: the value of the cell above
-            if rec.get(col) == DITTO:
-                if col not in above:
-                    first_row_dittos += 1
-                rec[col] = above.get(col, "")
-            above[col] = rec.get(col, "")
-    if first_row_dittos:
-        warnings.append(f"{first_row_dittos} {DITTO} cells in the first row have no cell above; left empty")
-    return ParsedTsv(records=records, warnings=warnings, header_ok=header_ok, malformed_rows=malformed)
