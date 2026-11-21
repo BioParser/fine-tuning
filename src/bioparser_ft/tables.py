@@ -16,7 +16,8 @@ cells with their text. A record cannot contain a number that is not in its cells
 
 A template has slots for the numbers: ``{mean}``, ``{sd}``, ``{min}``, ``{max}``, ``{n}``, and ``{_}``
 for a number to skip, and ``{text}`` for a category ("Insectivore"). For example
-``"{mean} ± {sd} ({min}-{max}) {n}"``. A dash, a space or "±" in a template accepts all its forms in
+``"{mean} ± {sd} ({min}-{max}) {n}"``. Alternatives for the cells of mixed forms are separated by
+``||``: ``"{mean} ({min}-{max}) {n} || {mean}"``. A dash, a space or "±" in a template accepts all its forms in
 the cell ("-", "–", "—", "−"). The values are copied as the cell writes them.
 
 The fields use the short keys of the output format (schema.OUTPUT_KEYS): taxon, trait, unit, n, min,
@@ -153,12 +154,32 @@ def is_empty_cell(text: str) -> bool:
     return clean_cell(text).casefold() in EMPTY_CELLS
 
 
+ALTERNATIVE = "||"  # Template alternatives: "{mean} ({min}-{max}) {n} || {mean}"
+
+
+def template_alternatives(template: str) -> list[str]:
+    """The alternatives of a template, in their sequence."""
+    return [t.strip() for t in template.split(ALTERNATIVE) if t.strip()]
+
+
+def check_template(template: str) -> None:
+    """Raise MappingError if an alternative of the template is not valid."""
+    alternatives = template_alternatives(template)
+    if not alternatives:
+        raise MappingError(f"template {template!r} has no slot")
+    for alternative in alternatives:
+        compile_template(alternative)
+
+
 def parse_cell(text: str, template: str) -> dict[str, str] | None:
-    """The slot values of a cell, as the cell writes them, or None if the cell does not fit the template."""
-    m = compile_template(template).fullmatch(clean_cell(text))
-    if m is None:
-        return None
-    return {k: v.strip() for k, v in m.groupdict().items() if v is not None and v.strip()}
+    """The slot values of a cell, as the cell writes them, or None if the cell fits no alternative of
+    the template. The first alternative that fits gives the values."""
+    clean = clean_cell(text)
+    for alternative in template_alternatives(template):
+        m = compile_template(alternative).fullmatch(clean)
+        if m is not None:
+            return {k: v.strip() for k, v in m.groupdict().items() if v is not None and v.strip()}
+    return None
 
 
 @dataclass(frozen=True)
@@ -258,7 +279,7 @@ def mapping_from_json(data: Mapping[str, Any]) -> TableMapping:
     template = data.get("template", "{mean}")
     if not isinstance(template, str):
         raise MappingError("the template must be a text")
-    compile_template(template)
+    check_template(template)
     mapping = TableMapping(
         table=table,
         traits_in=traits_in,
@@ -284,12 +305,12 @@ def mapping_from_json(data: Mapping[str, Any]) -> TableMapping:
                 cell_template = str(item[1]) if len(item) >= 2 else ""
                 offset = _index(item[2], where) if len(item) == 3 else 0
                 if cell_template:
-                    compile_template(cell_template)
+                    check_template(cell_template)
                 cells.append((_index(item[0], where), cell_template, offset))
         else:
             cell_template = str(raw.get("template", ""))
             if cell_template:
-                compile_template(cell_template)
+                check_template(cell_template)
             cells = [(_index(raw.get("index"), where), cell_template, 0)]
         rest = {k: v for k, v in raw.items() if k not in ("index", "cells", "template")}
         mapping.traits.append(TraitLine(tuple(cells), _check_fields(rest, where)))
@@ -320,13 +341,13 @@ def mapping_from_json(data: Mapping[str, Any]) -> TableMapping:
         for item in extra_raw:
             if not isinstance(item, list) or len(item) != 2 or not isinstance(item[1], str):
                 raise MappingError(f"{where}: an extra cell is [offset, template]")
-            compile_template(item[1])
+            check_template(item[1])
             extra.append((_index(item[0], where), item[1]))
         group_template = raw.get("template", "")
         if not isinstance(group_template, str):
             raise MappingError(f"{where}: the template must be a text")
         if group_template:
-            compile_template(group_template)
+            check_template(group_template)
         if "lines" in raw:
             lines = raw["lines"]
             if not isinstance(lines, Sequence) or len(lines) != 2:

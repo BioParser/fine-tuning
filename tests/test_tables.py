@@ -95,6 +95,20 @@ def test_parse_cell(template: str, text: str, expected: dict[str, str]) -> None:
     assert parse_cell(text, template) == expected
 
 
+def test_template_alternatives() -> None:
+    template = "{mean} ({min}-{max}) {n} || {mean}"
+    assert parse_cell("114.10 (101.9-129.5) 11", template) == {
+        "mean": "114.10",
+        "min": "101.9",
+        "max": "129.5",
+        "n": "11",
+    }
+    assert parse_cell("50.76", template) == {"mean": "50.76"}
+    assert parse_cell("50.76 cm", template) is None
+    with pytest.raises(MappingError):
+        mapping_from_json({**gabbii_mapping(), "template": "{mean} || {avg}"})
+
+
 def test_parse_cell_no_fit() -> None:
     assert parse_cell("41.2 (12)", "{mean}") is None
     assert parse_cell("12-13", "{mean} ± {sd}") is None
