@@ -570,3 +570,24 @@ def test_a_trait_field_from_a_cell_of_its_line() -> None:
     assert mapping_from_json(mapping_to_json(mapping)) == mapping
     with pytest.raises(MappingError, match="line 7 is not in"):
         check_mapping(mapping_from_json({**data, "traits": [{"index": 1, "from": {"n": 7}}]}), table)
+
+
+def test_pool_keeps_two_trait_lines_with_the_same_label_apart() -> None:
+    table = make_table(
+        "<table><tr><td></td><td>MZUSP 1</td><td>MZUSP 2</td></tr>"
+        "<tr><td>W</td><td>10.0</td><td>12.0</td></tr><tr><td>W</td><td>20.0</td><td>22.0</td></tr></table>"
+    )
+    mapping = mapping_from_json(
+        {
+            "table": "T1",
+            "pool": True,
+            "fields": {"taxon": "M. ater", "n": "1"},
+            "groups": [{"lines": [1, 2]}],
+            "traits": [{"index": 1}, {"index": 2}],
+        }
+    )
+    records = expand(mapping, table, verbatim=True).records
+    assert sorted(r.record["verbatimTraitValue"] for r in records) == [
+        "11.0",
+        "21.0",
+    ]  # Two summaries, not one

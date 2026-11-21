@@ -542,6 +542,7 @@ def expand(mapping: TableMapping, table: Table, *, verbatim: bool = False) -> Ex
     check_mapping(mapping, table)
     form = verbatim_field if verbatim else canonical_field
     labels: dict[int, str] = {}  # The label of each trait without a "trait" field (verbatim)
+    lines: list[int] = []  # The trait line of each record, for pool_records
     out = Expansion()
     if not mapping.records:
         return out
@@ -609,8 +610,9 @@ def expand(mapping: TableMapping, table: Table, *, verbatim: bool = False) -> Ex
             out.records.append(
                 CellRecord(record, table.id, table.block.page, tuple(cells), " | ".join(texts))
             )
+            lines.append(t)
     if mapping.pool:
-        out.records = pool_records(out.records)
+        out.records = pool_records(out.records, lines)
     return out
 
 
@@ -635,22 +637,23 @@ def _decimal(text: str) -> Decimal | None:
         return None
 
 
-def pool_records(records: Sequence[CellRecord]) -> list[CellRecord]:
+def pool_records(records: Sequence[CellRecord], lines: Sequence[int] | None = None) -> list[CellRecord]:
     """One summary record of the specimen records of each group (docs/annotation.md section 6).
 
     The records of single specimens with the same fields (taxon, trait, sex, life stage, locality and
-    the other fields) become one record: the mean and the sample SD (n - 1), rounded to the decimals
+    the other fields) and the same trait line (lines: the trait line of each record, so that two
+    traits with the same label are not pooled) become one record: the mean and the sample SD (n - 1), rounded to the decimals
     of the specimen values (as in the delivered samples), the minimum and the maximum as the cells
     write them, and n. The record gets the warning "calculated from n specimen values", and its
     evidence is all the specimen cells. A group of one specimen stays as it is, and also a group
     with a range, a dispersion, an n that is not 1 or a value that is not a number.
     """
-    groups: dict[tuple[tuple[str, str], ...], list[CellRecord]] = {}
-    for rec in records:
-        key = tuple(sorted((k, v) for k, v in rec.record.items() if k not in _SPECIMEN_NUMBERS))
-        groups.setdefault(key, []).append(rec)
+    groups: dict[tuple[int, tuple[tuple[str, str], ...]], list[CellRecord]] = {}
+    for i, rec in enumerate(records):
+        fields = tuple(sorted((k, v) for k, v in rec.record.items() if k not in _SPECIMEN_NUMBERS))
+        groups.setdefault((lines[i] if lines is not None else 0, fields), []).append(rec)
     out: list[CellRecord] = []
-    for key, members in groups.items():
+    for (_, key), members in groups.items():
         numbers = [_decimal(m.record.get("verbatimTraitValue", "")) for m in members]
         values = [n for n in numbers if n is not None]
         poolable = (
