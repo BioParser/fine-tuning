@@ -134,7 +134,7 @@ def compile_template(template: str) -> re.Pattern[str]:
             raise MappingError(f"template {template!r} has the slot {{{name}}} two times")
         seen.add(name)
         if name == "_":
-            parts.append(f"(?:{_NUMBER})")
+            parts.append(f"(?:{_NUMBER}|[{_DASHES}])")  # A number to skip, or a dash (no value)
         elif name == "text":
             parts.append(r"(?P<text>.+?)")
         else:
@@ -421,8 +421,9 @@ def expand(mapping: TableMapping, table: Table) -> Expansion:
     if not mapping.records:
         return out
     # A merged cell over two groups (for example one value for both sexes) gives one record: the
-    # record of the first group. used has the cells of each trait.
-    used: set[tuple[int, tuple[int, int]]] = set()
+    # record of the first group. used has the cells of each trait with their template: two groups can
+    # read two values of one cell ("37.30 / 37.28": one specimen in each position) with two templates.
+    used: set[tuple[int, tuple[int, int], str]] = set()
     for group in mapping.groups:
         group_fields = dict(group.fields)
         for key, index in group.cells.items():
@@ -434,6 +435,7 @@ def expand(mapping: TableMapping, table: Table) -> Expansion:
             slots: dict[str, str] = {}
             cells: list[tuple[int, int]] = []
             texts: list[str] = []
+            read: list[tuple[tuple[int, int], str]] = []
             for index, cell_template, offset in trait.cells:
                 r, c = _position(mapping, index, group.index + offset)
                 if r >= table.n_rows or c >= table.n_cols:
@@ -444,10 +446,10 @@ def expand(mapping: TableMapping, table: Table) -> Expansion:
                 if is_empty_cell(cell.text):
                     out.empty_cells += 1
                     continue
-                if (t, origin) in used:
-                    continue
                 # The template of the cell of the trait, else of the group, else of the table
                 template = cell_template or group.template or mapping.template
+                if (t, origin, template) in used:
+                    continue  # The same cell and template for one trait: one record
                 values = parse_cell(cell.text, template)
                 if values is None:
                     out.failed.append((r, c, cell.text, template))
@@ -456,9 +458,10 @@ def expand(mapping: TableMapping, table: Table) -> Expansion:
                     slots.setdefault(key, value)
                 cells.append(origin)
                 texts.append(cell.text)
+                read.append((origin, template))
             if not slots:
                 continue
-            used.update((t, cell) for cell in cells)
+            used.update((t, cell, template) for cell, template in read)
             short = {**mapping.fields, **group_fields, **trait.fields}
             for slot, value in slots.items():
                 short[_SLOT_KEYS[slot]] = value

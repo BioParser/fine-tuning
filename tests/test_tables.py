@@ -292,6 +292,35 @@ def test_a_group_with_its_own_template() -> None:
     ]
 
 
+def test_specimens_in_the_positions_of_one_cell() -> None:
+    table = make_table(
+        "<table><tr><td></td><td>China</td></tr>"
+        "<tr><td>FA</td><td>37.30 / 37.28 / 38.49</td></tr><tr><td>ZYW</td><td>8.13 / - / 8.22</td></tr></table>"
+    )
+    templates = ["{mean} / {_} / {_}", "{_} / {mean} / {_}", "{_} / {_} / {mean}"]
+    mapping = {
+        "table": "T1",
+        "fields": {"taxon": "Plecotus homochrous", "n": "1"},
+        "groups": [
+            {"index": 1, "sex": sex, "template": tpl}
+            for sex, tpl in zip(("Male", "Male", "Female"), templates, strict=True)
+        ],
+        "traits": [{"index": 1, "trait": "FA"}, {"index": 2, "trait": "ZYW"}],
+    }
+    x = expand(mapping_from_json(mapping), table)
+    got = [
+        (r.record["verbatimTraitName"], r.record["sex"], r.record["verbatimTraitValue"]) for r in x.records
+    ]
+    assert got == [
+        ("FA", "Male", "37.30"),
+        ("ZYW", "Male", "8.13"),
+        ("FA", "Male", "37.28"),
+        ("FA", "Female", "38.49"),
+        ("ZYW", "Female", "8.22"),
+    ]
+    assert x.failed == [(2, 1, "8.13 / - / 8.22", "{_} / {mean} / {_}")]  # The dash is no value
+
+
 def test_a_merged_cell_over_two_groups_gives_one_record() -> None:
     table = make_table(
         "<table><tr><td></td><td>Males</td><td>Females</td></tr>"
