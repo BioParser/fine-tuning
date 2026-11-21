@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from .blocks import is_abbreviation, label_blocks
-from .coverage import SUPPORT_COLUMNS, _name_key, numbers_in, row_support
+from .coverage import _NUMBER, MAX_NUMBER_CHARS, SUPPORT_COLUMNS, _name_key, numbers_in, row_support
 from .document import Block, Document, Table, load_document
 from .evaluate import trait_keys
 from .tsv import Record
@@ -184,10 +184,15 @@ def index_document(doc: Document) -> DocumentIndex:
 
 
 def row_numbers(record: Mapping[str, str]) -> set[str]:
-    """The numbers that find the place of a row (as blocks._row_numbers)."""
+    """The numbers that find the place of a row: as blocks._row_numbers, and also the decimals that
+    end in zeros. "2.0" is the number 2, but it is written as a decimal, so it is not a small count."""
     numbers: set[str] = set()
     for column in SUPPORT_COLUMNS:
-        numbers |= numbers_in(record.get(column, ""))
+        value = record.get(column, "")
+        numbers |= numbers_in(value)
+        for token in _NUMBER.findall(value):
+            if "." in token and len(token) <= MAX_NUMBER_CHARS:
+                numbers |= numbers_in(token, min_value=0)
     return numbers
 
 

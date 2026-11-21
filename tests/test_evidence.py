@@ -128,6 +128,16 @@ def test_some_values_and_no_values() -> None:
     assert (count_only.kind, count_only.reason) == ("none", "no value")
 
 
+def test_decimals_with_zeros_are_values() -> None:
+    doc = doc_of(
+        table(
+            "<table><tr><td>Species</td><td>P2 width</td></tr><tr><td>Myotis ater</td><td>2.0</td></tr></table>"
+        )
+    )
+    ev = link_rows(doc, [row(verbatimTraitName="P2 width", verbatimTraitValue="2.0")])[0]
+    assert (ev.kind, ev.cells, ev.values) == ("table", ((1, 1),), "all")
+
+
 def test_text_values_need_their_taxon_on_the_line() -> None:
     doc = doc_of(table(ROWS_TABLE))
     index = index_document(doc)
