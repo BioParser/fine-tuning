@@ -168,7 +168,16 @@ def index_document(doc: Document) -> DocumentIndex:
         for cell in table.cells():
             for number in numbers_in(cell.text, min_value=0):
                 index.cells_of[number].append((table.id, cell.row, cell.col))
-    texts: list[tuple[Block, str]] = [(b, b.text) for b in doc.body() if b.type in TEXT_TYPES]
+    # A text block that continues the block before it (a paragraph over a page break) joins it: one
+    # sentence can start on one page and end on the next page
+    texts: list[tuple[Block, str]] = []
+    for b in doc.body():
+        if b.type not in TEXT_TYPES:
+            continue
+        if b.continues_prev and texts and texts[-1][0].type == b.type:
+            texts[-1] = (texts[-1][0], f"{texts[-1][1]} {b.text}")
+        else:
+            texts.append((b, b.text))
     for table in doc.tables:
         if not table.block.back_matter:
             texts += [(table.block, t) for t in (table.caption, *table.footnotes) if t]

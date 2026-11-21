@@ -118,6 +118,30 @@ def test_values_in_a_sentence() -> None:
     assert ev.quote.startswith("The forearm length of M. ater")
 
 
+def test_a_sentence_over_a_page_break() -> None:
+    doc = build_document(
+        {
+            "pages": [
+                {"page_idx": "0", "blocks": [block("text", "The mean length of the 5th digit")]},
+                {
+                    "page_idx": "1",
+                    "blocks": [block("text", "of M. ater was 40.5 mm (40-41.4).", continues_prev=True)],
+                },
+            ]
+        },
+        "x",
+    )
+    rec = row(
+        verbatimTraitName="D5 = 5th Digit length",
+        verbatimTraitValue="40.5",
+        measurementValue_min="40",
+        measurementValue_max="41.4",
+    )
+    ev = link_rows(doc, [rec])[0]
+    assert (ev.kind, ev.page, ev.values) == ("text", 1, "all")  # The page of the first block
+    assert ev.quote == "The mean length of the 5th digit of M. ater was 40.5 mm (40-41.4)."
+
+
 def test_some_values_and_no_values() -> None:
     doc = doc_of(table(ROWS_TABLE))
     some = link_rows(doc, [row(verbatimTraitValue="40.1", dispersion="9.9")])[0]
