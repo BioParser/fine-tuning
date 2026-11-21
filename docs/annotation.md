@@ -122,6 +122,8 @@ sections 2 and 5, these rules apply.
   write the value that the article states, so that no information is lost. If the value is not in
   the ETS vocabulary, the row gets a warning. The earlier rule (an empty field for a value that is
   not in the vocabulary) is not used.
+  A code of the article for a sex or a life stage (`F`, `M`, `♀`, `♂`, `ad.`, `juv.`) is written as
+  its ETS word (`female`, `male`, `adult`, `juvenile`).
 - **`taxonRank`** in lowercase, as in the ETS examples: `species`, `genus`, `subspecies`.
 - **`statisticalMethod`:** empty if the article does not state the method. Else the words of the
   article (for example `SD`, `SE`, `standard deviation`, `error of the mean`), with the reference

@@ -11,8 +11,10 @@ table and text against the PDF pages:
      "text_records": [{"record": {...ETS columns...}, "page": 3, "quote": "..."}],
      "notes": ["..."]}
 
-The gold records are the records of the mappings (tables.expand: each value from its cell) and the text
-records, with the references and the rank of the article (document fields). The review sheet shows
+The gold records are the records of the mappings (tables.expand with verbatim=True: each value from
+its cell, each field as the article writes it) and the text records, with the references and the rank
+of the article (document fields). The fields follow docs/annotation.md section 6: the verbatim names,
+and the accepted names in "sciname" and "traitname"; "pool": true for a table of specimens. The review sheet shows
 each table with its indexes, the induced mapping (bioparser-induce) and the client rows with their
 evidence (bioparser-evidence), so that the check can start from them. The files contain client data:
 keep them in outputs/.
@@ -153,12 +155,14 @@ def gold_records(gold: Mapping[str, Any], doc: Document, references: str = "") -
         if mapping is None:
             raise ValueError(f"{doc.key} {table_id}: {error}")
         if mapping.records:
-            out += result_records(mapping, table)
+            out += result_records(mapping, table, verbatim=True)
         # A cell that no template of the mapping can read (one value of another form): a record by hand
         for item in entry.get("extra_records", []):
             record = dict(item["record"])
-            if record.get("verbatimScientificName") and not record.get("taxonRank"):
-                record["taxonRank"] = infer_taxon_rank(record["verbatimScientificName"])
+            if (
+                name := record.get("scientificName") or record.get("verbatimScientificName")
+            ) and not record.get("taxonRank"):
+                record["taxonRank"] = infer_taxon_rank(name)
             cells = tuple(tuple(c) for c in item["cells"])
             out.append(
                 {
@@ -171,8 +175,10 @@ def gold_records(gold: Mapping[str, Any], doc: Document, references: str = "") -
             )
     for item in gold.get("text_records", []):
         record = dict(item["record"])
-        if record.get("verbatimScientificName") and not record.get("taxonRank"):
-            record["taxonRank"] = infer_taxon_rank(record["verbatimScientificName"])
+        if (name := record.get("scientificName") or record.get("verbatimScientificName")) and not record.get(
+            "taxonRank"
+        ):
+            record["taxonRank"] = infer_taxon_rank(name)
         out.append({"record": record, "page": item.get("page"), "text": item.get("quote", "")})
     if references:
         for item in out:

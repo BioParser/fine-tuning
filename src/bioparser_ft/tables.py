@@ -21,14 +21,19 @@ for a number to skip, and ``{text}`` for a category ("Insectivore"). For example
 the cell ("-", "–", "—", "−"). The values are copied as the cell writes them.
 
 The fields use the short keys of the output format (schema.OUTPUT_KEYS): taxon, trait, unit, n, min,
-max, disp, stat, value, sex, stage, by, locality, source.
+max, disp, stat, value, sex, stage, by, locality, source; and sciname and traitname for the accepted
+names (scientificName, traitName). ``"pool": true`` makes one summary record of the specimen values of
+each group (pool_records). expand(..., verbatim=True) keeps the fields as the article writes them (the
+ETS form of docs/annotation.md section 6); the default gives the forms of the delivered labels.
 """
 
 from __future__ import annotations
 
 import re
+import statistics
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from functools import lru_cache
 from typing import Any
 
@@ -39,7 +44,10 @@ from .tsv import canonicalize
 # The fields that a mapping can set. "ref" (the citation of the article) and "rank" (a rule on the
 # name) do not come from a table.
 FIELD_COLUMNS: Mapping[str, str] = {
-    short: column for column, short in OUTPUT_KEYS.items() if short not in ("ref", "rank")
+    **{short: column for column, short in OUTPUT_KEYS.items() if short not in ("ref", "rank")},
+    # The accepted names (docs/annotation.md section 6): from a rule, or from the gold set
+    "sciname": "scientificName",
+    "traitname": "traitName",
 }
 SLOT_FIELDS: Mapping[str, str] = {
     "mean": "verbatimTraitValue",
@@ -83,6 +91,18 @@ def canonical_field(column: str, value: str) -> str:
     value = " ".join(value.split())
     value = CELL_CODES.get(column, {}).get(value.casefold(), value)
     return canonicalize(column, value)
+
+
+# The ETS words of the codes (docs/annotation.md section 6): "F" -> "female", "juv." -> "juvenile"
+ETS_CODES: Mapping[str, Mapping[str, str]] = {
+    column: {code: word.lower() for code, word in codes.items()} for column, codes in CELL_CODES.items()
+}
+
+
+def verbatim_field(column: str, value: str) -> str:
+    """The value as the article writes it. Only a code of a sex or a life stage becomes its ETS word."""
+    value = " ".join(value.split())
+    return ETS_CODES.get(column, {}).get(value.casefold(), value)
 
 
 class MappingError(ValueError):
@@ -215,6 +235,7 @@ class TableMapping:
     fields: Mapping[str, str] = field(default_factory=dict)
     traits: list[TraitLine] = field(default_factory=list)
     groups: list[GroupLine] = field(default_factory=list)
+    pool: bool = False  # True: one summary record of the specimen values of each group (pool_records)
 
 
 @dataclass(frozen=True)
@@ -280,11 +301,15 @@ def mapping_from_json(data: Mapping[str, Any]) -> TableMapping:
     if not isinstance(template, str):
         raise MappingError("the template must be a text")
     check_template(template)
+    pool = data.get("pool", False)
+    if not isinstance(pool, bool):
+        raise MappingError("pool must be true or false")
     mapping = TableMapping(
         table=table,
         traits_in=traits_in,
         template=template,
         fields=_check_fields(data.get("fields", {}), "fields"),
+        pool=pool,
     )
     for key in ("traits", "groups"):
         if not isinstance(data.get(key, []), list):
@@ -421,6 +446,8 @@ def mapping_to_json(mapping: TableMapping) -> dict[str, Any]:
     }
     if mapping.fields:
         out["fields"] = dict(mapping.fields)
+    if mapping.pool:
+        out["pool"] = True
     out["groups"] = groups
     out["traits"] = traits
     return out
@@ -455,9 +482,14 @@ def _position(mapping: TableMapping, trait_line: int, group_line: int) -> tuple[
     return (trait_line, group_line) if mapping.traits_in == "rows" else (group_line, trait_line)
 
 
-def expand(mapping: TableMapping, table: Table) -> Expansion:
-    """Make the records of a table from its mapping. Each record has the cells of its values."""
+def expand(mapping: TableMapping, table: Table, *, verbatim: bool = False) -> Expansion:
+    """Make the records of a table from its mapping. Each record has the cells of its values.
+
+    verbatim: the fields as the article writes them (verbatim_field, the ETS form), not the forms of
+    the delivered labels (canonical_field, for the silver targets of the client rows).
+    """
     check_mapping(mapping, table)
+    form = verbatim_field if verbatim else canonical_field
     out = Expansion()
     if not mapping.records:
         return out
@@ -512,10 +544,82 @@ def expand(mapping: TableMapping, table: Table) -> Expansion:
                 short[_SLOT_KEYS[slot]] = value
             if "sd" not in slots:
                 short.pop("stat", None)  # SD or SE only with a dispersion
-            record = {FIELD_COLUMNS[k]: canonical_field(FIELD_COLUMNS[k], v) for k, v in short.items() if v}
+            record = {FIELD_COLUMNS[k]: form(FIELD_COLUMNS[k], v) for k, v in short.items() if v}
             out.records.append(
                 CellRecord(record, table.id, table.block.page, tuple(cells), " | ".join(texts))
             )
+    if mapping.pool:
+        out.records = pool_records(out.records)
+    return out
+
+
+# The number fields of the record of one specimen, and the fields of a summary
+_SPECIMEN_NUMBERS = ("verbatimTraitValue", "individualCount")
+_SUMMARY_FIELDS = ("measurementValue_min", "measurementValue_max", "dispersion", "statisticalMethod")
+_THOUSANDS = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?")
+
+
+def _decimal(text: str) -> Decimal | None:
+    """The number of a value ("1,234.5", "12,5", "-0.3"), or None for a text that is not a number."""
+    text = text.strip().replace("−", "-")
+    if _THOUSANDS.fullmatch(text.lstrip("-")):
+        text = text.replace(",", "")
+    elif re.fullmatch(r"-?\d+,\d+", text):
+        text = text.replace(",", ".")
+    if not re.fullmatch(r"-?\d+(?:\.\d+)?", text):
+        return None
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        return None
+
+
+def pool_records(records: Sequence[CellRecord]) -> list[CellRecord]:
+    """One summary record of the specimen records of each group (docs/annotation.md section 6).
+
+    The records of single specimens with the same fields (taxon, trait, sex, life stage, locality and
+    the other fields) become one record: the mean and the sample SD (n - 1), rounded to the decimals
+    of the specimen values (as in the delivered samples), the minimum and the maximum as the cells
+    write them, and n. The record gets the warning "calculated from n specimen values", and its
+    evidence is all the specimen cells. A group of one specimen stays as it is, and also a group
+    with a range, a dispersion, an n that is not 1 or a value that is not a number.
+    """
+    groups: dict[tuple[tuple[str, str], ...], list[CellRecord]] = {}
+    for rec in records:
+        key = tuple(sorted((k, v) for k, v in rec.record.items() if k not in _SPECIMEN_NUMBERS))
+        groups.setdefault(key, []).append(rec)
+    out: list[CellRecord] = []
+    for key, members in groups.items():
+        numbers = [_decimal(m.record.get("verbatimTraitValue", "")) for m in members]
+        values = [n for n in numbers if n is not None]
+        poolable = (
+            len(members) > 1
+            and len(values) == len(members)
+            and all(m.record.get("individualCount", "1") == "1" for m in members)
+            and not any(column in dict(key) for column in _SUMMARY_FIELDS)
+        )
+        if not poolable:
+            out.extend(members)
+            continue
+        places = max(-int(v.as_tuple().exponent) for v in values)
+        step = Decimal(1).scaleb(-places)
+        texts = [m.record["verbatimTraitValue"] for m in members]
+        record = dict(key)
+        record.update(
+            {
+                "verbatimTraitValue": str(statistics.mean(values).quantize(step, rounding=ROUND_HALF_UP)),
+                "dispersion": str(statistics.stdev(values).quantize(step, rounding=ROUND_HALF_UP)),
+                "statisticalMethod": "SD",
+                "measurementValue_min": min(zip(values, texts, strict=True))[1],
+                "measurementValue_max": max(zip(values, texts, strict=True))[1],
+                "individualCount": str(len(members)),
+                "warnings": f"calculated from {len(members)} specimen values",
+            }
+        )
+        cells = tuple(cell for m in members for cell in m.cells)
+        out.append(
+            CellRecord(record, members[0].table, members[0].page, cells, " | ".join(m.text for m in members))
+        )
     return out
 
 

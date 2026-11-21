@@ -303,16 +303,17 @@ def tables_to_map(doc: Document) -> list[Table]:
     return [t for t in doc.tables if t.grid and not t.block.back_matter]
 
 
-def result_records(mapping: TableMapping, table: Table) -> list[dict[str, Any]]:
-    """The records of a mapping, with the rank by rule and the evidence of each record."""
+def result_records(mapping: TableMapping, table: Table, *, verbatim: bool = False) -> list[dict[str, Any]]:
+    """The records of a mapping, with the rank by rule and the evidence of each record. verbatim: the
+    fields as the article writes them (tables.expand)."""
     from .postprocess import infer_taxon_rank
     from .tables import expand
 
     out = []
-    for rec in expand(mapping, table).records:
+    for rec in expand(mapping, table, verbatim=verbatim).records:
         record = dict(rec.record)
-        if record.get("verbatimScientificName"):
-            record["taxonRank"] = infer_taxon_rank(record["verbatimScientificName"])
+        if name := record.get("scientificName") or record.get("verbatimScientificName"):
+            record["taxonRank"] = infer_taxon_rank(name)
         out.append(
             {"record": record, "table": rec.table, "page": rec.page, "cells": rec.cells, "text": rec.text}
         )

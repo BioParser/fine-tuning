@@ -469,3 +469,66 @@ def test_table_text() -> None:
     text = table_text(SUBROWS)
     assert text.splitlines()[0] == "   | c0 | c1 | c2"
     assert text.splitlines()[2] == "r1 | FA | mean | 40.1"
+
+
+SPECIMENS = make_table(
+    "<table><tr><td></td><td>MZUSP 1</td><td>MZUSP 2</td><td>MZUSP 3</td><td>MZUSP 4</td></tr>"
+    "<tr><td>Sex</td><td>♂</td><td>♂</td><td>♀</td><td>♂</td></tr>"
+    "<tr><td>FA</td><td>40.1</td><td>41.3</td><td>39.0</td><td>40.6</td></tr>"
+    "<tr><td>GLS</td><td>15.20</td><td>15.62</td><td>14.9</td><td>—</td></tr></table>"
+)
+SPECIMEN_MAPPING: dict[str, Any] = {
+    "table": "T1",
+    "pool": True,
+    "fields": {"taxon": "M. ater", "sciname": "Myotis ater", "n": "1", "unit": "mm"},
+    "groups": [{"lines": [1, 4], "from": {"sex": 1}}],
+    "traits": [{"index": 2, "trait": "FA", "traitname": "forearm length"}, {"index": 3, "trait": "GLS"}],
+}
+
+
+def test_pool_gives_one_summary_of_the_specimens_of_each_group() -> None:
+    out = expand(mapping_from_json(SPECIMEN_MAPPING), SPECIMENS, verbatim=True)
+    records = {(r.record["verbatimTraitName"], r.record["sex"]): r for r in out.records}
+    assert sorted(records) == [("FA", "female"), ("FA", "male"), ("GLS", "female"), ("GLS", "male")]
+    fa = records[("FA", "male")]
+    assert fa.record == {
+        "verbatimScientificName": "M. ater",
+        "scientificName": "Myotis ater",
+        "verbatimTraitName": "FA",
+        "traitName": "forearm length",
+        "verbatimTraitUnit": "mm",
+        "sex": "male",
+        "verbatimTraitValue": "40.7",  # The mean of 40.1, 41.3 and 40.6, with the decimals of the values
+        "dispersion": "0.6",  # The sample SD (n - 1)
+        "statisticalMethod": "SD",
+        "measurementValue_min": "40.1",
+        "measurementValue_max": "41.3",
+        "individualCount": "3",
+        "warnings": "calculated from 3 specimen values",
+    }
+    assert fa.cells == ((2, 1), (2, 2), (2, 4)) and fa.text == "40.1 | 41.3 | 40.6"
+    gls = records[("GLS", "male")].record  # The empty cell of MZUSP 4 is not a specimen value
+    assert (gls["verbatimTraitValue"], gls["dispersion"], gls["individualCount"]) == ("15.41", "0.30", "2")
+    one = records[("FA", "female")].record  # One specimen: its value, without a warning
+    assert (one["verbatimTraitValue"], one["individualCount"], "warnings" in one) == ("39.0", "1", False)
+
+
+def test_the_client_form_and_groups_that_are_not_specimens() -> None:
+    client = expand(mapping_from_json({**SPECIMEN_MAPPING, "pool": False}), SPECIMENS)
+    assert len(client.records) == 7 and {r.record["sex"] for r in client.records} == {"Male", "Female"}
+    two = {**SPECIMEN_MAPPING, "fields": {**SPECIMEN_MAPPING["fields"], "n": "2"}}  # Not single specimens
+    assert len(expand(mapping_from_json(two), SPECIMENS, verbatim=True).records) == 7
+    words = {**SPECIMEN_MAPPING, "groups": [{"lines": [1, 4], "sex": "females"}]}
+    verbatim = expand(mapping_from_json(words), SPECIMENS, verbatim=True).records
+    assert {r.record["sex"] for r in verbatim} == {"females"}  # As the article writes it
+    assert {r.record["sex"] for r in expand(mapping_from_json(words), SPECIMENS).records} == {"Female"}
+
+
+def test_pool_and_the_accepted_names_in_json() -> None:
+    mapping = mapping_from_json(SPECIMEN_MAPPING)
+    data = mapping_to_json(mapping)
+    assert data["pool"] is True and data["traits"][0]["traitname"] == "forearm length"
+    assert mapping_from_json(data) == mapping
+    assert "pool" not in mapping_to_json(mapping_from_json({**SPECIMEN_MAPPING, "pool": False}))
+    with pytest.raises(MappingError, match="pool must be"):
+        mapping_from_json({**SPECIMEN_MAPPING, "pool": "yes"})
