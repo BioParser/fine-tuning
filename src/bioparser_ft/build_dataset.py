@@ -53,8 +53,8 @@ from typing import Any
 from .augment import METHODS as AUGMENT_METHODS
 from .augment import Article, simulate
 from .blocks import DEFAULT_BLOCK_CHARS, LabelledBlocks, block_glossary, has_table, label_blocks
-from .coverage import label_coverage, numbers_in, row_support
-from .linking import Pair, link
+from .coverage import Coverage, label_coverage, numbers_in, row_support
+from .linking import LinkResult, Pair, link
 from .markdown import clean_markdown
 from .rowformat import to_model_text, traits_text
 from .schema import (
@@ -159,6 +159,134 @@ def _dedupe(records: list[Record]) -> tuple[list[Record], int]:
 
 
 @dataclass
+class SourceArticle:
+    """One article: a parsed PDF and the TSV files of its labels (step 1 of the build)."""
+
+    pair: Pair
+    raw_markdown: str | None  # None if the parsed file cannot be read
+    markdown: str  # The clean text (markdown.clean_markdown), "" if the file cannot be read
+    error: str = ""
+
+    @property
+    def id(self) -> str:
+        return self.pair.markdown.key
+
+
+@dataclass
+class Pairing:
+    articles: list[SourceArticle]
+    linked: LinkResult
+    unmatched: list[Path]  # The TSV files without a parsed PDF
+    joined: list[str]  # The messages of join_by_citation
+    same_text: list[str]  # Parsed files with the same text as another file (one PDF under two names)
+    suggestions: dict[str, str]
+    manifest: Path | None  # The manifest that the pairing used
+
+
+def pair_articles(tsv_dir: Path, markdown_dir: Path, manifest: Path | None = None) -> Pairing:
+    """Step 1 of the build: pair the TSV files with the parsed PDFs, and read the parsed files.
+
+    Without a manifest, the function uses manifest.tsv next to the TSV folder if it is there.
+    """
+    if manifest is None:
+        # The fetch command writes fine_tuning_data/manifest.tsv. Use it when it is there.
+        default = tsv_dir.parent / "manifest.tsv"
+        manifest = default if default.is_file() else None
+    linked = link(tsv_dir, markdown_dir, manifest)
+    unmatched, joined = join_by_citation(linked.pairs, linked.unmatched_tsv)
+    used_markdown = {p.markdown.path.name for p in linked.pairs}
+    # A suggestion for a parsed file that has its own TSV files is a different article: those files
+    # have a different citation, else join_by_citation added the TSV file.
+    suggestions = {
+        tsv: md
+        for tsv, md in linked.suggestions.items()
+        if tsv in {p.name for p in unmatched} and md not in used_markdown
+    }
+
+    # Read the parsed files. Two files with the same text are one PDF under two names: one article.
+    articles: list[SourceArticle] = []
+    first_with_text: dict[str, Pair] = {}
+    same_text: list[str] = []
+    # The shortest name is the name of the article, as for the PDF files (fetch.citations.group_papers)
+    for pair in sorted(linked.pairs, key=lambda p: (len(p.markdown.key), p.markdown.key)):
+        try:
+            raw = pair.markdown.read_text()
+        except (OSError, ValueError) as exc:
+            articles.append(SourceArticle(pair, None, "", str(exc)))
+            continue
+        markdown = clean_markdown(raw)  # Clean one time: the model input, the coverage check and the report
+        first = first_with_text.setdefault(hashlib.sha256(markdown.encode()).hexdigest(), pair)
+        if first is not pair:
+            first.tsv_paths.extend(pair.tsv_paths)
+            _sort_tsvs(first.tsv_paths)
+            same_text.append(f"{pair.markdown.path.name} has the same text as {first.markdown.path.name}")
+            continue
+        articles.append(SourceArticle(pair, raw, markdown))
+    return Pairing(articles, linked, unmatched, joined, same_text, suggestions, manifest)
+
+
+def read_article_records(article: SourceArticle, min_coverage: float, warnings: list[str]) -> list[Record]:
+    """Step 2 of the build: read the TSV files of an article. Add the problems to warnings.
+
+    In an article with more TSV files, each file has its own coverage check. For example, one file
+    has the values of the PDF and the other file has the values of a data set.
+    """
+    tables: list[tuple[Path, list[Record]]] = []
+    for tsv in article.pair.tsv_paths:
+        try:
+            table = read_ets_tsv(tsv)
+        except ValueError as exc:
+            warnings.append(str(exc))
+            continue
+        tables.append((tsv, table.records))
+        warnings += [f"{tsv.name}: {w}" for w in table.warnings]
+    if article.raw_markdown is not None and len(tables) > 1:
+        kept_tables = []
+        for tsv, recs in tables:
+            c = label_coverage(article.markdown, recs)
+            judged = c.value_ratio is not None and c.values_total >= MIN_VALUES_TO_JUDGE
+            if judged and c.value_ratio is not None and c.value_ratio < min_coverage:
+                warnings.append(f"{tsv.name}: value coverage {c.value_ratio:.0%}: rows not used")
+                continue
+            kept_tables.append((tsv, recs))
+        tables = kept_tables or tables  # No file passes: the article check excludes the article
+    return [rec for _, recs in tables for rec in recs]
+
+
+def unique_article_rows(records: list[Record], warnings: list[str]) -> tuple[list[Record], int]:
+    """Step 2 of the build: use one citation for the article, and remove the duplicate rows.
+
+    TSV files with different citations come together only through the manifest or a parsed file
+    with the same text. The citation of most rows is used. Returns the rows and the number of
+    duplicate rows.
+    """
+    citations = Counter(r["references"] for r in records if r["references"])
+    if len(citations) > 1:
+        citation = citations.most_common(1)[0][0]
+        warnings.append(f"{len(citations)} citations for one article: the citation of most rows is used")
+        for rec in records:
+            rec["references"] = citation
+    return _dedupe(records)
+
+
+def exclusion_reason(
+    records: Sequence[Record], cov: Coverage, min_coverage: float, min_name_coverage: float
+) -> str | None:
+    """Step 3 of the build: the reason to exclude an article, or None. cov is label_coverage of its rows."""
+    if not records:
+        return "no label rows"
+    if cov.value_ratio is not None and cov.values_total >= MIN_VALUES_TO_JUDGE:
+        if cov.value_ratio < min_coverage:
+            return f"value coverage {cov.value_ratio:.0%} < {min_coverage:.0%}"
+        return None
+    # Names are a weaker signal (curators may update taxonomy), so they decide only
+    # when there are too few numbers to judge.
+    if cov.name_ratio is not None and cov.name_ratio < min_name_coverage:
+        return f"name coverage {cov.name_ratio:.0%} < {min_name_coverage:.0%}"
+    return None
+
+
+@dataclass
 class ExampleInfo:
     id: str
     split: str | None
@@ -219,40 +347,10 @@ def build(
             "simulated examples (augment_factor) are not available with two_step, glossary, "
             "keep_unsupported_rows or keep_all_cells"
         )
-    if manifest is None:
-        # The fetch command writes fine_tuning_data/manifest.tsv. Use it when it is there.
-        default = tsv_dir.parent / "manifest.tsv"
-        manifest = default if default.is_file() else None
-    linked = link(tsv_dir, markdown_dir, manifest)
-    unmatched, joined = join_by_citation(linked.pairs, linked.unmatched_tsv)
-    used_markdown = {p.markdown.path.name for p in linked.pairs}
-    # A suggestion for a parsed file that has its own TSV files is a different article: those files
-    # have a different citation, else join_by_citation added the TSV file.
-    suggestions = {
-        tsv: md
-        for tsv, md in linked.suggestions.items()
-        if tsv in {p.name for p in unmatched} and md not in used_markdown
-    }
-
-    # Read the parsed files. Two files with the same text are one PDF under two names: one article.
-    articles: list[tuple[Pair, str | None, str, str]] = []  # pair, raw text, clean text, error
-    first_with_text: dict[str, Pair] = {}
-    same_text: list[str] = []
-    # The shortest name is the name of the article, as for the PDF files (fetch.citations.group_papers)
-    for pair in sorted(linked.pairs, key=lambda p: (len(p.markdown.key), p.markdown.key)):
-        try:
-            raw = pair.markdown.read_text()
-        except (OSError, ValueError) as exc:
-            articles.append((pair, None, "", str(exc)))
-            continue
-        markdown = clean_markdown(raw)  # Clean one time: the model input, the coverage check and the report
-        first = first_with_text.setdefault(hashlib.sha256(markdown.encode()).hexdigest(), pair)
-        if first is not pair:
-            first.tsv_paths.extend(pair.tsv_paths)
-            _sort_tsvs(first.tsv_paths)
-            same_text.append(f"{pair.markdown.path.name} has the same text as {first.markdown.path.name}")
-            continue
-        articles.append((pair, raw, markdown, ""))
+    pairing = pair_articles(tsv_dir, markdown_dir, manifest)
+    manifest = pairing.manifest
+    linked, unmatched, joined = pairing.linked, pairing.unmatched, pairing.joined
+    suggestions, same_text = pairing.suggestions, pairing.same_text
 
     infos: list[ExampleInfo] = []
     rows_by_split: dict[str, list[dict[str, Any]]] = {s: [] for s in SPLITS}
@@ -299,30 +397,15 @@ def build(
             ),
         }
 
-    for pair, raw_markdown, markdown, error in articles:
+    for article in pairing.articles:
+        pair, raw_markdown, markdown, error = (
+            article.pair,
+            article.raw_markdown,
+            article.markdown,
+            article.error,
+        )
         warnings: list[str] = []
-        tables: list[tuple[Path, list[Record]]] = []
-        for tsv in pair.tsv_paths:
-            try:
-                table = read_ets_tsv(tsv)
-            except ValueError as exc:
-                warnings.append(str(exc))
-                continue
-            tables.append((tsv, table.records))
-            warnings += [f"{tsv.name}: {w}" for w in table.warnings]
-        if raw_markdown is not None and len(tables) > 1:
-            # In an article with more TSV files, each file has its own coverage check. For example,
-            # one file has the values of the PDF and the other file has the values of a data set.
-            kept_tables = []
-            for tsv, recs in tables:
-                c = label_coverage(markdown, recs)
-                judged = c.value_ratio is not None and c.values_total >= MIN_VALUES_TO_JUDGE
-                if judged and c.value_ratio is not None and c.value_ratio < min_coverage:
-                    warnings.append(f"{tsv.name}: value coverage {c.value_ratio:.0%}: rows not used")
-                    continue
-                kept_tables.append((tsv, recs))
-            tables = kept_tables or tables  # No file passes: the article check below excludes the article
-        records = [rec for _, recs in tables for rec in recs]
+        records = read_article_records(article, min_coverage, warnings)
 
         example_id = pair.markdown.key
         if raw_markdown is None:
@@ -343,27 +426,10 @@ def build(
                 )
             )
             continue
-        # One article has one citation. TSV files with different citations come together only
-        # through the manifest or a parsed file with the same text. The citation of most rows is used.
-        citations = Counter(r["references"] for r in records if r["references"])
-        if len(citations) > 1:
-            citation = citations.most_common(1)[0][0]
-            warnings.append(f"{len(citations)} citations for one article: the citation of most rows is used")
-            for rec in records:
-                rec["references"] = citation
-        records, duplicate_rows = _dedupe(records)
+        records, duplicate_rows = unique_article_rows(records, warnings)
 
         cov = label_coverage(markdown, records)
-        reason = None
-        if not records:
-            reason = "no label rows"
-        elif cov.value_ratio is not None and cov.values_total >= MIN_VALUES_TO_JUDGE:
-            if cov.value_ratio < min_coverage:
-                reason = f"value coverage {cov.value_ratio:.0%} < {min_coverage:.0%}"
-        # Names are a weaker signal (curators may update taxonomy), so they decide only
-        # when there are too few numbers to judge.
-        elif cov.name_ratio is not None and cov.name_ratio < min_name_coverage:
-            reason = f"name coverage {cov.name_ratio:.0%} < {min_name_coverage:.0%}"
+        reason = exclusion_reason(records, cov, min_coverage, min_name_coverage)
 
         unsupported = partly = 0
         if reason is None:

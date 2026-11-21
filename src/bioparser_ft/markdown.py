@@ -61,13 +61,31 @@ _MAX_ENTRY_CHARS = 1_000
 _KEEP_FROM = re.compile(r"<table|(?:appendix|table|supplementary)\b", re.IGNORECASE)
 
 
+def section_key(title: str) -> str:
+    """Return the normalized form of a section title: no numbering, lower case, single spaces."""
+    name = _NUMBERING.sub("", title.strip(" *_"), count=1)
+    return " ".join(name.casefold().rstrip(" .:*_").split())
+
+
+def is_back_matter(title: str) -> bool:
+    """Return True for the title of a section without trait data (references, funding and others)."""
+    return _BACK_MATTER.fullmatch(section_key(title)) is not None
+
+
+def ends_back_matter(text: str) -> bool:
+    """Return True if a line or a block after a back-matter title starts the article text again.
+
+    Examples: a table, or "APPENDIX 1. List of ..." after the references.
+    """
+    return _KEEP_FROM.match(text) is not None
+
+
 def _section_name(line: str) -> str | None:
     """Return the normalized title of a heading line, or None for a line that is not a heading."""
     m = _HEADING.fullmatch(line)
     if m is None:
         return None
-    name = _NUMBERING.sub("", m.group(1).strip(" *_"), count=1)
-    return " ".join(name.casefold().rstrip(" .:*_").split())
+    return section_key(m.group(1))
 
 
 def remove_back_matter(text: str) -> str:
@@ -78,7 +96,7 @@ def remove_back_matter(text: str) -> str:
         name = _section_name(line)
         if name is not None:
             removing = _BACK_MATTER.fullmatch(name) is not None
-        elif removing and _KEEP_FROM.match(line):
+        elif removing and ends_back_matter(line):
             removing = False
         if not removing:
             kept.append(line)

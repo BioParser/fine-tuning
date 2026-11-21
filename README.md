@@ -288,6 +288,24 @@ recipe can give different trait-name forms on the same block, and value F1 is se
 form (a block with 200 rows can go from 0.7 to 0). To compare two training recipes, use the folds
 (`--folds 5 --fold i`) and look at each fold, or train each recipe with more than one seed.
 
+### Evidence links
+
+`bioparser-evidence` links each label row to its evidence in the parsed PDF: the cells of a table
+or a sentence, with the page and the section. It reads `structured_content.json` of the MinerU zip
+files (`document.py`: the blocks, and the tables as grids of cells with the merged cells expanded).
+
+```bash
+uv run bioparser-evidence --out-dir outputs/evidence
+```
+
+The command writes `links.jsonl` (one line for each label row) and `report.json`. Both files
+contain client data: keep them in `outputs/`. The rules are the rules of the builder: the values of
+a row are its decimals and its integers of 10 or more. If more places have the values, the taxon on
+the same line (row, column header or sentence) decides, then all the values, then the trait name.
+
+On the v10 data, the links find 97.9% of the 12,292 rows that the builder keeps (with a value), and
+92.3% with all their values. Of the rows of the 104 used articles, 85% are in tables and 8% in text.
+
 ## Output format
 
 The files `src/bioparser_ft/schema.py` and `src/bioparser_ft/rowformat.py` set the output format.
@@ -519,7 +537,7 @@ uv run pytest
 Run the tests with the client files:
 
 ```bash
-BIOPARSER_ETS_DIR=fine_tuning_data/ets_tsv uv run pytest tests/test_real_data.py -s
+BIOPARSER_ETS_DIR=fine_tuning_data/ets_tsv BIOPARSER_PARSED_DIR=fine_tuning_data/parsed uv run pytest
 ```
 
 Install the Git hooks one time:

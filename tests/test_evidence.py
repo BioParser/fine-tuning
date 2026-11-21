@@ -1,0 +1,232 @@
+"""The evidence links (evidence.py): each label row to its cells or sentence in the document model."""
+
+from __future__ import annotations
+
+import json
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from conftest import paper_a_markdown, paper_a_rows, write_ets
+
+from bioparser_ft.document import build_document
+from bioparser_ft.evidence import (
+    article_kind,
+    header_rows,
+    index_document,
+    is_number_cell,
+    link_articles,
+    link_row,
+    link_rows,
+    name_form,
+    report,
+    trait_in,
+    trait_parts,
+    value_kind,
+    write_links,
+)
+
+
+def block(kind: str, content: str = "", **extra: Any) -> dict[str, Any]:
+    return {"type": kind, "bbox": [0.1, 0.2, 0.9, 0.3], "content": content, **extra}
+
+
+def table(html: str, caption: str = "") -> dict[str, Any]:
+    captions = [{"bbox": [0, 0, 1, 1], "content": caption}] if caption else []
+    return block("table", html, captions=captions, footnotes=[])
+
+
+def doc_of(*blocks: dict[str, Any]) -> Any:
+    return build_document({"pages": [{"page_idx": "0", "blocks": list(blocks)}]}, "x")
+
+
+def row(**cells: str) -> dict[str, str]:
+    base = {"verbatimScientificName": "Myotis ater", "verbatimTraitName": "Forearm length (FA)"}
+    return {**base, **cells}
+
+
+ROWS_TABLE = (
+    "<table><tr><td>Species</td><td>FA (mm)</td><td>SD</td><td>Diet</td></tr>"
+    "<tr><td>Myotis ater</td><td>40.1</td><td>1.2</td><td>Insectivore</td></tr>"
+    "<tr><td>Myotis nigra</td><td>40.1</td><td>1.5</td><td>No</td></tr></table>"
+)
+COLUMNS_TABLE = (
+    "<table><tr><td></td><td>Myotis ater</td><td>Myotis nigra</td></tr>"
+    "<tr><td>FA</td><td>40.1 ± 1.2 (38.0-42.3)</td><td>41.5 ± 1.1 (39.9-43.0)</td></tr>"
+    "<tr><td>GLS</td><td>15.2 ± 0.4</td><td>15.9 ± 0.3</td></tr></table>"
+)
+SUBROWS_TABLE = (
+    "<table><tr><td>Trait</td><td></td><td>Myotis ater</td></tr>"
+    "<tr><td>FA</td><td>mean</td><td>40.1</td></tr>"
+    "<tr><td></td><td>SD</td><td>1.2</td></tr>"
+    "<tr><td>GLS</td><td>mean</td><td>15.2</td></tr></table>"
+)
+
+
+def test_number_cells_and_header_rows() -> None:
+    assert is_number_cell("40.1 ± 1.2") and is_number_cell("n = 5") and is_number_cell("41.3^a")
+    assert not is_number_cell("Males (n = 5)") and not is_number_cell("FA (mm)")
+    doc = doc_of(table(ROWS_TABLE))
+    assert header_rows(doc.tables[0]) == 1
+
+
+def test_values_in_the_cells_of_one_row() -> None:
+    doc = doc_of(block("paragraph_title", "Results"), table(ROWS_TABLE, "Table 1. Bats."))
+    ev = link_rows(doc, [row(verbatimTraitValue="40.1", dispersion="1.2")])[0]
+    assert (ev.kind, ev.values, ev.taxon, ev.trait, ev.table) == ("table", "all", "line", True, "T1")
+    assert ev.cells == ((1, 1), (1, 2)) and ev.quote == "40.1 | 1.2"
+    assert (ev.page, ev.section, ev.header, ev.row_label) == (
+        1,
+        "Results",
+        "FA (mm)",
+        "Myotis ater Insectivore",
+    )
+
+
+def test_the_taxon_decides_between_rows_with_the_same_value() -> None:
+    doc = doc_of(table(ROWS_TABLE))
+    ev = link_rows(doc, [row(verbatimScientificName="Myotis nigra", verbatimTraitValue="40.1")])[0]
+    assert ev.cells == ((2, 1),) and ev.taxon == "line"
+
+
+def test_taxa_in_the_columns() -> None:
+    doc = doc_of(table(COLUMNS_TABLE))
+    rec = row(
+        verbatimScientificName="Myotis nigra",
+        verbatimTraitValue="41.5",
+        dispersion="1.1",
+        measurementValue_min="39.9",
+        measurementValue_max="43.0",
+    )
+    ev = link_rows(doc, [rec])[0]
+    assert (ev.cells, ev.values, ev.taxon, ev.trait) == (((1, 2),), "all", "line", True)
+    assert ev.header == "Myotis nigra" and ev.row_label == "FA"
+
+
+def test_values_under_each_other_in_one_column() -> None:
+    doc = doc_of(table(SUBROWS_TABLE))
+    ev = link_rows(doc, [row(verbatimTraitValue="40.1", dispersion="1.2")])[0]
+    assert (ev.kind, ev.values, ev.cells, ev.taxon) == ("table", "all", ((1, 2), (2, 2)), "line")
+
+
+def test_values_in_a_sentence() -> None:
+    doc = doc_of(
+        block("text", "We caught bats in 2019. The forearm length of M. ater was 40.1 ± 1.2 mm (n = 12)."),
+    )
+    ev = link_rows(doc, [row(verbatimTraitValue="40.1", dispersion="1.2", individualCount="12")])[0]
+    assert (ev.kind, ev.values, ev.taxon, ev.trait) == ("text", "all", "line", True)
+    assert ev.quote.startswith("The forearm length of M. ater")
+
+
+def test_some_values_and_no_values() -> None:
+    doc = doc_of(table(ROWS_TABLE))
+    some = link_rows(doc, [row(verbatimTraitValue="40.1", dispersion="9.9")])[0]
+    assert some.values == "some"
+    none = link_rows(doc, [row(verbatimTraitValue="77.7")])[0]
+    assert (none.kind, none.reason) == ("none", "values not in the PDF")
+    count_only = link_rows(doc, [row(individualCount="12")])[0]
+    assert (count_only.kind, count_only.reason) == ("none", "no value")
+
+
+def test_text_values_need_their_taxon_on_the_line() -> None:
+    doc = doc_of(table(ROWS_TABLE))
+    index = index_document(doc)
+    diet = link_row(row(verbatimTraitName="Diet", verbatimTraitValue="Insectivore"), index)
+    assert (diet.kind, diet.cells, diet.taxon) == ("table", ((1, 3),), "line")
+    no = link_row(
+        row(verbatimScientificName="Myotis nigra", verbatimTraitName="Diet", verbatimTraitValue="No"), index
+    )
+    assert no.cells == ((2, 3),)
+    other = link_row(row(verbatimScientificName="Eptesicus fuscus", verbatimTraitValue="No"), index)
+    assert (other.kind, other.reason) == ("none", "text value not found")
+
+
+def test_the_reference_list_is_not_evidence() -> None:
+    doc = doc_of(
+        block("paragraph_title", "Literature Cited"),
+        block("ref_text", "Doe, J., 2020. Myotis ater forearm 40.1 mm. J. Mammal. 1, 1-2."),
+        block("text", "Myotis ater, forearm 40.1 mm (Doe 2020)."),
+    )
+    assert link_rows(doc, [row(verbatimTraitValue="40.1")])[0].kind == "none"
+    # A table after the reference list (an appendix) is article text again
+    doc = doc_of(block("paragraph_title", "References"), table(ROWS_TABLE))
+    assert link_rows(doc, [row(verbatimTraitValue="40.1")])[0].kind == "table"
+
+
+def test_trait_parts_and_matches() -> None:
+    assert trait_parts("Ear height - EH") == (frozenset({"eh"}), "ear height")
+    assert trait_parts("GLS: greatest length of skull (mm)") == (
+        frozenset({"gls"}),
+        "greatest length of skull",
+    )
+    assert trait_in({"verbatimTraitName": "Tr - Tragus"}, "Tr (mm)")
+    assert not trait_in({"verbatimTraitName": "Tr - Tragus"}, "HF (mm)")
+    assert trait_in({"verbatimTraitName": "greatest length of skull"}, "Greatest length of skull, mm")
+    assert not trait_in({"verbatimTraitName": "tail length (TL)"}, "Ear length")
+
+
+def test_value_kind_name_form_and_article_kind() -> None:
+    assert value_kind({"dispersion": "1"}) == "mean with dispersion"
+    assert value_kind({"measurementValue_min": "1", "measurementValue_max": "2"}) == "range"
+    assert value_kind({"verbatimTraitValue": "3.5"}) == "one number"
+    assert value_kind({"verbatimTraitValue": "Insectivore"}) == "category or text"
+    text = "Myotis ater is common. M. nigra is rare. Bats of the species fuscus."
+    words = set(text.casefold().replace(".", " ").split())
+    assert name_form({"verbatimScientificName": "Myotis ater"}, text, words) == "as-is"
+    assert name_form({"verbatimScientificName": "Myotis nigra"}, text, words) == "abbreviated genus"
+    assert (
+        name_form({"verbatimScientificName": "Eptesicus fuscus"}, text, words) == "other form (epithet found)"
+    )
+    assert name_form({"verbatimScientificName": "Mus musculus"}, text, words) == "not in the PDF"
+    own = {"associatedReferences": "Original study"}
+    assert article_kind([own, own, {"associatedReferences": "Smith 2001"}]) == "original study"
+    assert article_kind([own, {"associatedReferences": "Smith 2001"}, {}]) == "compilation"
+
+
+def paper_a_structured() -> dict[str, Any]:
+    html = (
+        "<table><tr><td>Species</td><td>FA</td><td>GLS/BAM</td><td>Mass</td></tr>"
+        "<tr><td>M. ater</td><td>37.42 ± 0.83 (36.5–39.1), n = 12</td><td>2.31</td><td></td></tr>"
+        "<tr><td>M. cf. muricola</td><td></td><td></td><td>5.85</td></tr></table>"
+    )
+    return {
+        "pages": [
+            {
+                "page_idx": "0",
+                "blocks": [
+                    block("doc_title", "Bats of Somewhere", level=1),
+                    block("text", "Myotis ater and Myotis cf. muricola were collected in Cave X."),
+                    table(html),
+                ],
+            }
+        ]
+    }
+
+
+def test_link_articles_report_and_links_file(tmp_path: Path) -> None:
+    ets = tmp_path / "ets_tsv"
+    ets.mkdir()
+    write_ets(ets / "ETS_Doe and Roe, 2020.tsv", paper_a_rows())
+    parsed = tmp_path / "parsed"
+    parsed.mkdir()
+    with zipfile.ZipFile(parsed / "Doe and Roe, 2020.zip", "w") as zf:
+        zf.writestr("markdown.md", paper_a_markdown())
+        zf.writestr("structured_content.json", json.dumps(paper_a_structured()))
+    articles = link_articles(ets, parsed)
+    assert len(articles) == 1
+    a = articles[0]
+    assert a.excluded is None and a.kind == "original study" and len(a.rows) == 3
+    assert [e.kind for e in a.evidence] == ["table", "table", "table"]
+    assert a.evidence[0].cells == ((1, 1),) and a.evidence[0].values == "all"
+    assert a.evidence[2].quote == "5.85"
+    assert len(a.builder_rows) == 3 and all(e.kind == "table" for e in a.builder_evidence)
+    result = report(articles)
+    assert result["gate"]["builder_rows_found"] == 1.0
+    assert result["per_article"][a.id]["found"] == 1.0
+    write_links(articles, tmp_path / "links.jsonl")
+    lines = [json.loads(line) for line in (tmp_path / "links.jsonl").read_text().splitlines()]
+    assert [line["row"] for line in lines] == [0, 1, 2]
+    assert (
+        lines[0]["evidence"]["table"] == "T1"
+        and lines[0]["record"]["verbatimScientificName"] == "Myotis ater"
+    )
