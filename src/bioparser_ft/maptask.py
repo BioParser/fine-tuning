@@ -320,6 +320,169 @@ def result_records(mapping: TableMapping, table: Table, *, verbatim: bool = Fals
     return out
 
 
+# Words of open nomenclature: they stay in a name, and the search for the full name skips them
+_QUALIFIERS = frozenset({"cf.", "aff.", "sp.", "spp.", "ssp.", "nov.", "nr."})
+_ABBREVIATED_WORD = re.compile(r"[A-Z][a-z]?\.|[a-z]\.")  # "M." "Ch." (a genus), "p." (a species)
+_NEW_NAME = re.compile(r"\s+(?:sp\.?\s*nov\.?|n\.\s*sp\.?|sp\.\s*n\.)$", re.IGNORECASE)
+
+
+def accepted_name(verbatim: str, text: str) -> str:
+    """scientificName for a verbatim name: each abbreviated word in full ("M. ater" -> "Myotis ater"),
+    from the full form that the text of the article writes. "" if the text has no full form of a word,
+    or more than one. A new name loses "sp. nov."; other words of open nomenclature stay ("cf.")."""
+    words = verbatim.split()
+    out = list(words)
+    for i, word in enumerate(words):
+        if not _ABBREVIATED_WORD.fullmatch(word):
+            continue
+        stem = re.escape(word[:-1])
+        after = next((w for w in words[i + 1 :] if w.casefold() not in _QUALIFIERS), "")
+        skip = r"(?:(?:cf|aff)\.\s+)?"
+        found: set[str] = set()
+        if after and not _ABBREVIATED_WORD.fullmatch(after):
+            found = {m.group(1) for m in re.finditer(rf"\b({stem}[a-z]+)\s+{skip}{re.escape(after)}\b", text)}
+        if not found and after:  # The next word is abbreviated too ("Ch. p. hilgerti"), or not in the text
+            found = {
+                m.group(1)
+                for m in re.finditer(
+                    rf"\b({stem}[a-z]+)\s+{skip}{re.escape(after.rstrip('.'))}[a-z]*\b", text
+                )
+            }
+        if not found and i > 0:  # A species after its genus: "Chlorocebus p." -> "Chlorocebus pygerythrus"
+            found = {m.group(1) for m in re.finditer(rf"\b{re.escape(out[i - 1])}\s+({stem}[a-z]+)\b", text)}
+        if len(found) != 1:
+            return ""
+        out[i] = found.pop()
+    return _NEW_NAME.sub("", " ".join(out))
+
+
+# Words before a name that are not part of it: "we measured the forearm length (FA)", "by subtracting
+# the tail length (TL)". Words of a name can be prepositions too: "distance from P4 to M3".
+_VERB_WORDS = frozenset(
+    {"we", "measured", "measure", "measuring", "measurements", "were", "was", "are", "is", "as"}
+    | {"include", "included", "includes", "including", "following", "taken", "recorded", "estimated"}
+    | {"estimate", "subtracting", "subtracted", "calculated", "calculating", "obtained", "using", "used"}
+    | {"defined", "named", "called"}
+)
+_LEAD_WORDS = frozenset({"the", "a", "an", "and", "or", "of", "from", "by", "with", "also", "to", "in"})
+_MEASUREMENT_WORD = re.compile(
+    r"(?i)length|breadth|width|height|depth|mass|weight|diameter|distance|span|frequency|duration"
+)
+_DIGITS = "0123456789"
+
+
+def _trim_name(phrase: str) -> str:
+    words = phrase.split()
+    cut = max((i + 1 for i, w in enumerate(words) if w.casefold() in _VERB_WORDS), default=0)
+    words = words[cut:]
+    while words and words[0].casefold() in _LEAD_WORDS:
+        words = words[1:]
+    return " ".join(words)
+
+
+def _label_pattern(label: str) -> str:
+    """The regex of a label in the text: all dashes match, and "³" matches "3" and "^3"."""
+    out = []
+    for ch in label:
+        if ch in "-–—−":
+            out.append("[-–—−]")
+        elif ch in "⁰¹²³⁴⁵⁶⁷⁸⁹":
+            digit = _DIGITS["⁰¹²³⁴⁵⁶⁷⁸⁹".index(ch)]
+            out.append(rf"(?:\^?{digit}|{ch})")
+        elif ch in "₀₁₂₃₄₅₆₇₈₉":
+            digit = _DIGITS["₀₁₂₃₄₅₆₇₈₉".index(ch)]
+            out.append(rf"(?:_?{digit}|{ch})")
+        else:
+            out.append(re.escape(ch))
+    return "".join(out)
+
+
+def defined_trait_name(label: str, text: str) -> str:
+    """traitName for a verbatim trait name: the name that the article defines for the label ("FA =
+    forearm length", "FA, forearm length;", "HB (head and body length)", "forearm length (FA)"),
+    else the label if it is a full name ("Body weight"), else "".
+
+    Of the definitions in the text, a definition of a list ("FA = ...") comes first, then a name with a
+    measurement word (length, breadth, mass, ...), then the first one.
+    """
+    if not label:
+        return ""
+    lab = _label_pattern(label)
+    candidates: list[tuple[int, int, str]] = []  # (rank, position, name)
+    patterns = (
+        (0, rf"(?<![A-Za-z0-9]){lab}\s*[=:]\s*([A-Za-z][^;.\n(),]*)"),
+        (0, rf"(?:^|[;\n.(]\s*|,\s+)(?<![A-Za-z0-9]){lab}\s*(?:–|—|-|,)\s*([A-Za-z][^;.\n(),]*)"),
+        (1, rf"(?<![A-Za-z0-9]){lab}\s*\(\s*([a-z][^)]{{2,60}})\)"),
+        (1, rf"([A-Za-z][A-Za-z\- ]{{2,80}}?)\s*\(\s*{lab}\s*\)"),
+    )
+    for rank, pattern in patterns:
+        for match in re.finditer(pattern, text):
+            name = _trim_name(match.group(1))
+            if name and not is_abbreviation(name.split()[0]):
+                measured = 0 if _MEASUREMENT_WORD.search(name) else 2
+                candidates.append((rank + measured, match.start(), name))
+    if candidates:
+        return min(candidates)[2]
+    if not is_abbreviation(label.split()[0]) and re.search(r"[a-z]{3}", label):
+        return label
+    return ""
+
+
+def article_text(doc: Document) -> str:
+    """The text in which the derived fields look for names and definitions: the body, the captions,
+    the footnotes and the cells of the tables."""
+    parts = [b.text for b in doc.body()]
+    for table in doc.tables:
+        parts += [table.caption, *table.footnotes, *(c.text for c in table.cells())]
+    return "\n".join(p for p in parts if p)
+
+
+def derive_fields(items: Sequence[dict[str, Any]], text: str) -> None:
+    """Add scientificName (accepted_name), its taxonRank, and traitName (defined_trait_name) to the
+    records that do not have them. text: article_text of the document."""
+    from .postprocess import infer_taxon_rank
+
+    names: dict[str, str] = {}
+    traits: dict[str, str] = {}
+    for item in items:
+        verbatim = item["record"].get("verbatimScientificName", "")
+        if verbatim and verbatim not in names:
+            names[verbatim] = accepted_name(verbatim, text)
+    # A second pass: the abbreviated words at the start of a resolved name ("Ch. p." of "Ch. p.
+    # hilgerti") have the same full words in the other names of the article ("Ch. p. pygerythrus")
+    prefixes: dict[tuple[str, ...], set[tuple[str, ...]]] = {}
+    for verbatim, name in names.items():
+        words, full = verbatim.split(), name.split()
+        k = 0
+        while k < min(len(words), len(full)) and _ABBREVIATED_WORD.fullmatch(words[k]):
+            k += 1
+            prefixes.setdefault(tuple(words[:k]), set()).add(tuple(full[:k]))
+    for verbatim, name in names.items():
+        words = verbatim.split()
+        for k in range(len(words), 0, -1):
+            known = prefixes.get(tuple(words[:k]), set())
+            if not name and len(known) == 1:
+                rest = " ".join([*next(iter(known)), *words[k:]])
+                names[verbatim] = (
+                    rest
+                    if not any(_ABBREVIATED_WORD.fullmatch(w) for w in words[k:])
+                    else accepted_name(rest, text)
+                )
+                break
+    for item in items:
+        record = item["record"]
+        verbatim = record.get("verbatimScientificName", "")
+        if verbatim and not record.get("scientificName") and names.get(verbatim):
+            record["scientificName"] = _NEW_NAME.sub("", names[verbatim])
+            record["taxonRank"] = infer_taxon_rank(record["scientificName"])
+        label = record.get("verbatimTraitName", "")
+        if label and not record.get("traitName"):
+            if label not in traits:
+                traits[label] = defined_trait_name(label, text)
+            if traits[label]:
+                record["traitName"] = traits[label]
+
+
 MAX_CHAIN_CALLS = 5  # Model calls for the continued tables of one chain without a mapping to continue
 
 

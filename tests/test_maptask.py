@@ -11,11 +11,15 @@ import pytest
 from bioparser_ft.document import build_document
 from bioparser_ft.maptask import (
     EXAMPLES,
+    accepted_name,
     continued_mapping,
+    defined_trait_name,
+    derive_fields,
     map_article,
     mapping_messages,
     parse_output,
     read_mapping,
+    result_records,
     table_message,
 )
 from bioparser_ft.tables import expand, mapping_from_json
@@ -233,3 +237,49 @@ def test_a_long_chain_without_a_mapping_stops() -> None:
     results = map_article(doc, generate)
     assert len(results) == 9 and len(calls) == 1 + MAX_CHAIN_CALLS
     assert results[-1].error.startswith("no mapping to continue")
+
+
+def test_accepted_name() -> None:
+    text = "We caught Myotis ater and Neacomys pictus. Chlorocebus aethiops and Chlorocebus pygerythrus live here."
+    assert accepted_name("M. ater", text) == "Myotis ater"
+    assert accepted_name("N. cf. pictus", text) == "Neacomys cf. pictus"  # Open nomenclature stays
+    assert accepted_name("Ch. p. hilgerti", text) == "Chlorocebus pygerythrus hilgerti"
+    assert accepted_name("Myotis nigricans sp. nov.", text) == "Myotis nigricans"
+    assert accepted_name("X. ater", text) == ""  # No full form in the text
+    assert accepted_name("M. ater", text + " Mormopterus ater is a name too.") == ""  # Two full forms
+
+
+def test_defined_trait_name() -> None:
+    text = (
+        "External measurements (including W: weight; HB, head and body length; FA – forearm length). "
+        "We measured the greatest length of skull (GLS) and the hindfoot length excluding the claw (HF)."
+    )
+    assert defined_trait_name("W", text) == "weight"
+    assert defined_trait_name("HB", text) == "head and body length"
+    assert defined_trait_name("FA", text) == "forearm length"
+    assert defined_trait_name("GLS", text) == "greatest length of skull"
+    assert defined_trait_name("HF", text) == "hindfoot length excluding the claw"
+    assert defined_trait_name("Body weight", text) == "Body weight"  # A full name
+    assert defined_trait_name("CBL", text) == ""  # Not defined
+
+
+def test_verbatim_records_get_the_label_and_the_derived_fields() -> None:
+    html = (
+        "<table><tr><td></td><td>M. ater</td></tr><tr><td>FA (mm)</td><td>40.1</td></tr>"
+        "<tr><td>CM<sup>3</sup>L</td><td>6.2</td></tr></table>"
+    )
+    table = build_document({"pages": [{"page_idx": "0", "blocks": [table_block(html)]}]}, "x").tables[0]
+    mapping = mapping_from_json(
+        {"table": "T1", "groups": [{"index": 1, "taxon": "M. ater"}], "traits": [{"index": 1}, {"index": 2}]}
+    )
+    items = result_records(mapping, table, verbatim=True)
+    assert [i["record"]["verbatimTraitName"] for i in items] == ["FA", "CM³L"]  # The labels, without the unit
+    derive_fields(items, "Myotis ater was caught. FA = forearm length.")
+    fa, cm = (i["record"] for i in items)
+    assert (fa["scientificName"], fa["taxonRank"], fa["traitName"]) == (
+        "Myotis ater",
+        "Species",
+        "forearm length",
+    )
+    assert "traitName" not in cm  # The article does not define it
+    assert "verbatimTraitName" not in result_records(mapping, table)[0]["record"]  # The client form: no label

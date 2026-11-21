@@ -99,6 +99,19 @@ ETS_CODES: Mapping[str, Mapping[str, str]] = {
 }
 
 
+_SUPERSCRIPTS = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+_SUBSCRIPTS = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
+_LABEL_UNIT = re.compile(r"\s*[\(\[]\s*(?:mm|cm|m|mg|g|kg|ml|Hz|kHz|ms|s|%|°C|N/m\S*)\s*[\)\]]\s*$")
+
+
+def plain_label(text: str) -> str:
+    """A label as the article writes it: "CM^3L" -> "CM³L", "CM_3L" -> "CM₃L" (document.inline_text
+    writes ^ and _), no footnote marks, and no unit at the end ("FA (mm)" -> "FA")."""
+    text = re.sub(r"\^(\d+)", lambda m: m.group(1).translate(_SUPERSCRIPTS), text)
+    text = re.sub(r"_(\d+)", lambda m: m.group(1).translate(_SUBSCRIPTS), text)
+    return _LABEL_UNIT.sub("", " ".join(_MARKS.sub("", text).split()))
+
+
 def verbatim_field(column: str, value: str) -> str:
     """The value as the article writes it. Only a code of a sex or a life stage becomes its ETS word."""
     value = " ".join(value.split())
@@ -478,6 +491,27 @@ def check_mapping(mapping: TableMapping, table: Table) -> None:
                 raise MappingError(f"the field {key!r} of group {g.index}: line {index} is not in {table.id}")
 
 
+_VALUE_TEXT = re.compile(r"[\d.,±()\[\]\s–—−-]*\d[\d.,±()\[\]\s–—−-]*")  # "12.5", "40 ± 2 (38-42)"
+
+
+def trait_label(mapping: TableMapping, table: Table, trait: TraitLine) -> str:
+    """The label of a trait line as the article writes it (plain_label): the last text of its line
+    before the first group line ("" if there is none)."""
+    index = trait.cells[0][0]
+    first = min((g.index for g in mapping.groups), default=0)
+    if mapping.traits_in == "rows":
+        texts = [table.text_at(index, c) for c in range(min(first, table.n_cols))]
+    else:
+        texts = [table.text_at(r, index) for r in range(min(first, table.n_rows))]
+    labels: list[str] = []
+    for text in texts:
+        if _VALUE_TEXT.fullmatch(text.strip()):
+            break  # A value: the header of the line ends before it
+        if label := plain_label(text):
+            labels.append(label)
+    return labels[-1] if labels else ""
+
+
 def _position(mapping: TableMapping, trait_line: int, group_line: int) -> tuple[int, int]:
     return (trait_line, group_line) if mapping.traits_in == "rows" else (group_line, trait_line)
 
@@ -486,10 +520,12 @@ def expand(mapping: TableMapping, table: Table, *, verbatim: bool = False) -> Ex
     """Make the records of a table from its mapping. Each record has the cells of its values.
 
     verbatim: the fields as the article writes them (verbatim_field, the ETS form), not the forms of
-    the delivered labels (canonical_field, for the silver targets of the client rows).
+    the delivered labels (canonical_field, for the silver targets of the client rows). A trait without
+    a "trait" field then gets the label of its line (trait_label).
     """
     check_mapping(mapping, table)
     form = verbatim_field if verbatim else canonical_field
+    labels: dict[int, str] = {}  # The label of each trait without a "trait" field (verbatim)
     out = Expansion()
     if not mapping.records:
         return out
@@ -540,6 +576,10 @@ def expand(mapping: TableMapping, table: Table, *, verbatim: bool = False) -> Ex
                 continue
             used.update((t, cell, template) for cell, template in read)
             short = {**mapping.fields, **group_fields, **trait.fields}
+            if verbatim and "trait" not in short:
+                if t not in labels:
+                    labels[t] = trait_label(mapping, table, trait)
+                short["trait"] = labels[t]
             for slot, value in slots.items():
                 short[_SLOT_KEYS[slot]] = value
             if "sd" not in slots:
