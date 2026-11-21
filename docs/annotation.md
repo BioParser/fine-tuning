@@ -27,6 +27,11 @@ data, so it is not in git.
 
 ## 2. The columns
 
+Note: section 6 (the client decisions of 2026-11-17) replaces the rules of this table for
+`verbatimScientificName`, `taxonRank`, `verbatimTraitName`, `statisticalMethod`, `sex`, `lifeStage`,
+`references`, `author` and `associatedReferences`. This table gives the rules of the delivered labels
+(the training data of the block model).
+
 | Column | Rule | Labels now |
 |---|---|---|
 | `references` | The Google Scholar "Cite > Harvard" citation. Not copied from the PDF. | Consistent |
@@ -69,8 +74,9 @@ data, so it is not in git.
 
 The gold set (plan v2) has 15 articles that were checked against the PDF pages (the table images
 of the parsed files, and the text). Each gold record has its evidence: the cells of its table, or
-its sentence. The gold uses these rules. Some rules differ from the delivered labels; the client
-must confirm them (`fine_tuning_data/client_questions.md`).
+its sentence. The gold uses these rules. Some rules differ from the delivered labels.
+Section 6 (the client decisions of 2026-11-17) changes the rules for the names, sex and life
+stage, the source and the rank. The gold set must be changed to section 6.
 
 - **R1. Each stated value is a record.** A value that the article states for a specimen or for a
   group is one record, in a table or in the text.
@@ -97,3 +103,43 @@ must confirm them (`fine_tuning_data/client_questions.md`).
   ">47 mm"), pelage lengths, and statistics (loadings, distances, tests).
 - **Trait names:** the definition of the article (methods, caption or a definition table) in the
   form of the delivered labels. Obvious typos of the labels are corrected.
+
+## 6. The output format (client decisions, 2026-11-17)
+
+On 2026-11-17 the client accepted the rules below. With them, the output follows the ETS standard,
+so that the tool works also for other articles and other traits. The output does not copy the
+special forms of the delivered TSV files. It uses only the terms that the delivered files use
+(about 20), and `scientificName`, `traitName` and `warnings`. Where these rules differ from
+sections 2 and 5, these rules apply.
+
+- **Values as stated, with evidence.** Each value is a value that the article states. Each value
+  has a reference to its exact place in the article: the page and the table cells, or the
+  sentence.
+- **Derived values.** A value that the article does not state (for example `taxonRank` from the
+  name) comes from a rule or from a taxonomy. If the result is not certain, the row gets a warning
+  (`warnings`).
+- **Fields with an ETS vocabulary** (`sex`, `lifeStage` and the other fields with a vocabulary):
+  write the value that the article states, so that no information is lost. If the value is not in
+  the ETS vocabulary, the row gets a warning. The earlier rule (an empty field for a value that is
+  not in the vocabulary) is not used.
+- **`taxonRank`** in lowercase, as in the ETS examples: `species`, `genus`, `subspecies`.
+- **`statisticalMethod`:** empty if the article does not state the method. Else the words of the
+  article (for example `SD`, `SE`, `standard deviation`, `error of the mean`), with the reference
+  to its place. Do not write `unspecified`. `individualCount` and `dispersion` are also empty if
+  the article does not state them.
+- **Citations (the ETS form):**
+  - `bibliographicCitation`: one value for the dataset. It is the article that the data comes
+    from, as a Harvard citation from the metadata of the article (if time permits).
+  - `author`: one value for the dataset. It is the author of the dataset (default `BioParser`).
+  - `references` (in each row): the source that the article cites for the value, for example
+    "Smith 1990". It is empty if the article cites no source. The delivered files use
+    `Original study` for the measurements that the study made. In the ETS form, `references` of
+    these rows is empty.
+  - The columns of the delivered TSV files can be made from this form: `references` from
+    `bibliographicCitation`, and `associatedReferences` from the `references` of the row
+    (`Original study` for the measurements of the study).
+- **Names:** `verbatimScientificName` as the article writes it (for example "H. sapiens").
+  `scientificName` is the accepted name ("Homo sapiens") if it can be found from the text of the
+  article or from a taxonomy. Else it is empty. `verbatimTraitName` and `traitName` have the same
+  split: the trait name as the article writes it ("HB"), and the accepted name ("head and body
+  length") if it can be found.
