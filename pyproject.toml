@@ -56,6 +56,7 @@ bioparser-grpo = "bioparser_ft.grpo:main"
 bioparser-predict = "bioparser_ft.infer:main"
 bioparser-evaluate = "bioparser_ft.evaluate:main"
 bioparser-evidence = "bioparser_ft.evidence:main"
+bioparser-induce = "bioparser_ft.induce:main"
 bioparser-fetch-pdfs = "bioparser_ft.fetch.cli:main"
 bioparser-link-pdfs = "bioparser_ft.fetch.link:main"
 

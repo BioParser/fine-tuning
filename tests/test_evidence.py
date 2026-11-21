@@ -142,6 +142,24 @@ def test_the_fewest_and_purest_cells() -> None:
     assert both.cells == ((1, 2),)
 
 
+def test_one_cell_belongs_to_one_row() -> None:
+    html = (
+        "<table><tr><td>Species</td><td>GNB</td><td>ZB</td><td>A</td><td>B</td></tr>"
+        "<tr><td>Myotis ater</td><td>10</td><td>10</td><td>12.5</td><td>12.5</td></tr></table>"
+    )
+    doc = doc_of(table(html))
+    rows = [
+        row(verbatimTraitName="zygomatic breadth (ZB)", verbatimTraitValue="10"),
+        row(verbatimTraitName="greatest neurocranium breadth (GNB)", verbatimTraitValue="10"),
+        row(verbatimTraitName="trait x", verbatimTraitValue="12.5"),
+        row(verbatimTraitName="trait y", verbatimTraitValue="12.5"),
+    ]
+    alone = [link_row(r, index_document(doc)).cells for r in rows]
+    assert alone[2] == alone[3] == ((1, 3),)  # Alone, both rows take the first cell
+    linked = [e.cells for e in link_rows(doc, rows)]
+    assert linked == [((1, 2),), ((1, 1),), ((1, 3),), ((1, 4),)]
+
+
 def test_decimals_with_zeros_are_values() -> None:
     doc = doc_of(
         table(

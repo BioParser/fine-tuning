@@ -33,6 +33,7 @@ from typing import Any
 
 from .document import Table
 from .schema import OUTPUT_KEYS
+from .tsv import canonicalize
 
 # The fields that a mapping can set. "ref" (the citation of the article) and "rank" (a rule on the
 # name) do not come from a table.
@@ -49,7 +50,9 @@ SLOT_FIELDS: Mapping[str, str] = {
 }
 _SLOT_KEYS = {slot: OUTPUT_KEYS[column] for slot, column in SLOT_FIELDS.items()}  # "sd" -> "disp"
 _SLOT = re.compile(r"\{(mean|sd|min|max|n|text|_)\}")
-_NUMBER = r"\d+(?:[.,]\d+)*"
+# A number of a template: thousands groups ("1,234.5"), or one decimal separator. A number with two
+# decimal points is two numbers that the parser joined: "0.392.93" is "0.39" and "2.93" ({sd}{min}).
+_NUMBER = r"(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:[.,]\d+)?)"
 _DASHES = "-–—−‒"
 # A cell with one of these texts has no value: skip it
 EMPTY_CELLS = frozenset({"", "-", "–", "—", "−", "na", "n/a", "nd", "n.d.", "?", "/", "x", "…", "..."})
@@ -57,6 +60,28 @@ EMPTY_CELLS = frozenset({"", "-", "–", "—", "−", "na", "n/a", "nd", "n.d."
 _MARKS = re.compile(r"\^\S*|[*†‡§¶]+")
 TRAITS_IN = ("rows", "columns")
 MAX_LINES = 100_000
+
+
+# The codes that tables use for a sex or a life stage. The labels use the words (schema.CANONICAL_VALUES).
+CELL_CODES: Mapping[str, Mapping[str, str]] = {
+    "sex": {
+        "f": "Female",
+        "m": "Male",
+        "♀": "Female",
+        "♂": "Male",
+        "♀♀": "Female",
+        "♂♂": "Male",
+        "fem.": "Female",
+    },
+    "lifeStage": {"ad.": "Adult", "ad": "Adult", "juv.": "Juvenile", "juv": "Juvenile", "subad.": "Subadult"},
+}
+
+
+def canonical_field(column: str, value: str) -> str:
+    """The form of a value that the labels use: "F" -> "Female", "males" -> "Male", "sd" -> "SD"."""
+    value = " ".join(value.split())
+    value = CELL_CODES.get(column, {}).get(value.casefold(), value)
+    return canonicalize(column, value)
 
 
 class MappingError(ValueError):
@@ -138,9 +163,12 @@ def parse_cell(text: str, template: str) -> dict[str, str] | None:
 
 @dataclass(frozen=True)
 class TraitLine:
-    """One trait: its cells (the index of a row or a column, and the template; "" = the table template)."""
+    """One trait and its cells. Each cell is (index, template, offset): the index of the row or column
+    of the trait, the template ("" = the template of the table), and the offset on the group axis.
+    An offset gives a value in a sub-column (or a sub-row) of the group: for example the columns
+    "x̄ | min | max | SD" under each region are the offsets 0, 1, 2 and 3."""
 
-    cells: tuple[tuple[int, str], ...]
+    cells: tuple[tuple[int, str, int], ...]
     fields: Mapping[str, str]  # trait, unit, stat, and other fields (for example sex for a column "Males")
 
 
@@ -179,6 +207,7 @@ class CellRecord:
 class Expansion:
     records: list[CellRecord] = field(default_factory=list)
     empty_cells: int = 0
+    outside: int = 0  # Trait cells that are outside the table for a group
     failed: list[tuple[int, int, str, str]] = field(default_factory=list)  # row, column, text, template
 
 
@@ -235,19 +264,22 @@ def mapping_from_json(data: Mapping[str, Any]) -> TableMapping:
         if not isinstance(raw, Mapping):
             raise MappingError(f"{where} must be an object")
         if "cells" in raw:
-            cells: list[tuple[int, str]] = []
+            cells: list[tuple[int, str, int]] = []
             for item in raw["cells"]:
-                if not isinstance(item, Sequence) or isinstance(item, str) or len(item) not in (1, 2):
-                    raise MappingError(f"{where}: a cell is [index] or [index, template]")
-                cell_template = str(item[1]) if len(item) == 2 else ""
+                if not isinstance(item, Sequence) or isinstance(item, str) or len(item) not in (1, 2, 3):
+                    raise MappingError(
+                        f"{where}: a cell is [index], [index, template] or [index, template, offset]"
+                    )
+                cell_template = str(item[1]) if len(item) >= 2 else ""
+                offset = _index(item[2], where) if len(item) == 3 else 0
                 if cell_template:
                     compile_template(cell_template)
-                cells.append((_index(item[0], where), cell_template))
+                cells.append((_index(item[0], where), cell_template, offset))
         else:
             cell_template = str(raw.get("template", ""))
             if cell_template:
                 compile_template(cell_template)
-            cells = [(_index(raw.get("index"), where), cell_template)]
+            cells = [(_index(raw.get("index"), where), cell_template, 0)]
         rest = {k: v for k, v in raw.items() if k not in ("index", "cells", "template")}
         mapping.traits.append(TraitLine(tuple(cells), _check_fields(rest, where)))
     for i, raw in enumerate(data.get("groups", [])):
@@ -289,13 +321,16 @@ def mapping_to_json(mapping: TableMapping) -> dict[str, Any]:
         return {"table": mapping.table, "records": False}
     traits = []
     for t in mapping.traits:
-        if len(t.cells) == 1:
-            index, template = t.cells[0]
+        if len(t.cells) == 1 and t.cells[0][2] == 0:
+            index, template, _ = t.cells[0]
             item: dict[str, Any] = {"index": index, **t.fields}
             if template:
                 item["template"] = template
         else:
-            item = {"cells": [[i, tpl] if tpl else [i] for i, tpl in t.cells], **t.fields}
+            item = {
+                "cells": [[i, tpl, off] if off else [i, tpl] if tpl else [i] for i, tpl, off in t.cells],
+                **t.fields,
+            }
         traits.append(item)
     groups = []
     for g in mapping.groups:
@@ -324,13 +359,17 @@ def check_mapping(mapping: TableMapping, table: Table) -> None:
     trait_axis, group_axis = (
         (table.n_rows, table.n_cols) if mapping.traits_in == "rows" else (table.n_cols, table.n_rows)
     )
-    for t in mapping.traits:
-        for index, _ in t.cells:
-            if index >= trait_axis:
-                raise MappingError(f"trait line {index} is not in {table.id} ({trait_axis} lines)")
     for g in mapping.groups:
         if g.index >= group_axis:
             raise MappingError(f"group line {g.index} is not in {table.id} ({group_axis} lines)")
+    first_group = min((g.index for g in mapping.groups), default=0)
+    for t in mapping.traits:
+        for index, _, offset in t.cells:
+            if index >= trait_axis:
+                raise MappingError(f"trait line {index} is not in {table.id} ({trait_axis} lines)")
+            if first_group + offset >= group_axis:
+                raise MappingError(f"the offset {offset} of trait line {index} is not in {table.id}")
+    for g in mapping.groups:
         for key, index in g.cells.items():
             if index >= trait_axis:
                 raise MappingError(f"the field {key!r} of group {g.index}: line {index} is not in {table.id}")
@@ -360,8 +399,11 @@ def expand(mapping: TableMapping, table: Table) -> Expansion:
             slots: dict[str, str] = {}
             cells: list[tuple[int, int]] = []
             texts: list[str] = []
-            for index, cell_template in trait.cells:
-                r, c = _position(mapping, index, group.index)
+            for index, cell_template, offset in trait.cells:
+                r, c = _position(mapping, index, group.index + offset)
+                if r >= table.n_rows or c >= table.n_cols:
+                    out.outside += 1  # A sub-column of the last group that the table does not have
+                    continue
                 cell = table.grid[r][c]
                 origin = (cell.row, cell.col)
                 if is_empty_cell(cell.text):
@@ -386,7 +428,7 @@ def expand(mapping: TableMapping, table: Table) -> Expansion:
                 short[_SLOT_KEYS[slot]] = value
             if "sd" not in slots:
                 short.pop("stat", None)  # SD or SE only with a dispersion
-            record = {FIELD_COLUMNS[k]: v for k, v in short.items() if v}
+            record = {FIELD_COLUMNS[k]: canonical_field(FIELD_COLUMNS[k], v) for k, v in short.items() if v}
             out.records.append(
                 CellRecord(record, table.id, table.block.page, tuple(cells), " | ".join(texts))
             )

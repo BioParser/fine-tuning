@@ -196,7 +196,7 @@ def test_expand_taxa_in_rows_with_fields_from_cells() -> None:
         ("Myotis ater", "Diet", "Insectivore"),
         ("Myotis nigra", "Diet", "Insectivore"),
     ]
-    assert x.records[0].record["sex"] == "M" and x.records[0].record["associatedReferences"] == "Doe 2001"
+    assert x.records[0].record["sex"] == "Male" and x.records[0].record["associatedReferences"] == "Doe 2001"
     assert "statisticalMethod" not in x.records[0].record
     assert x.empty_cells == 1  # NA
 
@@ -219,6 +219,40 @@ def test_expand_a_trait_with_more_cells() -> None:
         "SD",
     )
     assert (rec.record["measurementValue_min"], rec.record["measurementValue_max"]) == ("38.0", "42.3")
+
+
+def test_sub_columns_of_a_group() -> None:
+    table = make_table(
+        "<table><tr><td></td><td>West</td><td>West</td><td>West</td><td>East</td><td>East</td><td>East</td></tr>"
+        "<tr><td></td><td>x̄</td><td>min</td><td>SD</td><td>x̄</td><td>min</td><td>SD</td></tr>"
+        "<tr><td>LCs</td><td>0.991</td><td>0.97</td><td>0.022</td><td>1.10</td><td>1.01</td><td>0.03</td></tr></table>"
+    )
+    mapping = {
+        "table": "T1",
+        "fields": {"taxon": "Rhinolophus hipposideros", "stat": "SD"},
+        "groups": [{"index": 1, "locality": "West"}, {"index": 4, "locality": "East"}],
+        "traits": [{"cells": [[2, "{mean}"], [2, "{min}", 1], [2, "{sd}", 2]], "trait": "LCs"}],
+    }
+    m = mapping_from_json(mapping)
+    assert mapping_from_json(mapping_to_json(m)) == m
+    got = [
+        (
+            r.record["verbatimLocality"],
+            r.record["verbatimTraitValue"],
+            r.record["measurementValue_min"],
+            r.cells,
+        )
+        for r in expand(m, table).records
+    ]
+    assert got == [
+        ("West", "0.991", "0.97", ((2, 1), (2, 2), (2, 3))),
+        ("East", "1.10", "1.01", ((2, 4), (2, 5), (2, 6))),
+    ]
+    with pytest.raises(MappingError, match="the offset 2"):
+        check_mapping(mapping_from_json({**mapping, "groups": [{"index": 5}]}), table)
+    # A group near the end of the table: its sub-columns outside the table give no value
+    x = expand(mapping_from_json({**mapping, "groups": [{"index": 1}, {"index": 5}]}), table)
+    assert x.outside == 1 and len(x.records) == 2  # Column 7 is outside the table
 
 
 def test_a_merged_cell_over_two_groups_gives_one_record() -> None:
@@ -270,7 +304,7 @@ def test_round_trip() -> None:
         ({"groups": [{"index": True}]}, "not a line index"),
         ({"groups": [{"lines": [1]}]}, "lines is"),
         ({"groups": [{"index": 1, "from": {"taxon": "c0"}}]}, "not a line index"),
-        ({"traits": [{"cells": [[1, "{mean}", 3]], "trait": "FA"}]}, "a cell is"),
+        ({"traits": [{"cells": [[1, "{mean}", 0, 9]], "trait": "FA"}]}, "a cell is"),
         ({"table": ""}, "no table id"),
     ],
 )

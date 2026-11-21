@@ -303,8 +303,28 @@ contain client data: keep them in `outputs/`. The rules are the rules of the bui
 a row are its decimals and its integers of 10 or more. If more places have the values, the taxon on
 the same line (row, column header or sentence) decides, then all the values, then the trait name.
 
-On the v10 data, the links find 97.9% of the 12,292 rows that the builder keeps (with a value), and
-92.3% with all their values. Of the rows of the 104 used articles, 85% are in tables and 8% in text.
+On the v10 data, the links find 98.2% of the 12,292 rows that the builder keeps (with a value), and
+91.7% with all their values. Of the rows of the 104 used articles, 85% are in tables and 8% in text.
+One value cell belongs to one label row: if two rows have the same value (for example GNB 10 and
+ZB 10), the row with the better match of the taxon and the trait name keeps the cell.
+
+### Table mappings
+
+A table mapping (`tables.py`) tells the structure of one table: traits in rows or in columns, the
+trait lines (name, unit and cell template), the group lines (taxon, sex, n and the other fields, as
+text or from a cell) and the fields of all its records. Code expands the mapping into records, and
+copies each value from its cell, so each record has its cells as evidence. A cell template has slots
+for the values, for example `{mean} ± {sd} ({min}-{max}) {n}`.
+
+```bash
+uv run bioparser-induce --out-dir outputs/mappings
+```
+
+`bioparser-induce` finds the mapping of each linked table from its label rows (`induce.py`): the
+silver targets of the mapping task. On the v10 data, the mappings give 75% of the 11,057 linked
+table rows again with all their fields, and 110 tables reach 90% or more. The other rows are values
+that the curator calculated (a summary of specimen columns), conventions that differ from row to
+row (for example `min` = `max` = the value for one specimen), and wrong links.
 
 ## Output format
 

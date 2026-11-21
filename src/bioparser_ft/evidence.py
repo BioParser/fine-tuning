@@ -281,14 +281,22 @@ def _table_candidates(record: Mapping[str, str], main: set[str], index: Document
     out: list[_Candidate] = []
     for (table_id, r), found in by_row.items():
         info = index.tables[table_id]
-        cells, cover = _fewest_cells(found, main, info)
-        first = min(cells)
-        # One row of the table: the taxon is in the row, or in the header of a value cell (a cell of
-        # a table with the taxa in the columns)
-        line = info.row_words[r].union(*(info.header_words[c] for _, c in cells))
-        level = _level(taxon, line, info.words, index.words)
-        trait = _trait_match(record, [info.col_headers[c] for _, c in cells] + [info.row_labels[r]])
-        out.append(_candidate(record, main, index, info, sorted(cells), cover, level, trait, first))
+        cover_sets = [_fewest_cells(found, main, info)]
+        # Each other cell of the row with all the values is also a place: when two label rows have the
+        # same values, link_records gives each row its own cell
+        cover_sets += [
+            ([rc], set(main))
+            for rc, numbers in sorted(found.items())
+            if numbers >= main and [rc] != cover_sets[0][0]
+        ]
+        for cells, cover in cover_sets:
+            first = min(cells)
+            # One row of the table: the taxon is in the row, or in the header of a value cell (a cell of
+            # a table with the taxa in the columns)
+            line = info.row_words[r].union(*(info.header_words[c] for _, c in cells))
+            level = _level(taxon, line, info.words, index.words)
+            trait = _trait_match(record, [info.col_headers[c] for _, c in cells] + [info.row_labels[r]])
+            out.append(_candidate(record, main, index, info, sorted(cells), cover, level, trait, first))
     for (table_id, c), found in by_col.items():
         info = index.tables[table_id]
         rows = sorted({r for r, _ in found})
@@ -337,6 +345,35 @@ def _fewest_cells(
     return sorted(chosen), set(main) - remaining
 
 
+_N_CELL = re.compile(r"^\s*(?:[nN]\s*=?\s*)?\(?\[?\s*\d+\s*\]?\)?\s*$")
+
+
+def _with_n_cell(
+    record: Mapping[str, str], info: _TableInfo, cells: list[tuple[int, int]]
+) -> list[tuple[int, int]]:
+    """Add the cell of individualCount ("N=28", "(28)", "28") if the value cells do not hold it.
+
+    The cell must be in the row of a value cell, or under a value cell in the same column (a sub-row
+    "N=28"), and hold only the number n.
+    """
+    n = numbers_in(record.get("individualCount", ""), min_value=0)
+    if len(n) != 1 or any(n <= info.numbers.get(c, set()) for c in cells):
+        return cells
+    table = info.table
+    rows = {r for r, _ in cells}
+    cols = {c for _, c in cells}
+    near = [(r, c) for r in rows for c in range(table.n_cols)]
+    near += [(r, c) for c in cols for r in range(max(rows) + 1, min(table.n_rows, min(rows) + COLUMN_WINDOW))]
+    for r, c in near:
+        cell = table.grid[r][c]
+        origin = (cell.row, cell.col)
+        if origin in cells or not _N_CELL.match(cell.text):
+            continue
+        if info.numbers.get(origin) == n:
+            return sorted([*cells, origin])
+    return cells
+
+
 def _candidate(
     record: Mapping[str, str],
     main: set[str],
@@ -349,6 +386,8 @@ def _candidate(
     first: tuple[int, int],
 ) -> _Candidate:
     table = info.table
+    value_cells = len(cells)  # The ranking counts the value cells, not the cell of n
+    cells = _with_n_cell(record, info, cells)
     evidence = Evidence(
         kind="table",
         values="all" if cover >= main else "some",
@@ -368,7 +407,7 @@ def _candidate(
         cover >= main,
         trait,
         len(cover),
-        -len(cells),
+        -value_cells,
         -table.block.index,
         -first[0],
     )
@@ -454,25 +493,69 @@ def _text_value_candidates(record: Mapping[str, str], index: DocumentIndex) -> l
     return out
 
 
-def link_row(record: Mapping[str, str], index: DocumentIndex) -> Evidence:
-    """The evidence of one label row."""
+def _row_candidates(record: Mapping[str, str], index: DocumentIndex) -> list[_Candidate] | Evidence:
+    """The places of one label row, or an Evidence of kind "none" with the reason."""
     main = row_numbers(record)
     if main:
         candidates = _table_candidates(record, main, index) + _text_candidates(record, main, index)
         if not candidates:
             return Evidence(kind="none", reason="values not in the PDF")
-    elif not any(record.get(c) for c in SUPPORT_COLUMNS):
+        return candidates
+    if not any(record.get(c) for c in SUPPORT_COLUMNS):
         return Evidence(kind="none", reason="no value")  # For example only individualCount
-    else:
-        candidates = _text_value_candidates(record, index)
-        if not candidates:
-            return Evidence(kind="none", reason="text value not found")
-    return max(candidates, key=lambda c: c.key).evidence
+    candidates = _text_value_candidates(record, index)
+    return candidates or Evidence(kind="none", reason="text value not found")
+
+
+def link_row(record: Mapping[str, str], index: DocumentIndex) -> Evidence:
+    """The evidence of one label row, alone (link_records also uses the other rows)."""
+    found = _row_candidates(record, index)
+    return found if isinstance(found, Evidence) else max(found, key=lambda c: c.key).evidence
+
+
+def _claim(ev: Evidence, record: Mapping[str, str], index: DocumentIndex) -> set[tuple[str, int, int]]:
+    """The cells that a link takes: the cells with a value of the row. A cell of n is not taken (all the
+    traits of a row can share a column "Sample size")."""
+    if ev.kind != "table":
+        return set()
+    main = row_numbers(record)
+    numbers = index.tables[ev.table].numbers
+    return {(ev.table, r, c) for r, c in ev.cells if numbers.get((r, c), set()) & main}
+
+
+def _rank(candidate: _Candidate) -> tuple[int, bool, bool, int]:
+    """The quality of a place: the taxon level, all the values, the trait name, the number of values."""
+    level, complete, trait, cover = candidate.key[:4]
+    return (level, complete, trait, cover)
+
+
+def link_records(records: Sequence[Mapping[str, str]], index: DocumentIndex) -> list[Evidence]:
+    """The evidence of all the label rows of an article. One value cell belongs to one row.
+
+    Two label rows with the same values (for example GNB 10 and ZB 10) can find the same cell. The
+    rows with the better places (the taxon, all the values, the trait name) take their cells first.
+    Each other row then takes its best place without the cells that are taken.
+    """
+    found = [_row_candidates(r, index) for r in records]
+    out: list[Evidence] = [f if isinstance(f, Evidence) else Evidence(kind="none") for f in found]
+    best = {i: max(f, key=lambda c: c.key) for i, f in enumerate(found) if not isinstance(f, Evidence)}
+    taken: set[tuple[str, int, int]] = set()
+    for i in sorted(best, key=lambda i: _rank(best[i]), reverse=True):  # stable: a tie keeps the row order
+        record = records[i]
+        candidates = found[i]
+        assert not isinstance(candidates, Evidence)
+        chosen = best[i]
+        if _claim(chosen.evidence, record, index) & taken:
+            free = [c for c in candidates if not (_claim(c.evidence, record, index) & taken)]
+            if free:
+                chosen = max(free, key=lambda c: c.key)
+        out[i] = chosen.evidence
+        taken |= _claim(chosen.evidence, record, index)
+    return out
 
 
 def link_rows(doc: Document, records: Sequence[Mapping[str, str]]) -> list[Evidence]:
-    index = index_document(doc)
-    return [link_row(r, index) for r in records]
+    return link_records(records, index_document(doc))
 
 
 # The report (plan v2, Phase 1.3)
@@ -548,7 +631,7 @@ def link_articles(
         records, _ = unique_article_rows(records, warnings)
         doc = load_document(article.pair.markdown.path, key=article.id)
         index = index_document(doc)
-        evidence = [link_row(r, index) for r in records]
+        evidence = link_records(records, index)
         reason = exclusion_reason(
             records, label_coverage(article.markdown, records), min_coverage, min_name_coverage
         )
@@ -567,7 +650,7 @@ def link_articles(
                 evidence=evidence,
                 excluded=reason,
                 builder_rows=builder_rows,
-                builder_evidence=[link_row(r, index) for r in builder_rows],
+                builder_evidence=link_records(builder_rows, index),
             )
         )
     return out
@@ -653,6 +736,7 @@ def write_links(articles: Sequence[ArticleLinks], path: Path) -> None:
             for i, (row, ev) in enumerate(zip(a.rows, a.evidence, strict=True)):
                 line = {
                     "article": a.id,
+                    "path": str(a.path),
                     "row": i,
                     "excluded": a.excluded,
                     "record": row,
