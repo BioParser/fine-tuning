@@ -616,10 +616,10 @@ def pool_records(records: Sequence[CellRecord]) -> list[CellRecord]:
                 "warnings": f"calculated from {len(members)} specimen values",
             }
         )
-        cells = tuple(cell for m in members for cell in m.cells)
-        out.append(
-            CellRecord(record, members[0].table, members[0].page, cells, " | ".join(m.text for m in members))
-        )
+        # Specimens in the positions of one cell ("37.30 / 37.28") share the cell: each cell one time
+        cells = tuple(dict.fromkeys(cell for m in members for cell in m.cells))
+        text = " | ".join(dict.fromkeys(m.text for m in members))
+        out.append(CellRecord(record, members[0].table, members[0].page, cells, text))
     return out
 
 

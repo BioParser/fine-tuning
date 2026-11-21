@@ -532,3 +532,21 @@ def test_pool_and_the_accepted_names_in_json() -> None:
     assert "pool" not in mapping_to_json(mapping_from_json({**SPECIMEN_MAPPING, "pool": False}))
     with pytest.raises(MappingError, match="pool must be"):
         mapping_from_json({**SPECIMEN_MAPPING, "pool": "yes"})
+
+
+def test_pool_of_specimens_in_the_positions_of_one_cell() -> None:
+    table = make_table(
+        "<table><tr><td></td><td>MZUSP 1 ♂ / MZUSP 2 ♂</td></tr><tr><td>FA</td><td>40.1 / 41.3</td></tr></table>"
+    )
+    mapping = mapping_from_json(
+        {
+            "table": "T1",
+            "pool": True,
+            "fields": {"taxon": "M. ater", "sex": "♂", "n": "1"},
+            "groups": [{"index": 1, "template": "{mean} / {_}"}, {"index": 1, "template": "{_} / {mean}"}],
+            "traits": [{"index": 1, "trait": "FA"}],
+        }
+    )
+    (record,) = expand(mapping, table, verbatim=True).records
+    assert record.record["verbatimTraitValue"] == "40.7" and record.record["individualCount"] == "2"
+    assert record.cells == ((1, 1),) and record.text == "40.1 / 41.3"
