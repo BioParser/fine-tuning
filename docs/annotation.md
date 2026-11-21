@@ -76,7 +76,7 @@ The gold set (plan v2) has 15 articles that were checked against the PDF pages (
 of the parsed files, and the text). Each gold record has its evidence: the cells of its table, or
 its sentence. The gold uses these rules. Some rules differ from the delivered labels.
 Section 6 (the client decisions of 2026-11-17) changes the rules for the names, sex and life
-stage, the source and the rank. The gold set must be changed to section 6.
+stage, the source, the rank and the tables of specimens (R3, R4). The gold set must be changed to section 6.
 
 - **R1. Each stated value is a record.** A value that the article states for a specimen or for a
   group is one record, in a table or in the text.
@@ -143,3 +143,22 @@ sections 2 and 5, these rules apply.
   article or from a taxonomy. Else it is empty. `verbatimTraitName` and `traitName` have the same
   split: the trait name as the article writes it ("HB"), and the accepted name ("head and body
   length") if it can be found.
+- **Similar to the manual samples.** Where these rules leave a choice, follow the practice of the
+  delivered samples (the client, 2026-11-21: "as you see fit, so that the values are similar to
+  the samples").
+- **Tables of specimens** (this replaces R3 and R4 of section 5). One record for each taxon, trait
+  and group (sex, life stage, locality), as in the samples:
+  - If the article states a summary (mean, SD, range, n), the record copies it. The values of the
+    single specimens of that group give no records.
+  - If the article gives only the values of the specimens, code calculates the summary of the
+    specimens of each group: the mean, the SD (the sample SD, n - 1), the minimum, the maximum and
+    n. The record gets a warning ("calculated from n specimen values"), and its evidence is the
+    specimen cells.
+  - One specimen gives one record with its value and n = 1.
+- **Life stages.** Records for each life stage that the article states (for example adult,
+  subadult, juvenile), with `lifeStage` as written. For numbered age classes (for example dental
+  age classes 1-6), use only the groups that the article gives for the adults or for all the
+  specimens, as in the samples.
+- **Supplementary files.** A supplement is part of the input only if it is given with the article.
+  Then its values have their evidence in the supplement (the file, the page, the cells). The tool
+  does not download supplements.
