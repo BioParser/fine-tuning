@@ -232,9 +232,12 @@ def test_a_long_chain_without_a_mapping_stops() -> None:
         calls.append(1)
         return FakeGeneration("not json")
 
-    results = map_article(doc, generate)
+    results = map_article(doc, generate, retry=False)
     assert len(results) == 9 and len(calls) == 1 + MAX_CHAIN_CALLS
     assert results[-1].error.startswith("no mapping to continue")
+    calls.clear()
+    map_article(doc, generate)  # Each table of the chain that the model maps can get a second call
+    assert len(calls) == 2 * (1 + MAX_CHAIN_CALLS)
 
 
 def test_accepted_name() -> None:
@@ -326,3 +329,30 @@ def test_continued_mapping_with_the_traits_in_rows() -> None:
     assert continued_mapping(mapping_from_json(two_rows), first, second) is None
     other = rows_article("<table><tr><td>CBL</td><td>14.0</td></tr></table>").tables  # Other columns
     assert continued_mapping(mapping_from_json(ROWS_MAPPING), other[0], other[1]) is None
+
+
+def test_normalize_a_trait_with_an_offset() -> None:
+    from bioparser_ft.maptask import normalize_model_json
+
+    data = normalize_model_json({"traits": [{"index": 2, "template": "{min}", "offset": 1, "trait": "M1"}]})
+    assert data["traits"] == [{"trait": "M1", "cells": [[2, "{min}", 1]]}]
+
+
+def test_map_article_makes_one_more_call_with_the_error() -> None:
+    bad = json.dumps({**MAPPING, "groups": [{"index": 9, "from": {"taxon": 0}}]})  # Line 9 is not in T1
+    outputs = [bad, json.dumps(MAPPING)]
+    calls: list[list[dict[str, str]]] = []
+
+    def generate(messages: list[dict[str, str]], max_new_tokens: int) -> FakeGeneration:
+        calls.append(messages)
+        return FakeGeneration(outputs[min(len(calls) - 1, 1)])
+
+    results = map_article(article(), generate)
+    assert len(calls) == 2 and results[0].error == "" and "group line 9" in results[0].first_error
+    assert calls[1][-2] == {"role": "assistant", "content": bad} and "group line 9" in calls[1][-1]["content"]
+    assert results[1].from_table == "T1"  # The continued table gets the corrected mapping
+    calls.clear()
+    no_retry = map_article(article(), generate, retry=False)
+    assert len(calls) == 2 and no_retry[0].error and no_retry[0].first_error == ""  # T1 and T2: one call each
+    cut = map_article(article(), lambda messages, n: FakeGeneration(bad, new_tokens=n))
+    assert cut[0].first_error == ""  # The token limit cut the output: no second call

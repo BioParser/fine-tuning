@@ -183,6 +183,7 @@ class TableResult:
     seconds: float = 0.0
     new_tokens: int = 0
     records: list[dict[str, Any]] = field(default_factory=list)
+    first_error: str = ""  # The error of the first output, when the model wrote a second one (retry)
 
 
 _EMPTY_VALUES = frozenset({"", "n/a", "na", "none", "null", "-", "unknown?", "not stated", "not given"})
@@ -241,6 +242,11 @@ def normalize_model_json(data: Mapping[str, Any]) -> dict[str, Any]:
             if isinstance(item.get("cells"), list):
                 item["cells"] = [
                     [_index_value(c[0]), *c[1:]] if isinstance(c, list) and c else c for c in item["cells"]
+                ]
+            if key == "traits" and "offset" in item and "index" in item and "cells" not in item:
+                # {"index": 2, "template": "{min}", "offset": 1}: one cell with an offset
+                item["cells"] = [
+                    [item.pop("index"), item.pop("template", ""), _index_value(item.pop("offset"))]
                 ]
             clean.append(item)
         out[key] = clean
@@ -540,8 +546,11 @@ def derive_fields(items: Sequence[dict[str, Any]], text: str) -> None:
 MAX_CHAIN_CALLS = 5  # Model calls for the continued tables of one chain without a mapping to continue
 
 
+RETRY_PROMPT = "The mapping does not agree with the table: {error}. Write the corrected JSON mapping only."
+
+
 def map_article(
-    doc: Document, generate: Any, max_new_tokens: int = 2048, *, examples: bool = True
+    doc: Document, generate: Any, max_new_tokens: int = 2048, *, examples: bool = True, retry: bool = True
 ) -> list[TableResult]:
     """Map each table of an article. generate(messages, max_new_tokens) returns an infer.Generation.
 
@@ -571,16 +580,31 @@ def map_article(
                     TableResult(table=table.id, error=f"no mapping to continue in the chain of {chain}")
                 )
                 continue
-        gen = generate(mapping_messages(doc, table, first, examples=examples), max_new_tokens)
+        messages = mapping_messages(doc, table, first, examples=examples)
+        gen = generate(messages, max_new_tokens)
         data, error = parse_output(gen.text, table.id)
         mapping, error = read_mapping(data, table) if not error else (None, error)
+        output, seconds, tokens, first_error = gen.text, gen.seconds, gen.new_tokens, ""
+        if mapping is None and retry and gen.new_tokens < max_new_tokens:
+            # One more call with the error (not for an output that the token limit cut)
+            first_error = error
+            again = [
+                *messages,
+                {"role": "assistant", "content": gen.text},
+                {"role": "user", "content": RETRY_PROMPT.format(error=error)},
+            ]
+            gen = generate(again, max_new_tokens)
+            data, error = parse_output(gen.text, table.id)
+            mapping, error = read_mapping(data, table) if not error else (None, error)
+            output, seconds, tokens = gen.text, seconds + gen.seconds, tokens + gen.new_tokens
         res = TableResult(
             table=table.id,
-            output=gen.text,
+            output=output,
             mapping=data,
             error=error,
-            seconds=gen.seconds,
-            new_tokens=gen.new_tokens,
+            seconds=seconds,
+            new_tokens=tokens,
+            first_error=first_error,
         )
         if mapping is not None:
             chain_mapping[chain] = (mapping, table)

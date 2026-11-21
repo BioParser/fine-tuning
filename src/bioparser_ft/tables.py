@@ -224,6 +224,8 @@ class TraitLine:
 
     cells: tuple[tuple[int, str, int], ...]
     fields: Mapping[str, str]  # trait, unit, stat, and other fields (for example sex for a column "Males")
+    # Fields from a cell of the trait line: field -> the index on the group axis ("n" in its own column)
+    from_cells: Mapping[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -350,8 +352,15 @@ def mapping_from_json(data: Mapping[str, Any]) -> TableMapping:
             if cell_template:
                 check_template(cell_template)
             cells = [(_index(raw.get("index"), where), cell_template, 0)]
-        rest = {k: v for k, v in raw.items() if k not in ("index", "cells", "template")}
-        mapping.traits.append(TraitLine(tuple(cells), _check_fields(rest, where)))
+        rest = {k: v for k, v in raw.items() if k not in ("index", "cells", "template", "from")}
+        trait_from = raw.get("from", {})
+        if not isinstance(trait_from, Mapping):
+            raise MappingError(f"{where}: from must be an object")
+        for key in trait_from:
+            if key not in FIELD_COLUMNS:
+                raise MappingError(f"{where}: unknown field {key!r} in from")
+        trait_cells = {key: _index(value, where) for key, value in trait_from.items()}
+        mapping.traits.append(TraitLine(tuple(cells), _check_fields(rest, where), trait_cells))
     for i, raw in enumerate(data.get("groups", [])):
         where = f"groups[{i}]"
         if not isinstance(raw, Mapping):
@@ -425,6 +434,8 @@ def mapping_to_json(mapping: TableMapping) -> dict[str, Any]:
                 "cells": [[i, tpl, off] if off else [i, tpl] if tpl else [i] for i, tpl, off in t.cells],
                 **t.fields,
             }
+        if t.from_cells:
+            item["from"] = dict(t.from_cells)
         traits.append(item)
     groups: list[dict[str, Any]] = []
     # Consecutive groups with the same fields are one range: {"lines": [first, last], ...}
@@ -485,6 +496,11 @@ def check_mapping(mapping: TableMapping, table: Table) -> None:
                 raise MappingError(f"trait line {index} is not in {table.id} ({trait_axis} lines)")
             if first_group + offset >= group_axis:
                 raise MappingError(f"the offset {offset} of trait line {index} is not in {table.id}")
+        for key, index in t.from_cells.items():
+            if index >= group_axis:
+                raise MappingError(
+                    f"the field {key!r} of trait line {t.cells[0][0]}: line {index} is not in {table.id}"
+                )
     for g in mapping.groups:
         for key, index in g.cells.items():
             if index >= trait_axis:
@@ -575,7 +591,12 @@ def expand(mapping: TableMapping, table: Table, *, verbatim: bool = False) -> Ex
             if not slots:
                 continue
             used.update((t, cell, template) for cell, template in read)
-            short = {**mapping.fields, **group_fields, **trait.fields}
+            trait_fields = dict(trait.fields)
+            for key, index in trait.from_cells.items():
+                r, c = _position(mapping, trait.cells[0][0], index)
+                if text := clean_cell(table.text_at(r, c)):
+                    trait_fields[key] = text
+            short = {**mapping.fields, **group_fields, **trait_fields}
             if verbatim and "trait" not in short:
                 if t not in labels:
                     labels[t] = trait_label(mapping, table, trait)

@@ -550,3 +550,23 @@ def test_pool_of_specimens_in_the_positions_of_one_cell() -> None:
     (record,) = expand(mapping, table, verbatim=True).records
     assert record.record["verbatimTraitValue"] == "40.7" and record.record["individualCount"] == "2"
     assert record.cells == ((1, 1),) and record.text == "40.1 / 41.3"
+
+
+def test_a_trait_field_from_a_cell_of_its_line() -> None:
+    table = make_table(
+        "<table><tr><td>Trait</td><td>n</td><td>M. ater</td></tr>"
+        "<tr><td>FA</td><td>12</td><td>40.1</td></tr><tr><td>GLS</td><td>10</td><td>15.2</td></tr></table>"
+    )
+    data = {
+        "table": "T1",
+        "groups": [{"index": 2, "taxon": "M. ater"}],
+        "traits": [
+            {"index": 1, "trait": "FA", "from": {"n": 1}},
+            {"index": 2, "trait": "GLS", "from": {"n": 1}},
+        ],
+    }
+    mapping = mapping_from_json(data)
+    assert [r.record["individualCount"] for r in expand(mapping, table).records] == ["12", "10"]
+    assert mapping_from_json(mapping_to_json(mapping)) == mapping
+    with pytest.raises(MappingError, match="line 7 is not in"):
+        check_mapping(mapping_from_json({**data, "traits": [{"index": 1, "from": {"n": 7}}]}), table)

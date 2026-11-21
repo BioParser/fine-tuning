@@ -79,6 +79,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--articles", nargs="*", default=None, help="default: the CV articles without the gold")
     ap.add_argument("--shard", default="0/1", help="i/n: this process maps every n-th article from i")
     ap.add_argument("--no-examples", action="store_true", help="no examples in the prompt (a trained model)")
+    ap.add_argument(
+        "--no-retry", action="store_true", help="no second model call with the error of a mapping"
+    )
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -116,7 +119,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         if out.exists():
             continue
         doc = load_document(paths[article], key=article)
-        results = map_article(doc, generate, args.max_new_tokens, examples=not args.no_examples)
+        results = map_article(
+            doc, generate, args.max_new_tokens, examples=not args.no_examples, retry=not args.no_retry
+        )
         out.write_text(json.dumps([asdict(r) for r in results], ensure_ascii=False))
         errors = sum(bool(r.error) for r in results)
         records = sum(len(r.records) for r in results)
