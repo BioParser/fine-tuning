@@ -6,7 +6,9 @@ The targets come from the evidence links (bioparser-evidence) and the induced ma
 (bioparser-induce):
 
 * a table with linked label rows: its induced mapping, if the mapping gives MIN_REPRODUCED or more
-  of its label rows again (a worse mapping teaches a wrong structure);
+  of its label rows again (a worse mapping teaches a wrong structure). The mapping must also be
+  valid for the current code (maptask.parse_output and read_mapping, as in the inference): for
+  example, the limits of the templates refuse some mappings of broken parses;
 * a table without linked label rows, in an article whose label rows the links find well
   (MIN_ARTICLE_FOUND): ``{"table": ..., "records": false}``. The curators label all the tables with
   measurements (docs/annotation.md, rule 5), so such a table is a table without trait values;
@@ -31,7 +33,7 @@ from typing import Any
 
 from .document import load_document
 from .maprun import GOLD_ARTICLES
-from .maptask import MAPPING_PROMPT_VERSION, mapping_messages, tables_to_map
+from .maptask import MAPPING_PROMPT_VERSION, mapping_messages, parse_output, read_mapping, tables_to_map
 
 MIN_REPRODUCED = 0.8
 # A table without labels whose caption or header has these words is a clear table without trait values
@@ -112,6 +114,10 @@ def build_examples(
                     counts["skipped: mapping under the threshold"] += 1
                     continue
                 target = item["mapping"]
+                data, error = parse_output(compact(target), table.id)
+                if error or read_mapping(data, table)[1]:
+                    counts["skipped: the code refuses the mapping"] += 1
+                    continue
                 counts["mapping"] += 1
             elif table.id in linked[article]:
                 counts["skipped: links but no mapping"] += 1
