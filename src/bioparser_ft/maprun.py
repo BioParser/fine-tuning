@@ -168,8 +168,23 @@ def score_main(argv: Sequence[str] | None = None) -> None:
         default=None,
         help="score against the gold set (outputs/gold/<article>/gold_records.jsonl), not the client rows",
     )
+    ap.add_argument(
+        "--client-rows",
+        action="store_true",
+        help="score against all the client rows of each article (links.jsonl), not the pruned v10 targets",
+    )
     args = ap.parse_args(argv)
     gold, v10 = v10_gold_and_predictions(args.cv_dir, args.cv_runs, args.tag, args.baseline)
+    if args.client_rows:
+        # The v10 targets are pruned (blocks.prune_cells empties a cell that is not in the block, for
+        # example a locality of the methods). A full record needs the unpruned client rows.
+        client: dict[str, Records] = defaultdict(list)
+        with Path("outputs/evidence/links.jsonl").open(encoding="utf-8") as fh:
+            for line in fh:
+                item = json.loads(line)
+                if item["excluded"] is None and item["article"] in gold:
+                    client[item["article"]].append(item["record"])
+        gold = dict(client)
     if args.gold_dir is not None:
         gold = {
             path.parent.name: [json.loads(line)["record"] for line in path.open(encoding="utf-8")]
