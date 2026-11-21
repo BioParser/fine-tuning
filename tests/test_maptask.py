@@ -151,10 +151,8 @@ def test_continued_mapping() -> None:
     assert cont is not None and [g.index for g in cont.groups] == [1, 2]  # The header row is not a group
     taxa = [r.record["verbatimScientificName"] for r in expand(cont, second).records]
     assert taxa == ["Myotis nigra", "Myotis alba"]
-    rows_mapping = mapping_from_json(
-        {**MAPPING, "traits_in": "rows", "groups": [{"index": 1, "taxon": "Myotis ater"}]}
-    )
-    assert continued_mapping(rows_mapping, first, second) is None
+    literal = mapping_from_json({**MAPPING, "groups": [{"index": 1, "taxon": "Myotis ater"}]})
+    assert continued_mapping(literal, first, second) is None  # The taxon of the new rows is not known
 
 
 @dataclass
@@ -283,3 +281,48 @@ def test_verbatim_records_get_the_label_and_the_derived_fields() -> None:
     )
     assert "traitName" not in cm  # The article does not define it
     assert "verbatimTraitName" not in result_records(mapping, table)[0]["record"]  # The client form: no label
+
+
+def rows_article(second_page: str) -> Any:
+    """A table with the traits in its rows, on two pages."""
+    first = (
+        "<table><tr><td></td><td>M. ater</td><td>M. nigra</td></tr>"
+        "<tr><td>FA (mm)</td><td>40.1</td><td>41.5</td></tr><tr><td>GLS (mm)</td><td>15.2</td><td>15.9</td></tr></table>"
+    )
+    pages = [
+        {"page_idx": "0", "blocks": [table_block(first, "Table 1. Measurements.")]},
+        {"page_idx": "1", "blocks": [table_block(second_page, continues_prev=True)]},
+    ]
+    return build_document({"pages": pages}, "x")
+
+
+ROWS_MAPPING: dict[str, Any] = {
+    "table": "T1",
+    "traits_in": "rows",
+    "fields": {"unit": "mm"},
+    "groups": [{"lines": [1, 2], "from": {"taxon": 0}}],
+    "traits": [{"index": 1}, {"index": 2}],
+}
+
+
+def test_continued_mapping_with_the_traits_in_rows() -> None:
+    doc = rows_article(
+        "<table><tr><td>CBL (mm)</td><td>14.0</td><td>15.1</td></tr><tr><td>ZB (mm)</td><td>9.0</td><td>9.5</td></tr></table>"
+    )
+    first, second = doc.tables
+    cont = continued_mapping(mapping_from_json(ROWS_MAPPING), first, second)
+    assert cont is not None and [t.cells[0][0] for t in cont.traits] == [0, 1]
+    records = [r.record for r in expand(cont, second, verbatim=True).records]
+    assert sorted(
+        (r["verbatimTraitName"], r["verbatimScientificName"], r["verbatimTraitValue"]) for r in records
+    ) == [
+        ("CBL", "M. ater", "14.0"),
+        ("CBL", "M. nigra", "15.1"),
+        ("ZB", "M. ater", "9.0"),
+        ("ZB", "M. nigra", "9.5"),
+    ]
+    assert all(r["verbatimTraitUnit"] == "mm" for r in records)
+    two_rows = {**ROWS_MAPPING, "traits": [{"cells": [[1, "{mean}"], [2, "{sd}"]]}]}  # One trait in two rows
+    assert continued_mapping(mapping_from_json(two_rows), first, second) is None
+    other = rows_article("<table><tr><td>CBL</td><td>14.0</td></tr></table>").tables  # Other columns
+    assert continued_mapping(mapping_from_json(ROWS_MAPPING), other[0], other[1]) is None

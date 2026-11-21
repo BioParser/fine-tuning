@@ -23,6 +23,7 @@ from .tables import (
     GroupLine,
     MappingError,
     TableMapping,
+    TraitLine,
     check_mapping,
     clean_cell,
     is_empty_cell,
@@ -260,13 +261,19 @@ def read_mapping(data: Mapping[str, Any] | None, table: Table) -> tuple[TableMap
 
 
 def continued_mapping(first_mapping: TableMapping, first: Table, table: Table) -> TableMapping | None:
-    """The mapping of a continued table with the taxa in its rows: the trait columns and the fields
-    from the cells of the first table, for all the rows of this table that are not a copy of a header
-    row of the first table. None if the first mapping does not take the taxon from a cell."""
+    """The mapping of a continued table, from the mapping of the first table of its chain.
+
+    The taxa in the rows: the trait columns and the fields from the cells of the first table, for all
+    the rows of this table that are not a copy of a header row of the first table (None if the first
+    mapping does not take the taxon from a cell). The traits in the rows: _continued_rows. None also if
+    the tables do not have the same number of columns.
+    """
     if not first_mapping.records:
         return TableMapping(table=table.id, records=False)
-    if first_mapping.traits_in != "columns" or table.n_cols != first.n_cols or not first_mapping.groups:
+    if table.n_cols != first.n_cols or not first_mapping.groups:
         return None
+    if first_mapping.traits_in == "rows":
+        return _continued_rows(first_mapping, first, table)
     template_group = first_mapping.groups[0]
     if "taxon" not in template_group.cells and "taxon" not in first_mapping.fields:
         return None
@@ -288,6 +295,53 @@ def continued_mapping(first_mapping: TableMapping, first: Table, table: Table) -
         fields=first_mapping.fields,
         traits=first_mapping.traits,
         groups=groups,
+    )
+
+
+def _continued_rows(first_mapping: TableMapping, first: Table, table: Table) -> TableMapping | None:
+    """The traits in the rows: each row of the continued table is a trait with the cells of the traits
+    of the first mapping (the same templates and offsets), and its label is its name (verbatim form).
+    The group columns are the same, with their fields from the cells of the first table. The trait
+    fields that all the traits of the first mapping have (for example the unit) stay. None if the
+    traits of the first mapping have different cells, or cells in more than one row."""
+    patterns = {
+        tuple((index - t.cells[0][0], tpl, off) for index, tpl, off in t.cells) for t in first_mapping.traits
+    }
+    if len(patterns) != 1:
+        return None
+    pattern = patterns.pop()
+    if any(step for step, _, _ in pattern):
+        return None
+    groups = []
+    for g in first_mapping.groups:
+        fields = dict(g.fields)
+        for key, index in g.cells.items():
+            if text := clean_cell(first.text_at(index, g.index)):
+                fields[key] = text
+        groups.append(GroupLine(g.index, fields, {}, g.template, g.extra))
+    common = dict(first_mapping.traits[0].fields)
+    for trait in first_mapping.traits[1:]:
+        common = {k: v for k, v in common.items() if trait.fields.get(k) == v}
+    for key in ("trait", "traitname"):
+        common.pop(key, None)
+    first_trait = min(t.cells[0][0] for t in first_mapping.traits)
+    first_group = min(g.index for g in first_mapping.groups)
+    header = {tuple(clean_cell(c.text) for c in row) for row in first.grid[:first_trait]}
+    traits = []
+    for r, row in enumerate(table.grid):
+        texts = tuple(clean_cell(c.text) for c in row)
+        if texts in header or all(is_empty_cell(x) for x in texts[first_group:]):
+            continue
+        traits.append(TraitLine(tuple((r, tpl, off) for _, tpl, off in pattern), common))
+    return TableMapping(
+        table=table.id,
+        records=bool(traits),
+        traits_in="rows",
+        template=first_mapping.template,
+        fields=first_mapping.fields,
+        traits=traits,
+        groups=groups,
+        pool=first_mapping.pool,
     )
 
 
