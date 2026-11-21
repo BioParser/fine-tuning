@@ -319,21 +319,39 @@ def result_records(mapping: TableMapping, table: Table) -> list[dict[str, Any]]:
     return out
 
 
+MAX_CHAIN_CALLS = 5  # Model calls for the continued tables of one chain without a mapping to continue
+
+
 def map_article(
     doc: Document, generate: Any, max_new_tokens: int = 2048, *, examples: bool = True
 ) -> list[TableResult]:
-    """Map each table of an article. generate(messages, max_new_tokens) returns an infer.Generation."""
+    """Map each table of an article. generate(messages, max_new_tokens) returns an infer.Generation.
+
+    A chain of continued tables (one table over pages) keeps its last valid mapping, and each next table
+    of the chain continues it (continued_mapping) when it can. Without such a mapping, the model maps
+    at most MAX_CHAIN_CALLS tables of the chain: an article can have hundreds of continued pages.
+    """
     results: list[TableResult] = []
-    mappings: dict[str, TableMapping] = {}
+    chain_mapping: dict[str, tuple[TableMapping, Table]] = {}  # first table id -> (mapping, its table)
+    chain_calls: dict[str, int] = {}
     for table in tables_to_map(doc):
         first = chain_first(doc, table) if table.continues else None
-        if first is not None and first.id in mappings:
-            propagated = continued_mapping(mappings[first.id], first, table)
+        chain = first.id if first is not None else table.id
+        if first is not None and chain in chain_mapping:
+            base, base_table = chain_mapping[chain]
+            propagated = continued_mapping(base, base_table, table)
             if propagated is not None:
-                res = TableResult(table=table.id, mapping=None, from_table=first.id)
+                res = TableResult(table=table.id, mapping=None, from_table=base_table.id)
                 if propagated.records:
                     res.records = result_records(propagated, table)
                 results.append(res)
+                continue
+        if first is not None:
+            chain_calls[chain] = chain_calls.get(chain, 0) + 1
+            if chain_calls[chain] > MAX_CHAIN_CALLS:
+                results.append(
+                    TableResult(table=table.id, error=f"no mapping to continue in the chain of {chain}")
+                )
                 continue
         gen = generate(mapping_messages(doc, table, first, examples=examples), max_new_tokens)
         data, error = parse_output(gen.text, table.id)
@@ -347,7 +365,7 @@ def map_article(
             new_tokens=gen.new_tokens,
         )
         if mapping is not None:
-            mappings[table.id] = mapping
+            chain_mapping[chain] = (mapping, table)
             if mapping.records:
                 res.records = result_records(mapping, table)
         results.append(res)

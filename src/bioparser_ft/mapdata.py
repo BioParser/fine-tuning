@@ -21,7 +21,9 @@ articles. Each fold k gets data/map/<name>_f<k>/train.jsonl and test.jsonl.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import re
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from pathlib import Path
@@ -33,6 +35,20 @@ from .maptask import MAPPING_PROMPT_VERSION, mapping_messages, tables_to_map
 from .schema import PROMPT_VERSION
 
 MIN_REPRODUCED = 0.8
+# A table without labels whose caption or header has these words is a clear table without trait values
+CLEAR_NEGATIVE = re.compile(
+    r"loading|eigen|principal comp|\bPCA\b|p-distance|distance|accession|genbank|\bmodels?\b|\bAIC\b|akaike"
+    r"|regression|correlat|anova|\btests?\b|p.value|primer|localit|coordinat|confusion|classification|matrix"
+    r"|sequenc|haplotype|specimens examined|gazetteer|voucher",
+    re.IGNORECASE,
+)
+# A table without labels whose caption or header has these words (and none of the words above) can be a
+# trait table that the curator did not label: it is not a negative example
+MEASUREMENT_WORDS = re.compile(
+    r"measure|morphometr|\blength|\bwidth|breadth|\bmass\b|weight|cranial|skull|external|dimension|\bsize\b"
+    r"|forearm|craniodental|\bdental",
+    re.IGNORECASE,
+)
 MIN_ARTICLE_FOUND = 0.9
 
 
@@ -51,10 +67,27 @@ def fold_articles(cv_dir: Path, tag: str = "v10", folds: int = 5) -> dict[str, i
     return out
 
 
+def negative_kind(table: Any) -> str:
+    """ "clear" (statistics, genetics, localities), "ambiguous" (measurement words only) or "other"."""
+    head = " ".join([table.caption, *(" ".join(c.text for c in row) for row in table.grid[:2])])
+    if CLEAR_NEGATIVE.search(head):
+        return "clear"
+    return "ambiguous" if MEASUREMENT_WORDS.search(head) else "other"
+
+
 def build_examples(
-    links_path: Path, report_path: Path, mappings_path: Path
+    links_path: Path,
+    report_path: Path,
+    mappings_path: Path,
+    *,
+    min_reproduced: float = MIN_REPRODUCED,
+    negatives: str = "all",
 ) -> tuple[dict[str, list[dict[str, Any]]], Counter[str]]:
-    """The examples of each article, and the counts of the reasons to use or skip a table."""
+    """The examples of each article, and the counts of the reasons to use or skip a table.
+
+    negatives: "all" tables without labels (in the articles that the links find well), or "clear": not
+    the ambiguous ones (negative_kind).
+    """
     report = json.loads(report_path.read_text())
     paths: dict[str, Path] = {}
     linked: dict[str, set[str]] = defaultdict(set)
@@ -81,7 +114,7 @@ def build_examples(
             item = induced.get((article, table.id))
             if item is not None:
                 rate = item["reproduced"] / item["rows"] if item["rows"] else 0.0
-                if rate < MIN_REPRODUCED:
+                if rate < min_reproduced:
                     counts["skipped: mapping under the threshold"] += 1
                     continue
                 target = item["mapping"]
@@ -96,8 +129,12 @@ def build_examples(
                 counts["skipped: no labels, article not well found"] += 1
                 continue
             else:
+                kind = negative_kind(table)
+                if negatives == "clear" and kind == "ambiguous":
+                    counts["skipped: no labels, measurement words in the caption"] += 1
+                    continue
                 target = {"table": table.id, "records": False}
-                counts["no records"] += 1
+                counts[f"no records ({kind})"] += 1
             first = doc.table(table.continues) if table.continues else None
             messages = mapping_messages(doc, table, first, examples=False)
             messages.append({"role": "assistant", "content": compact(target)})
@@ -109,11 +146,24 @@ def build_examples(
                     "table": table.id,
                     "prompt_version": PROMPT_VERSION,
                     "mapping_prompt_version": MAPPING_PROMPT_VERSION,
+                    "negative": target.get("records") is False,
+                    "negative_kind": negative_kind(table) if target.get("records") is False else "",
                     "messages": messages,
                 }
             )
         out[article] = examples
     return out, counts
+
+
+def cap_negatives(rows: list[dict[str, Any]], ratio: float) -> list[dict[str, Any]]:
+    """At most ratio negatives for each positive: the clear negatives first, then a stable order."""
+    positives = [r for r in rows if not r["negative"]]
+    negatives = sorted(
+        (r for r in rows if r["negative"]),
+        key=lambda r: (r["negative_kind"] != "clear", hashlib.sha256(r["id"].encode()).hexdigest()),
+    )
+    keep = {r["id"] for r in negatives[: int(ratio * len(positives))]}
+    return [r for r in rows if not r["negative"] or r["id"] in keep]
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -127,8 +177,18 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument(
         "--out-dir", type=Path, default=Path("data/map/v1"), help="the folds go to <out-dir>_f<k>"
     )
+    ap.add_argument("--min-reproduced", type=float, default=MIN_REPRODUCED)
+    ap.add_argument("--negatives", choices=("all", "clear"), default="all")
+    ap.add_argument(
+        "--max-negative-ratio",
+        type=float,
+        default=None,
+        help="at most this number of negatives for each positive in the train split (the clear ones first)",
+    )
     args = ap.parse_args(argv)
-    examples, counts = build_examples(args.links, args.report, args.mappings)
+    examples, counts = build_examples(
+        args.links, args.report, args.mappings, min_reproduced=args.min_reproduced, negatives=args.negatives
+    )
     folds = fold_articles(args.cv_dir)
     missing = sorted(a for a in examples if a not in folds)
     if missing:
@@ -144,6 +204,8 @@ def main(argv: Sequence[str] | None = None) -> None:
                 if (folds[article] == k) == (split == "test")
                 for ex in exs
             ]
+            if split == "train" and args.max_negative_ratio is not None:
+                rows = cap_negatives(rows, args.max_negative_ratio)
             with (out / f"{split}.jsonl").open("w", encoding="utf-8") as fh:
                 for row in rows:
                     fh.write(json.dumps(row, ensure_ascii=False) + "\n")

@@ -197,3 +197,39 @@ def test_normalize_model_json() -> None:
         "groups": [{"index": 1, "taxon": "Myotis ater"}],
         "traits": [{"index": 2, "trait": "FA"}],
     }
+
+
+def test_a_long_chain_without_a_mapping_stops() -> None:
+    from bioparser_ft.maptask import MAX_CHAIN_CALLS
+
+    pages = [
+        {
+            "page_idx": "0",
+            "blocks": [
+                table_block(
+                    "<table><tr><td>Species</td><td>FA</td></tr><tr><td>Myotis ater</td><td>40.1</td></tr></table>"
+                )
+            ],
+        }
+    ]
+    for i in range(1, 9):
+        pages.append(
+            {
+                "page_idx": str(i),
+                "blocks": [
+                    table_block(
+                        f"<table><tr><td>Myotis x{i}</td><td>4{i}.0</td></tr></table>", continues_prev=True
+                    )
+                ],
+            }
+        )
+    doc = build_document({"pages": pages}, "x")
+    calls: list[int] = []
+
+    def generate(messages: list[dict[str, str]], max_new_tokens: int) -> FakeGeneration:
+        calls.append(1)
+        return FakeGeneration("not json")
+
+    results = map_article(doc, generate)
+    assert len(results) == 9 and len(calls) == 1 + MAX_CHAIN_CALLS
+    assert results[-1].error.startswith("no mapping to continue")
