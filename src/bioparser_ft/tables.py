@@ -643,7 +643,7 @@ _SUMMARY_FIELDS = ("measurementValue_min", "measurementValue_max", "dispersion",
 _THOUSANDS = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?")
 
 
-def _decimal(text: str) -> Decimal | None:
+def number_value(text: str) -> Decimal | None:
     """The number of a value ("1,234.5", "12,5", "-0.3"), or None for a text that is not a number."""
     text = text.strip().replace("−", "-")
     if _THOUSANDS.fullmatch(text.lstrip("-")):
@@ -682,7 +682,7 @@ def pool_records(records: Sequence[CellRecord], lines: Sequence[int] | None = No
         groups.setdefault((lines[i] if lines is not None else 0, fields), []).append(rec)
     out: list[CellRecord] = []
     for (_, key), members in groups.items():
-        numbers = [_decimal(m.record.get("verbatimTraitValue", "")) for m in members]
+        numbers = [number_value(m.record.get("verbatimTraitValue", "")) for m in members]
         values = [n for n in numbers if n is not None]
         poolable = (
             len(members) > 1

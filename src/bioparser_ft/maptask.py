@@ -31,6 +31,7 @@ from .tables import (
     mapping_from_json,
     table_text,
 )
+from .validate import add_warnings
 
 # map-v2: the fields as the article writes them (docs/annotation.md section 6). Code reads the trait
 # name from the label of its line and derives scientificName and traitName; "pool" for specimens.
@@ -578,7 +579,8 @@ def map_article(
     """Map each table of an article. generate(messages, max_new_tokens) returns an infer.Generation.
 
     The records are in the verbatim form (the ETS form of docs/annotation.md section 6).
-    derive_fields adds scientificName and traitName for all the records of the article.
+    derive_fields adds scientificName and traitName for all the records of the article, and
+    validate.add_warnings adds the warnings.
 
     A chain of continued tables (one table over pages) keeps its last valid mapping. Each next table
     of the chain continues it (continued_mapping) if it can. Without such a mapping, the model maps
@@ -637,5 +639,8 @@ def map_article(
             if mapping.records:
                 res.records = result_records(mapping, table, verbatim=True)
         results.append(res)
-    derive_fields([rec for res in results for rec in res.records], article_text(doc))
+    items = [rec for res in results for rec in res.records]
+    text = article_text(doc)
+    derive_fields(items, text)
+    add_warnings(items, text)
     return results
