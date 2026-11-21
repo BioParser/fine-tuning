@@ -20,17 +20,22 @@ Deterministic fixes applied here instead of trusting the model:
 * empty ``taxonRank`` inferred from the name (client rule, see infer_taxon_rank);
 * "H. sapiens" expanded to "Homo sapiens" when the genus is unambiguous in the output;
 * controlled vocabularies canonicalised exactly as in the training labels.
+
+The table pipeline of plan v2 (tables.py, maptask.py) has its own output: ets_dataset gives the ETS
+form of the client decisions (schema.ETS_RECORD_COLUMNS, with the evidence of each record), and
+delivered_tsv_records gives the 20 columns of the delivered files (write them with tsv.to_ets_tsv).
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, MutableMapping, Sequence
+from collections.abc import Iterable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 from .rowformat import parse_model_text
-from .schema import CONSTANT_COLUMNS, ETS_COLUMNS
+from .schema import CONSTANT_COLUMNS, ETS_COLUMNS, ETS_RECORD_COLUMNS, ORIGINAL_STUDY
 from .tsv import Record, canonicalize
 
 _PARENTHESES = re.compile(r"\([^)]*\)")  # "(Subgenus)" or "(Linnaeus, 1758)"
@@ -199,3 +204,57 @@ def records_from_json(payload: str | bytes) -> list[Record]:
     data = json.loads(payload)
     records = data["records"] if isinstance(data, Mapping) else data
     return [{c: str(r.get(c, "")) for c in ETS_COLUMNS} for r in records]
+
+
+def ets_record(record: Mapping[str, str]) -> Record:
+    """A record of the table pipeline in the ETS form (schema.ETS_RECORD_COLUMNS).
+
+    The cited source (associatedReferences of the pipeline) becomes references, and ORIGINAL_STUDY
+    becomes an empty value. taxonRank is in lowercase.
+    """
+    out = {column: record.get(column, "") for column in ETS_RECORD_COLUMNS}
+    source = record.get("associatedReferences", "")
+    out["references"] = "" if source.casefold() == ORIGINAL_STUDY.casefold() else source
+    out["taxonRank"] = out["taxonRank"].lower()
+    return out
+
+
+def ets_dataset(items: Sequence[Mapping[str, Any]], citation: str = "") -> dict[str, Any]:
+    """The ETS form of the records of one article: the dataset fields (schema.ETS_DATASET_FIELDS) and
+    the records, each with its evidence (the page, and the table cells or the sentence).
+
+    items: the records of the pipeline with their evidence, {"record", "page", "table", "cells",
+    "text"} (maptask.result_records, gold.gold_records). citation: the citation of the article; if
+    it is empty, the column "references" of the first record that has one.
+    """
+    if not citation:
+        citation = next((i["record"]["references"] for i in items if i["record"].get("references")), "")
+    records: list[dict[str, Any]] = []
+    for item in items:
+        record: dict[str, Any] = dict(ets_record(item["record"]))
+        evidence: dict[str, Any] = {
+            k: item[k] for k in ("page", "table", "text") if item.get(k) not in (None, "")
+        }
+        if item.get("cells"):
+            evidence["cells"] = [list(cell) for cell in item["cells"]]
+        record["evidence"] = evidence
+        records.append(record)
+    return {"bibliographicCitation": citation, "author": CONSTANT_COLUMNS["author"], "records": records}
+
+
+def delivered_tsv_records(records: Iterable[Mapping[str, str]], citation: str = "") -> list[Record]:
+    """The records of the pipeline in the 20 columns of the delivered TSV files (schema.ETS_COLUMNS).
+
+    references is the citation of the article (if citation is empty: the column of the record),
+    author is BioParser, associatedReferences is the cited source or ORIGINAL_STUDY, and taxonRank
+    is in lowercase. scientificName, traitName and warnings are not in these columns. Write the
+    records with tsv.to_ets_tsv.
+    """
+    out: list[Record] = []
+    for record in records:
+        row = {column: record.get(column, "") for column in ETS_COLUMNS}
+        row["references"] = citation or row["references"]
+        row.update(CONSTANT_COLUMNS)
+        row["taxonRank"] = row["taxonRank"].lower()
+        out.append(row)
+    return out

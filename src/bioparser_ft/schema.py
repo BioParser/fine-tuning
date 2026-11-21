@@ -239,6 +239,47 @@ OUTPUT_KEYS: Mapping[str, str] = MappingProxyType(
 assert tuple(OUTPUT_KEYS) == MODEL_COLUMNS, "one key for each generated column, in the same order"
 NO_RECORDS = "no records"  # The output for a block without measurements
 
+# Plan v2: the ETS form of the table pipeline (the client decisions of 2026-11-17 and 2026-11-21,
+# docs/annotation.md section 6). The records of the pipeline (tables.expand, maptask.result_records,
+# gold.gold_records) use the names of MODEL_COLUMNS and RECORD_EXTRA_COLUMNS. The ETS form
+# (postprocess.ets_dataset) is different in three points:
+# - "references" is the source that the article cites for the value: the column associatedReferences
+#   of the pipeline. The pipeline writes ORIGINAL_STUDY for the measurements of the study, and the ETS
+#   form writes an empty value for them.
+# - bibliographicCitation (the article) and author are one value for the dataset, not columns of the
+#   records. The column "references" of the pipeline holds the citation of the article.
+# - taxonRank is in lowercase (species, genus, subspecies), as in the ETS examples.
+# postprocess.delivered_tsv_records gives the 20 columns of the delivered files (ETS_COLUMNS).
+ORIGINAL_STUDY = "Original study"
+RECORD_EXTRA_COLUMNS: tuple[str, ...] = ("scientificName", "traitName", "warnings")
+ETS_RECORD_COLUMNS: tuple[str, ...] = (
+    "verbatimScientificName",
+    "scientificName",
+    "taxonRank",
+    "verbatimTraitName",
+    "traitName",
+    "verbatimTraitUnit",
+    "individualCount",
+    "measurementValue_min",
+    "measurementValue_max",
+    "dispersion",
+    "statisticalMethod",
+    "verbatimTraitValue",
+    "sex",
+    "lifeStage",
+    "measurementMethod",
+    "measurementRemarks",
+    "measurementAccuracy",
+    "measurementDeterminedBy",
+    "verbatimLocality",
+    "references",
+    "warnings",
+)
+ETS_DATASET_FIELDS: tuple[str, ...] = ("bibliographicCitation", "author")
+assert set(ETS_RECORD_COLUMNS) == (set(ETS_COLUMNS) - {"author", "associatedReferences"}) | set(
+    RECORD_EXTRA_COLUMNS
+), "the ETS form has the terms of the delivered files, without author and associatedReferences"
+
 _TASK = (
     "You are BioParser. Extract every trait measurement reported in the scientific "
     "article (Markdown converted from a PDF) as records.\n"
