@@ -4,20 +4,22 @@ from __future__ import annotations
 
 import json
 import zipfile
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from conftest import paper_a_markdown, paper_a_rows, write_ets
 
-from bioparser_ft.document import build_document
+from bioparser_ft.document import Document, build_document
 from bioparser_ft.evidence import (
+    Evidence,
     article_kind,
     header_rows,
     index_document,
     is_number_cell,
     link_articles,
+    link_records,
     link_row,
-    link_rows,
     name_form,
     report,
     trait_in,
@@ -25,6 +27,11 @@ from bioparser_ft.evidence import (
     value_kind,
     write_links,
 )
+
+
+def link_rows(doc: Document, records: Sequence[Mapping[str, str]]) -> list[Evidence]:
+    """The evidence of the rows in a document (evidence.link_records with the index of the document)."""
+    return link_records(records, index_document(doc))
 
 
 def block(kind: str, content: str = "", **extra: Any) -> dict[str, Any]:

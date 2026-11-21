@@ -13,7 +13,6 @@ import os
 import subprocess
 import sys
 from collections.abc import Sequence
-from typing import Any
 
 
 def world_size() -> int:
@@ -47,21 +46,6 @@ def per_device_grad_accum(grad_accum: int, processes: int) -> int:
     return grad_accum // processes
 
 
-def balanced_shards(costs: Sequence[float], parts: int) -> list[list[int]]:
-    """Split the item indices into `parts` lists with approximately equal sums of the costs.
-
-    The rule gives the most expensive item to the list with the smallest sum (LPT rule). The
-    result is deterministic, so all the processes calculate the same split.
-    """
-    shards: list[list[int]] = [[] for _ in range(parts)]
-    loads = [0.0] * parts
-    for i in sorted(range(len(costs)), key=lambda i: (-costs[i], i)):
-        part = min(range(parts), key=lambda p: (loads[p], p))
-        shards[part].append(i)
-        loads[part] += costs[i]
-    return shards
-
-
 def torchrun_command(num_gpus: int, module: str, args: Sequence[str]) -> list[str]:
     """The command that starts `python -m module args` one time for each GPU."""
     return [
@@ -88,20 +72,6 @@ def launch(num_gpus: int, module: str, args: Sequence[str]) -> int:
     # training (activation offload, tokenization) is faster with a share of the CPU cores.
     env.setdefault("OMP_NUM_THREADS", str(max(1, (os.cpu_count() or 1) // num_gpus)))
     return subprocess.run(torchrun_command(num_gpus, module, args), env=env, check=False).returncode
-
-
-def gather_objects[T](obj: T) -> list[T]:
-    """Return the `obj` of each process, in the sequence of the ranks. All processes must call it.
-
-    Use only for small objects, for example metric counts: the function sends them with pickle.
-    """
-    import torch.distributed as dist
-
-    if not (dist.is_available() and dist.is_initialized()) or dist.get_world_size() == 1:
-        return [obj]
-    out: list[Any] = [None] * dist.get_world_size()
-    dist.all_gather_object(out, obj)
-    return out
 
 
 def destroy_process_group() -> None:

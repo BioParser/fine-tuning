@@ -43,7 +43,6 @@ TAXON = "verbatimScientificName"
 TRAIT = "verbatimTraitName"
 KEY_COLUMNS = (TAXON, TRAIT)
 METRICS = ("row", "record_lenient", "cell", "value", "numbers", "value_lenient")
-SCORES = ("precision", "f1", "accuracy")
 
 
 def _norm(value: str) -> str:

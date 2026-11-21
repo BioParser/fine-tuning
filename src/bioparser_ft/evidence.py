@@ -563,10 +563,6 @@ def link_records(records: Sequence[Mapping[str, str]], index: DocumentIndex) -> 
     return out
 
 
-def link_rows(doc: Document, records: Sequence[Mapping[str, str]]) -> list[Evidence]:
-    return link_records(records, index_document(doc))
-
-
 # The report (plan v2, Phase 1.3)
 
 

@@ -637,7 +637,3 @@ def map_article(
         results.append(res)
     derive_fields([rec for res in results for rec in res.records], article_text(doc))
     return results
-
-
-def article_records(results: Sequence[TableResult]) -> list[dict[str, str]]:
-    return [r["record"] for res in results for r in res.records]
