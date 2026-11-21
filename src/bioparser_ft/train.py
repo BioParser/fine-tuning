@@ -416,8 +416,8 @@ def save_artifacts(
     metrics: dict[str, Any],
     trainer_state: Any = None,
 ) -> Path:
-    """Save the adapter, the processor and the facts of the training (the prompt version, the hashes
-    of the dataset, the example ids, the metrics) in bioparser_ft.json.
+    """Save the adapter, the processor and the facts of the training in bioparser_ft.json. The facts
+    are the prompt version, the hashes of the dataset, the example ids and the metrics.
 
     trainer_state (trainer.state) adds the validation metrics of each epoch and the best checkpoint.
     """

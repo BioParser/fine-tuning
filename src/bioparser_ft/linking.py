@@ -1,17 +1,15 @@
-"""Pair client ETS TSV files with parsed PDFs (stdlib only).
+"""Pair the client ETS TSV files with the parsed PDF files (stdlib only).
 
-Replaces the old "rename everything to 001-999 by hand" step. Matching is by
-normalised file stem, so ``ETS_Abdel-Hamid and Alqahtani, 2022.tsv`` pairs with
-``Abdel-Hamid and Alqahtani, 2022.zip`` (MinerU ``--format zip``) or ``.md``
-(``--format markdown``). Anything else goes in a tab-separated manifest
-(``<TAB>`` = tab character; names contain commas, so not CSV):
+The pairs come from the normalized file names. For example, ``ETS_Abdel-Hamid and Alqahtani,
+2022.tsv`` pairs with ``Abdel-Hamid and Alqahtani, 2022.zip`` (MinerU ``--format zip``) or ``.md``
+(``--format markdown``). Write the other pairs in a manifest. The manifest is tab-separated
+(``<TAB>`` is a tab character), because the names contain commas:
 
     tsv<TAB>markdown
     ETS_Abraham et al., 2022 part 2.tsv<TAB>Abraham et al., 2022.zip
 
-Several TSVs that point at the same parsed PDF are merged into one example.
-Parsed files are untrusted input: zip members are read into memory with a size cap
-and never extracted to disk (no zip-slip).
+More TSV files of one parsed PDF are one article. The parsed files are untrusted input: the code
+reads a zip member into memory with a size limit, and never extracts it to the disk (no zip slip).
 """
 
 from __future__ import annotations
@@ -131,11 +129,11 @@ def _author_and_year(key: str) -> tuple[str, str | None]:
 
 
 def read_manifest(path: Path) -> dict[str, str]:
-    """Manifest with columns tsv, markdown (file names, not paths).
+    """The manifest, with the columns tsv and markdown (file names, not paths).
 
-    Tab-separated by default, because the client's file names contain commas
-    ("Abdel-Hamid and Alqahtani, 2022.tsv"); a .csv file is read as comma-separated
-    and then needs quoted names (Excel's "Save as CSV" does that).
+    The manifest is tab-separated, because the file names of the client contain commas
+    ("Abdel-Hamid and Alqahtani, 2022.tsv"). A .csv file is comma-separated: then the names must
+    be in quotes ("Save as CSV" of Excel does this).
     """
     delimiter = "," if path.suffix.lower() == ".csv" else "\t"
     with path.open(newline="", encoding="utf-8-sig") as fh:

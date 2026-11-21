@@ -127,8 +127,8 @@ def trait_keys(name: str) -> frozenset[str]:
 
 
 def lenient_trait_groups(names: Iterable[str]) -> dict[str, str]:
-    """Map each trait name to the id of its group: names with a shared trait_keys key, and names that
-    are linked by a chain of shared keys, are in one group."""
+    """The id of the group of each trait name. Two names with a shared trait_keys key are in one group.
+    A chain of shared keys also puts names in one group."""
     parent: dict[str, str] = {}
 
     def root(x: str) -> str:

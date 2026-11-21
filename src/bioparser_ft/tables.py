@@ -5,13 +5,13 @@ A mapping (TableMapping) tells, for one table of the document model (document.py
 * ``traits_in``: ``"rows"`` (each trait is a row, and each group of records is a column, for example
   one column for each species) or ``"columns"`` (each trait is a column, and each group is a row);
 * the trait lines: for each trait, its cells (the index of the row or column, and the template of
-  the cell) and its fields: the trait name as the article defines it, the unit, SD or SE;
+  the cell) and its fields (for example the unit);
 * the group lines: for each group, its index and its fields (taxon, sex, life stage, locality, n,
   source), as text, or from a cell of the line ("from");
 * the fields of all the records of the table.
 
-expand() makes one record for each trait and each group. Its values come from the cells, through
-the template of each cell (parse_cell), so each record has its evidence: the page, the table, and the
+expand() makes one record for each trait and each group. The values come from the cells, through
+the template of each cell (parse_cell). So each record has its evidence: the page, the table, and the
 cells with their text. A record cannot contain a number that is not in its cells.
 
 A template has slots for the numbers: ``{mean}``, ``{sd}``, ``{min}``, ``{max}``, ``{n}``, and ``{_}``
@@ -20,11 +20,11 @@ for a number to skip, and ``{text}`` for a category ("Insectivore"). For example
 ``||``: ``"{mean} ({min}-{max}) {n} || {mean}"``. A dash, a space or "±" in a template accepts all its forms in
 the cell ("-", "–", "—", "−"). The values are copied as the cell writes them.
 
-The fields use the short keys of the output format (schema.OUTPUT_KEYS): taxon, trait, unit, n, min,
-max, disp, stat, value, sex, stage, by, locality, source; and sciname and traitname for the accepted
-names (scientificName, traitName). ``"pool": true`` makes one summary record of the specimen values of
-each group (pool_records). expand(..., verbatim=True) keeps the fields as the article writes them (the
-ETS form of docs/annotation.md section 6); the default gives the forms of the delivered labels.
+The fields use the short keys of schema.OUTPUT_KEYS: taxon, trait, unit, n, min, max, disp, stat,
+value, sex, stage, by, locality and source. sciname and traitname are the accepted names
+(scientificName, traitName). ``"pool": true`` makes one summary record of the specimen values of each
+group (pool_records). expand(..., verbatim=True) keeps the fields as the article writes them (the ETS
+form of docs/annotation.md section 6). The default gives the forms of the delivered labels.
 """
 
 from __future__ import annotations
@@ -110,8 +110,8 @@ _LABEL_UNIT = re.compile(r"\s*[\(\[]\s*(?:mm|cm|m|mg|g|kg|ml|Hz|kHz|ms|s|%|°C|N
 
 
 def plain_label(text: str) -> str:
-    """A label as the article writes it: "CM^3L" -> "CM³L", "CM_3L" -> "CM₃L" (document.inline_text
-    writes ^ and _), no footnote marks, and no unit at the end ("FA (mm)" -> "FA")."""
+    """A label as the article writes it: "CM^3L" -> "CM³L" and "CM_3L" -> "CM₃L" (document.inline_text
+    writes ^ and _). The label has no footnote marks and no unit at the end ("FA (mm)" -> "FA")."""
     text = re.sub(r"\^(\d+)", lambda m: m.group(1).translate(_SUPERSCRIPTS), text)
     text = re.sub(r"_(\d+)", lambda m: m.group(1).translate(_SUBSCRIPTS), text)
     return _LABEL_UNIT.sub("", " ".join(_MARKS.sub("", text).split()))
@@ -233,9 +233,9 @@ def parse_cell(text: str, template: str) -> dict[str, str] | None:
 
 @dataclass(frozen=True)
 class TraitLine:
-    """One trait and its cells. Each cell is (index, template, offset): the index of the row or column
-    of the trait, the template ("" = the template of the table), and the offset on the group axis.
-    An offset gives a value in a sub-column (or a sub-row) of the group: for example the columns
+    """One trait and its cells. Each cell is (index, template, offset). The index is the row or the
+    column of the trait. The template "" is the template of the table. The offset is on the group
+    axis: it gives a value in a sub-column (or a sub-row) of the group. For example, the columns
     "x̄ | min | max | SD" under each region are the offsets 0, 1, 2 and 3."""
 
     cells: tuple[tuple[int, str, int], ...]
@@ -532,8 +532,8 @@ def _is_value_text(text: str) -> bool:
 
 
 def trait_label(mapping: TableMapping, table: Table, trait: TraitLine) -> str:
-    """The label of a trait line as the article writes it (plain_label): the last text of its line
-    before the first group line ("" if there is none)."""
+    """The label of a trait line as the article writes it (plain_label). This is the last text of
+    the line before the first group line, or "" if there is no text."""
     index = trait.cells[0][0]
     first = min((g.index for g in mapping.groups), default=0)
     if mapping.traits_in == "rows":
@@ -556,9 +556,9 @@ def _position(mapping: TableMapping, trait_line: int, group_line: int) -> tuple[
 def expand(mapping: TableMapping, table: Table, *, verbatim: bool = False) -> Expansion:
     """Make the records of a table from its mapping. Each record has the cells of its values.
 
-    verbatim: the fields as the article writes them (verbatim_field, the ETS form), not the forms of
-    the delivered labels (canonical_field, for the silver targets of the client rows). A trait without
-    a "trait" field then gets the label of its line (trait_label).
+    verbatim: the fields as the article writes them (verbatim_field, the ETS form). Without it, the
+    fields get the forms of the delivered labels (canonical_field, for the silver targets). With it,
+    a trait without a "trait" field gets the label of its line (trait_label).
     """
     check_mapping(mapping, table)
     form = verbatim_field if verbatim else canonical_field
@@ -661,13 +661,20 @@ def _decimal(text: str) -> Decimal | None:
 def pool_records(records: Sequence[CellRecord], lines: Sequence[int] | None = None) -> list[CellRecord]:
     """One summary record of the specimen records of each group (docs/annotation.md section 6).
 
-    The records of single specimens with the same fields (taxon, trait, sex, life stage, locality and
-    the other fields) and the same trait line (lines: the trait line of each record, so that two
-    traits with the same label are not pooled) become one record: the mean and the sample SD (n - 1), rounded to the decimals
-    of the specimen values (as in the delivered samples), the minimum and the maximum as the cells
-    write them, and n. The record gets the warning "calculated from n specimen values", and its
-    evidence is all the specimen cells. A group of one specimen stays as it is, and also a group
-    with a range, a dispersion, an n that is not 1 or a value that is not a number.
+    The records of single specimens with the same fields and the same trait line become one record.
+    The fields are the taxon, the trait, the sex, the life stage, the locality and the other fields.
+    lines gives the trait line of each record, so that two traits with the same label stay apart.
+    The record has:
+
+    * the mean and the sample SD (n - 1), with the decimals of the specimen values (as in the
+      delivered samples);
+    * the minimum and the maximum as the cells write them, and n;
+    * the warning "calculated from n specimen values", and all the specimen cells as evidence.
+
+    These groups stay as they are:
+
+    * a group of one specimen;
+    * a group with a range, a dispersion, an n that is not 1, or a value that is not a number.
     """
     groups: dict[tuple[int, tuple[tuple[str, str], ...]], list[CellRecord]] = {}
     for i, rec in enumerate(records):

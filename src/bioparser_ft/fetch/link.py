@@ -138,7 +138,7 @@ _LETTER_DIGIT = re.compile(r"(?<=[a-z])(?=[0-9])|(?<=[0-9])(?=[a-z])")
 def _words(text: str) -> str:
     """Return norm(text) with a space between a letter and a digit.
 
-    The numbers of the affiliations follow the names of the authors without a space:
+    The numbers of the affiliations follow the names of the authors without a space. For example,
     "Quiroga-Carmona1,2,3" gives "quiroga carmona 1 2 3", not "quiroga carmona1 2 3".
     """
     return _LETTER_DIGIT.sub(" ", norm(text))

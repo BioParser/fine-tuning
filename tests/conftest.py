@@ -121,8 +121,8 @@ def paper_a_markdown() -> str:
 
 
 def paper_a_mineru_markdown() -> str:
-    """The start of the markdown.md that MinerU 4.2.3 (mineru-kit parse --format zip --tier basic)
-    wrote for a synthetic PDF file with the table of paper A. MinerU 4.1.6 wrote the same text.
+    """The start of the markdown.md that MinerU 4.2.3 wrote for a synthetic PDF file with the table of
+    paper A (mineru-kit parse --format zip --tier basic). MinerU 4.1.6 wrote the same text.
     Different from paper_a_markdown(): a pipe table, an ASCII hyphen in the range and inline LaTeX."""
     return (
         "# Bats of Somewhere: morphometrics of two Myotis species\n\n"

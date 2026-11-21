@@ -69,8 +69,8 @@ def host_of(url: httpx.URL) -> str:
 def is_public_host(host: str) -> bool:
     """Return False if the host is, or resolves to, a loopback, private or link-local address.
 
-    A landing page, a redirect or an API record can send the client to an internal address,
-    for example 169.254.169.254 (cloud metadata) or 192.168.1.1 (a router). If DNS cannot
+    A landing page, a redirect or an API record can send the client to an internal address. Two
+    examples are 169.254.169.254 (cloud metadata) and 192.168.1.1 (a router). If DNS cannot
     resolve the host, return True: httpx then gives the DNS error.
     """
     try:

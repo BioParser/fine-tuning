@@ -1,12 +1,13 @@
-"""The mapping task: the model reads one table and writes its mapping (plan v2, Phase 2.7; stdlib only).
+"""The mapping task: the model reads one table and writes its mapping (stdlib only).
 
-The input of the model is one table of the document model with the index of each row and column
-(tables.table_text), its caption and footnotes, the title of the article, and the definitions of the
-abbreviations of the table (abbreviations.definitions). The output is one JSON mapping (tables.py). Code then
-expands the mapping into records, so each value comes from its cell.
+The input of the model is one table of the document model, with the index of each row and column
+(tables.table_text). It also has the caption, the footnotes and the abbreviation definitions of
+the table (abbreviations.definitions), and the title of the article. The
+output is one JSON mapping (tables.py). Then code expands the mapping into records, so each value
+comes from its cell.
 
-A table that continues the table before it (on the next page) with the taxa in its rows gets the
-mapping of the first table: the same trait columns and the same fields from the cells of each row.
+A continued table (on the next page) gets the mapping of the first table if the two tables have the
+same columns (continued_mapping).
 """
 
 from __future__ import annotations
@@ -238,8 +239,8 @@ def _clean_fields(fields: Any) -> dict[str, Any]:
 
 
 def normalize_model_json(data: Mapping[str, Any]) -> dict[str, Any]:
-    """Correct the usual mistakes of a model output before the schema check: a list of field objects,
-    "N/A" or null values, an index written as "c3", one object in place of a list."""
+    """Correct the usual mistakes of a model output before the schema check. The mistakes are a list
+    of field objects, "N/A" or null values, an index such as "c3", and one object in place of a list."""
     out = dict(data)
     if "fields" in out:
         out["fields"] = _clean_fields(out["fields"])
@@ -290,10 +291,10 @@ def read_mapping(data: Mapping[str, Any] | None, table: Table) -> tuple[TableMap
 def continued_mapping(first_mapping: TableMapping, first: Table, table: Table) -> TableMapping | None:
     """The mapping of a continued table, from the mapping of the first table of its chain.
 
-    The taxa in the rows: the trait columns and the fields from the cells of the first table, for all
-    the rows of this table that are not a copy of a header row of the first table (None if the first
-    mapping does not take the taxon from a cell). The traits in the rows: _continued_rows. None also if
-    the tables do not have the same number of columns.
+    The taxa in the rows: each row of this table is a group, with the trait columns and the fields of
+    the first mapping. A copy of a header row of the first table is not a group. If the first mapping
+    does not take the taxon from a cell, the result is None. The traits in the rows: _continued_rows.
+    The result is also None if the two tables do not have the same number of columns.
     """
     if not first_mapping.records:
         return TableMapping(table=table.id, records=False)
@@ -326,11 +327,11 @@ def continued_mapping(first_mapping: TableMapping, first: Table, table: Table) -
 
 
 def _continued_rows(first_mapping: TableMapping, first: Table, table: Table) -> TableMapping | None:
-    """The traits in the rows: each row of the continued table is a trait with the cells of the traits
-    of the first mapping (the same templates and offsets), and its label is its name (verbatim form).
-    The group columns are the same, with their fields from the cells of the first table. The trait
-    fields that all the traits of the first mapping have (for example the unit) stay. None if the
-    traits of the first mapping have different cells, or cells in more than one row."""
+    """The traits in the rows: each row of the continued table is a trait. It has the cells of the
+    traits of the first mapping (the same templates and offsets), and its label is its name. The
+    group columns are the same, with their fields from the cells of the first table. The trait fields
+    that all the traits of the first mapping have (for example the unit) stay. The result is None if
+    the traits of the first mapping have different cells, or cells in more than one row."""
     patterns = {
         tuple((index - t.cells[0][0], tpl, off) for index, tpl, off in t.cells) for t in first_mapping.traits
     }
@@ -408,9 +409,10 @@ _NEW_NAME = re.compile(r"\s+(?:sp\.?\s*nov\.?|n\.\s*sp\.?|sp\.\s*n\.)$", re.IGNO
 
 
 def accepted_name(verbatim: str, text: str) -> str:
-    """scientificName for a verbatim name: each abbreviated word in full ("M. ater" -> "Myotis ater"),
-    from the full form that the text of the article writes. "" if the text has no full form of a word,
-    or more than one. A new name loses "sp. nov."; other words of open nomenclature stay ("cf.")."""
+    """scientificName for a verbatim name: each abbreviated word in full ("M. ater" -> "Myotis ater").
+    The full words come from the text of the article. The result is "" if the text has no full form
+    of a word, or more than one. A new name loses "sp. nov.", but the other words of open nomenclature
+    stay ("cf.")."""
     words = verbatim.split()
     out = list(words)
     for i, word in enumerate(words):
@@ -479,12 +481,12 @@ def _label_pattern(label: str) -> str:
 
 
 def defined_trait_name(label: str, text: str) -> str:
-    """traitName for a verbatim trait name: the name that the article defines for the label ("FA =
-    forearm length", "FA, forearm length;", "HB (head and body length)", "forearm length (FA)"),
-    else the label if it is a full name ("Body weight"), else "".
+    """traitName for a verbatim trait name: the name that the article defines for the label.
 
-    Of the definitions in the text, a definition of a list ("FA = ...") comes first, then a name with a
-    measurement word (length, breadth, mass, ...), then the first one.
+    The definitions can be "FA = forearm length", "FA, forearm length;", "HB (head and body length)"
+    or "forearm length (FA)". If the article defines no name, the result is the label if it is a full
+    name ("Body weight"), else "". Of the definitions in the text, a definition of a list ("FA = ...")
+    comes first. Then comes a name with a measurement word (length, breadth, mass), then the first one.
     """
     if not label:
         return ""
@@ -575,11 +577,11 @@ def map_article(
 ) -> list[TableResult]:
     """Map each table of an article. generate(messages, max_new_tokens) returns an infer.Generation.
 
-    The records are in the verbatim form (the ETS form of docs/annotation.md section 6), and
+    The records are in the verbatim form (the ETS form of docs/annotation.md section 6).
     derive_fields adds scientificName and traitName for all the records of the article.
 
-    A chain of continued tables (one table over pages) keeps its last valid mapping, and each next table
-    of the chain continues it (continued_mapping) when it can. Without such a mapping, the model maps
+    A chain of continued tables (one table over pages) keeps its last valid mapping. Each next table
+    of the chain continues it (continued_mapping) if it can. Without such a mapping, the model maps
     at most MAX_CHAIN_CALLS tables of the chain: an article can have hundreds of continued pages.
     """
     results: list[TableResult] = []

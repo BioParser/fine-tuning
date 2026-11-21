@@ -1,10 +1,9 @@
-"""Deterministic cleaning of PDF-parser output (MinerU markdown).
+"""The cleaning of the text of the PDF parser (MinerU), with the same result each time.
 
-Used by schema.build_messages(), i.e. identically at training and inference time.
-Only lossless-for-the-task changes are made: HTML tables, <sup>/<sub> and LaTeX are
-kept because trait values live in them. The reference list and the administrative back
-matter (acknowledgements, funding, ...) are removed: they are about a fifth of the tokens
-of an article, and on the delivered data they contain 1 of 10,020 labelled numbers.
+document.py cleans the text of each block with clean_markdown. The cleaning loses nothing that the
+task needs: the HTML tables, <sup> and <sub> and the LaTeX stay, because they hold trait values.
+clean_markdown can also remove the reference list and the administrative back matter
+(acknowledgements, funding and similar sections).
 """
 
 from __future__ import annotations

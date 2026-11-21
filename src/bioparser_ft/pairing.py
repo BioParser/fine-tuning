@@ -53,9 +53,9 @@ def _sort_tsvs(paths: list[Path]) -> None:
 def join_by_citation(pairs: Sequence[Pair], unmatched: Sequence[Path]) -> tuple[list[Path], list[str]]:
     """Add each unmatched TSV file to the article whose TSV files have the same citation.
 
-    The client writes the same citation in all the TSV files of one article, for example
-    "Abraham et al., 2022" and "Abraham et al., 2022 part 2". Returns the TSV files that stay
-    unmatched, and a message for each file that joined an article or that has two candidates.
+    The client writes the same citation in all the TSV files of one article. An example is
+    "Abraham et al., 2022" and "Abraham et al., 2022 part 2". The result has the TSV files without a
+    pair, and a message for each file that joined an article or that has two candidates.
     """
     owners: dict[str, set[int]] = defaultdict(set)
     for i, pair in enumerate(pairs):

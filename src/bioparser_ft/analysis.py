@@ -112,10 +112,10 @@ def _interval(values: list[float]) -> list[float]:
 def paired_bootstrap(a: Mapping[str, dict[str, Any]], b: Mapping[str, dict[str, Any]]) -> dict[str, Any]:
     """The F1 difference B - A for each INTERVAL_METRICS level, and its 95% interval.
 
-    A and B are the per-block scores of two prediction files on the same gold. Each resample takes
-    the same whole articles (all their blocks) from A and from B, so the difference of the blocks,
-    not of the samples, counts. If the interval does not contain 0, B is better (or worse) than the
-    noise of the test articles. The noise between two training runs is not in the interval.
+    A and B are the scores of two runs for each article, on the same references. Each resample
+    takes the same articles from A and from B, so only the difference of the runs counts. If the
+    interval does not contain 0, B is better (or worse) than the noise of the test articles. The
+    noise between two training runs is not in the interval.
     """
     ids = sorted(a.keys() & b.keys())
     if not ids:

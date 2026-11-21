@@ -1,4 +1,4 @@
-"""Checks on the real client files. pytest skips them if BIOPARSER_ETS_DIR is not set."""
+"""Checks on the real client files. pytest skips them if BIOPARSER_ETS_DIR is not set.
 
 BIOPARSER_ETS_DIR=fine_tuning_data/ets_tsv uv run pytest tests/test_real_data.py -s
 """

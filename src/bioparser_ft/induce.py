@@ -3,22 +3,24 @@
     uv run bioparser-induce --out-dir outputs/mappings
 
 For each table with label rows that evidence.py links to its cells, induce() finds a mapping
-(tables.py). These mappings are the silver targets of the mapping task (plan v2, Phase 2.3).
+(tables.py). These mappings are the silver targets of the mapping task.
 
-1. Traits in rows or in columns: the cells of one trait share a row (traits in rows) or a column;
-   the cells of one group (taxon, sex, life stage, locality) share the other line. Each gives a vote.
-2. The cells of a label row give a pattern: the index of each cell on the trait axis, and its offset
-   on the group axis from the first cell (sub-columns). One pattern is one trait line.
+1. Traits in rows or in columns: the cells of one trait share a row (traits in rows) or a column.
+   The cells of one group (taxon, sex, life stage, locality) share the other line. Each gives a vote.
+2. The cells of a label row give a pattern. The pattern has the index of each cell on the trait
+   axis, and its offset on the group axis from the first cell (sub-columns). One pattern is one
+   trait line.
 3. The anchor of a label row (its first cell) gives its group line.
 4. Each label value in its cell becomes a slot of the cell template: "873 ± 54.8(785 - 970)" with
    the mean 873 and the SD 54.8 gives "{mean} ± {sd}({min} - {max})".
 5. A field with one value in all the label rows of the table is a field of the table. Else, a field
-   with one value in each trait line is a trait field, and a field with one value in each group line
-   is a group field (from a cell of the line if all the groups have the value in the same line).
+   with one value in each trait line is a trait field. A field with one value in each group line is
+   a group field. If all the groups have the value in the same line, the field comes from that cell.
 
 reproduce() expands the mapping and compares the records with the label rows. A label row that the
-mapping cannot give again is a value that the curator calculated (a summary of specimen columns), a
-convention that differs from row to row, or a layout that a mapping cannot express.
+mapping cannot give again can be a value that the curator calculated (a summary of specimen
+columns). It can also be a convention that differs from row to row, or a layout that a mapping
+cannot express.
 """
 
 from __future__ import annotations

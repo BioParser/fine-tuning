@@ -13,9 +13,9 @@ The targets come from the evidence links (bioparser-evidence) and the induced ma
 * a continued table without its own label rows is not an example: the runner gives it the mapping of
   its first table.
 
-The gold articles of plan v2 are never in the dataset. The folds are the folds of the cross-validation
-of plan v1 (configs/cv_folds.json), so the scores of the mapping task and of the v10 block model are
-on the same articles. Each fold k gets data/map/<name>_f<k>/train.jsonl and test.jsonl.
+The gold articles are never in the dataset. The folds are the folds of the cross-validation of plan
+v1 (configs/cv_folds.json). So the scores of the mapping task and of the v10 block model are on the
+same articles. Each fold k gets data/map/<name>_f<k>/train.jsonl and test.jsonl.
 """
 
 from __future__ import annotations
@@ -79,8 +79,8 @@ def build_examples(
 ) -> tuple[dict[str, list[dict[str, Any]]], Counter[str]]:
     """The examples of each article, and the counts of the reasons to use or skip a table.
 
-    negatives: "all" tables without labels (in the articles that the links find well), or "clear": not
-    the ambiguous ones (negative_kind).
+    negatives: "all" uses all the tables without labels in the articles that the links find well.
+    "clear" does not use the ambiguous ones (negative_kind).
     """
     report = json.loads(report_path.read_text())
     paths: dict[str, Path] = {}

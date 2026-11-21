@@ -1,8 +1,8 @@
 """The numbers of the label rows that are in the parsed text of their article (stdlib only).
 
-An article is useful only if its label values are in its parsed text. A low coverage shows a TSV
-file linked to the wrong PDF, tables that the parser lost (for example tables as images), or values
-from supplementary files that were not parsed. pairing.exclusion_reason excludes such an article.
+An article is useful only if its label values are in its parsed text. A low coverage can show a TSV
+file linked to the wrong PDF, or tables that the parser lost (for example tables as images). It can
+also show values from supplementary files. pairing.exclusion_reason excludes such an article.
 """
 
 from __future__ import annotations
@@ -45,8 +45,8 @@ def _canonical_numbers(token: str) -> set[str]:
 
 
 def numbers_in(text: str, *, min_value: int = 10) -> set[str]:
-    """The canonical numbers of the text. The function skips the integers below min_value: a small
-    count such as "3" is in almost all articles, so it does not show if a value is in the text."""
+    """The canonical numbers of the text, without the integers below min_value. A small count such as
+    "3" is in almost all articles, so it does not show if a value is in the text."""
     out: set[str] = set()
     for token in _NUMBER.findall(text):
         if len(token) > MAX_NUMBER_CHARS:

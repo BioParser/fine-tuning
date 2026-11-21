@@ -27,12 +27,13 @@ _RANK_SUFFIXES = (("oidea", "Superfamily"), ("idae", "Family"), ("inae", "Subfam
 
 
 def infer_taxon_rank(name: str) -> str:
-    """Client rule: 1 word Genus, 2 Species, 3 Subspecies; suffixes for higher ranks.
+    """The rule of the client: 1 word is Genus, 2 words are Species, 3 words are Subspecies. A suffix
+    gives a higher rank.
 
-    Refined on the delivered labels (98.8% -> 99.9% agreement): open nomenclature
-    ("Myotis cf. ater" is a species, "Rhinolophus sp. nov." and "Soriculus sp. 3"
-    are species, "Berylmys sp." is a genus record) and trailing authorship
-    ("Canis lupus Linnaeus, 1758"). Returns "" when the name gives no clue.
+    The rule also knows open nomenclature. "Myotis cf. ater", "Rhinolophus sp. nov." and "Soriculus
+    sp. 3" are species, and "Berylmys sp." is a genus. An authorship at the end does not
+    count ("Canis lupus Linnaeus, 1758"). With these additions, the rule agrees with 99.9% of the
+    delivered ranks (before: 98.8%). The result is "" if the name gives no rank.
     """
     if not name.strip():
         return ""
@@ -73,12 +74,14 @@ def ets_record(record: Mapping[str, str]) -> Record:
 
 
 def ets_dataset(items: Sequence[Mapping[str, Any]], citation: str = "") -> dict[str, Any]:
-    """The ETS form of the records of one article: the dataset fields (schema.ETS_DATASET_FIELDS) and
-    the records, each with its evidence (the page, and the table cells or the sentence).
+    """The ETS form of the records of one article. It has the dataset fields
+    (schema.ETS_DATASET_FIELDS) and the records. Each record has its evidence: the page, and the
+    table cells or the sentence.
 
     items: the records of the pipeline with their evidence, {"record", "page", "table", "cells",
-    "text"} (maptask.result_records, gold.gold_records). citation: the citation of the article; if
-    it is empty, the column "references" of the first record that has one.
+    "text"} (maptask.result_records, gold.gold_records).
+    citation: the citation of the article. If it is empty, the function uses the column
+    "references" of the first record that has one.
     """
     if not citation:
         citation = next((i["record"]["references"] for i in items if i["record"].get("references")), "")
@@ -98,10 +101,12 @@ def ets_dataset(items: Sequence[Mapping[str, Any]], citation: str = "") -> dict[
 def delivered_tsv_records(records: Iterable[Mapping[str, str]], citation: str = "") -> list[Record]:
     """The records of the pipeline in the 20 columns of the delivered TSV files (schema.ETS_COLUMNS).
 
-    references is the citation of the article (if citation is empty: the column of the record),
-    author is BioParser, associatedReferences is the cited source or ORIGINAL_STUDY, and taxonRank
-    is in lowercase. scientificName, traitName and warnings are not in these columns. Write the
-    records with tsv.to_ets_tsv.
+    * references is the citation of the article. If citation is empty, it is the column of the record.
+    * author is BioParser, and taxonRank is in lowercase.
+    * associatedReferences is the cited source or ORIGINAL_STUDY.
+
+    scientificName, traitName and warnings are not in these columns. Write the records with
+    tsv.to_ets_tsv.
     """
     out: list[Record] = []
     for record in records:

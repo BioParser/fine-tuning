@@ -1,6 +1,6 @@
 """The reader and the writer of the client ETS TSV files (stdlib only).
 
-The client files (the labels) are exports of Excel: a cell can be in quotes and contain TABs and
+The client files (the labels) are exports of Excel. A cell can be in quotes and contain TABs and
 CRLF line breaks, for example ``"Greatest Length of Skull<TAB>/Breadth Across Molars"`` or more
 references with CRLF between them. The reader uses the ``csv`` module, which knows the quotes:
 ``line.split("\\t")`` breaks 150 rows of the delivered data. ``normalize_cell`` gives each cell one
@@ -38,17 +38,18 @@ _INLINE_WS = re.compile(r"\s+")  # Unicode-aware: TAB, NBSP (801 cells), thin sp
 def _join_whitespace(match: re.Match[str]) -> str:
     """Return LIST_SEPARATOR for a whitespace run with a line break, and one space for other runs.
 
-    normalize_cell uses this function in one regex pass, so the time is linear for each cell.
+    normalize_cell uses this function in one regex pass. So the time is linear for each cell.
     """
     return LIST_SEPARATOR if _LINE_BREAK.search(match.group()) else " "
 
 
 def normalize_cell(value: str | None) -> str:
-    """Make a cell safe for the model TSV dialect and remove invisible noise.
+    """Make a cell one line of text without invisible characters.
 
-    NFC; drop control/zero-width chars; strip (2,275 delivered cells had stray
-    leading/trailing spaces such as "mm " or " 0.1 mm"); join internal line breaks
-    with " | "; collapse all other whitespace, incl. TAB and NBSP, to one space.
+    The steps: NFC; remove the control characters and the characters of zero width; remove the
+    spaces at the start and at the end (2,275 delivered cells had them, for example "mm " or
+    " 0.1 mm"); join the line breaks with " | "; make each other run of spaces, TABs and NBSPs one
+    space.
     The code does not use NFKC on purpose: NFKC changes units such as "mm²" to "mm2".
     """
     if not value:

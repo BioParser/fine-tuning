@@ -1,7 +1,7 @@
 """The abbreviations of an article and the sentences that define them (stdlib only).
 
 The mapping task gives the model the sentences that define the abbreviations of a table
-(maptask.table_definitions), so that it knows the traits of the labels "FA" or "GLS".
+(maptask.table_definitions). Then the model knows the traits of labels such as "FA" or "GLS".
 """
 
 from __future__ import annotations

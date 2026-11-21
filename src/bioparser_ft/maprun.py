@@ -9,8 +9,7 @@ the error, and the records with their cells. A second run skips the articles tha
 bioparser-map-score compares the records of a run with all the client rows of each article
 (outputs/evidence/links.jsonl), or with the gold set (--gold-dir). It also scores the fixed
 predictions of the v10 block model of plan v1 on the same articles
-(outputs/baseline/v10_predictions.jsonl), and compares the two with a paired bootstrap over the
-articles. All the scores come from evaluate.score_document.
+(outputs/baseline/v10_predictions.jsonl). A paired bootstrap over the articles compares the two. All the scores come from evaluate.score_document.
 """
 
 from __future__ import annotations

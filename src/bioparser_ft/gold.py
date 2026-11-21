@@ -11,13 +11,15 @@ table and text against the PDF pages:
      "text_records": [{"record": {...ETS columns...}, "page": 3, "quote": "..."}],
      "notes": ["..."]}
 
-The gold records are the records of the mappings (tables.expand with verbatim=True: each value from
-its cell, each field as the article writes it) and the text records, with the references and the rank
-of the article (document fields). The fields follow docs/annotation.md section 6: the verbatim names,
-and the accepted names in "sciname" and "traitname"; "pool": true for a table of specimens. The review sheet shows
-each table with its indexes, the induced mapping (bioparser-induce) and the client rows with their
-evidence (bioparser-evidence), so that the check can start from them. The files contain client data:
-keep them in outputs/.
+The gold records are the records of the mappings and the text records, with the references and the
+rank of the article. tables.expand with verbatim=True makes the records of a mapping: each value
+comes from its cell, and each field is as the article writes it. The fields follow
+docs/annotation.md section 6: the verbatim names, the accepted names in "sciname" and "traitname",
+and "pool": true for a table of specimens.
+
+The review sheet shows each table with its indexes, the induced mapping (bioparser-induce) and the
+client rows with their evidence (bioparser-evidence). The check of a gold article starts from it.
+The files contain client data: keep them in outputs/.
 """
 
 from __future__ import annotations
@@ -189,8 +191,9 @@ def gold_records(gold: Mapping[str, Any], doc: Document, references: str = "") -
 def draft(
     doc: Document, links: Sequence[Mapping[str, Any]], induced: Mapping[str, Mapping[str, Any]]
 ) -> dict[str, Any]:
-    """The start of a gold.json: the induced mapping of each linked table, "records": false for the
-    other tables, and the client rows that the links find in the text (to check one by one)."""
+    """The start of a gold.json. It has the induced mapping of each linked table, and "records": false
+    for the other tables. It also has the client rows that the links find in the text, to check one by
+    one."""
     tables: dict[str, Any] = {}
     for table in doc.tables:
         if table.block.back_matter or not table.grid:

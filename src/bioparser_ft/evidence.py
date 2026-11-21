@@ -9,14 +9,13 @@ The evidence of a row is the place of its values in the document model (document
 * ``none``: no place holds a value of the row. The reason tells why.
 
 The values of a row are the numbers of coverage.SUPPORT_COLUMNS: decimals, and integers of 10 or
-more. A small integer such as "3" is in
-almost every table, so it cannot find a place. A row without such a number (a category such as
-"Insectivore", or a small count) needs a cell or a sentence with the same text, and its taxon on the
-same line.
+more. A small integer such as "3" is in almost every table, so it cannot find a place. A row without
+such a number (a category such as "Insectivore", or a small count) needs a cell or a sentence with
+the same text. Its taxon must be on the same line.
 
-A place holds the values in one cell, in the cells of one table row, in a few cells of one column
-(taxa in the columns: mean, SD and range under each other), or in one sentence. When more places
-hold the values, these decide, in this sequence:
+A place holds the values in one cell, in the cells of one table row, or in one sentence. It can also
+be a few cells of one column (taxa in the columns: mean, SD and range under each other). If more
+places hold the values, these decide, in this sequence:
 
 1. the taxon: in the same line (row, column header or sentence), in the table (or the paragraph),
    in the article, or not found;
@@ -24,7 +23,7 @@ hold the values, these decide, in this sequence:
 3. the trait name is in the column header, the row label or the sentence (evaluate.trait_keys);
 4. more values, fewer cells, and then the first place in the document.
 
-The links are the base of the silver labels and of the gold set (plan v2, Phase 1).
+The links are the base of the silver labels and of the gold set.
 """
 
 from __future__ import annotations
@@ -362,8 +361,8 @@ def _with_n_cell(
 ) -> list[tuple[int, int]]:
     """Add the cell of individualCount ("N=28", "(28)", "28") if the value cells do not hold it.
 
-    The cell must be in the row of a value cell, or under a value cell in the same column (a sub-row
-    "N=28"), and hold only the number n.
+    The cell must hold only the number n. It must be in the row of a value cell, or under a value cell
+    in the same column (a sub-row "N=28").
     """
     n = numbers_in(record.get("individualCount", ""), min_value=0)
     if len(n) != 1 or any(n <= info.numbers.get(c, set()) for c in cells):
