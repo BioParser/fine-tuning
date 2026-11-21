@@ -44,7 +44,7 @@ BLOCK = "Mus spretus, females: ZYW 12.4 mm, HB 81.7 mm."
 
 def test_perfect_output_gets_1_for_all_metrics() -> None:
     s = aggregate([score_document(GOLD, GOLD, BLOCK)])
-    for level in ("row", "cell", "value", "numbers", "value_lenient"):
+    for level in ("row", "record_lenient", "cell", "value", "numbers", "value_lenient"):
         assert s[level]["f1"] == 1.0, level
     assert s["grounded_share"] == 1.0 and s["generated_numbers"] == 2
 
@@ -54,6 +54,14 @@ def test_other_form_of_the_trait_name_lowers_only_the_strict_metrics() -> None:
     s = aggregate([score_document(pred, GOLD)])
     assert s["value"]["f1"] == 0.0 and s["cell"]["f1"] < 1.0
     assert s["numbers"]["f1"] == s["value_lenient"]["f1"] == 1.0
+    # A full record with another form of its trait name is a correct record for the lenient metric
+    assert s["row"]["f1"] == 0.0 and s["record_lenient"]["f1"] == 1.0
+
+
+def test_one_wrong_field_makes_the_full_record_wrong() -> None:
+    pred = [dict(GOLD[0], sex="male"), dict(GOLD[1], verbatimTraitValue="81.70")]  # 81.70 = 81.7
+    s = aggregate([score_document(pred, GOLD)])
+    assert s["record_lenient"]["f1"] == 0.5 and s["numbers"]["f1"] == 1.0
 
 
 def test_wrong_trait_lowers_the_lenient_metric_but_not_numbers() -> None:

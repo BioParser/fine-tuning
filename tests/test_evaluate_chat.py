@@ -13,7 +13,7 @@ from bioparser_ft.chat import (
     render_prompt,
     render_training_text,
 )
-from bioparser_ft.evaluate import aggregate, evaluate_files, scalar_metrics, score_document
+from bioparser_ft.evaluate import METRICS, aggregate, evaluate_files, scalar_metrics, score_document
 from bioparser_ft.rowformat import to_model_text
 from bioparser_ft.schema import MODEL_COLUMNS, build_messages
 
@@ -69,7 +69,7 @@ def test_accuracy_and_exact_match() -> None:
 def test_scalar_metrics() -> None:
     flat = scalar_metrics(aggregate([score_document(GOLD, GOLD)]))
     assert flat["cell_f1"] == flat["value_accuracy"] == flat["exact_match"] == 1.0
-    assert len(flat) == 5 * 3 + 2 and all(isinstance(v, float) for v in flat.values())
+    assert len(flat) == len(METRICS) * 3 + 2 and all(isinstance(v, float) for v in flat.values())
     assert "exact_match" not in scalar_metrics(aggregate([]))
 
 

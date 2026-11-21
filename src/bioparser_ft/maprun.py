@@ -162,8 +162,19 @@ def score_main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--cv-runs", type=Path, default=Path("outputs/cv"))
     ap.add_argument("--tag", default="v10")
     ap.add_argument("--baseline", default="base", help="the v10 run to compare: base or base_s2")
+    ap.add_argument(
+        "--gold-dir",
+        type=Path,
+        default=None,
+        help="score against the gold set (outputs/gold/<article>/gold_records.jsonl), not the client rows",
+    )
     args = ap.parse_args(argv)
     gold, v10 = v10_gold_and_predictions(args.cv_dir, args.cv_runs, args.tag, args.baseline)
+    if args.gold_dir is not None:
+        gold = {
+            path.parent.name: [json.loads(line)["record"] for line in path.open(encoding="utf-8")]
+            for path in sorted(args.gold_dir.glob("*/gold_records.jsonl"))
+        }
     done = sorted(p.stem for p in args.run.glob("*.json") if p.stem != "run" and p.stem in gold)
     if not done:
         raise SystemExit("no mapped article with gold rows")

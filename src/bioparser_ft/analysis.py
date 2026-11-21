@@ -43,7 +43,7 @@ Record = Mapping[str, str]
 
 BOOTSTRAP_SAMPLES = 1000
 BOOTSTRAP_SEED = 0
-INTERVAL_METRICS = ("cell", "value", "numbers", "value_lenient")
+INTERVAL_METRICS = ("record_lenient", "cell", "value", "numbers", "value_lenient")
 TOP_TRAIT_PAIRS = 10
 
 

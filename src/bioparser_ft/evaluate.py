@@ -59,7 +59,7 @@ SCORED_COLUMNS = tuple(c for c in MODEL_COLUMNS if c not in DOCUMENT_COLUMNS)
 TAXON = "verbatimScientificName"
 TRAIT = "verbatimTraitName"
 KEY_COLUMNS = (TAXON, TRAIT)
-METRICS = ("row", "cell", "value", "numbers", "value_lenient")
+METRICS = ("row", "record_lenient", "cell", "value", "numbers", "value_lenient")
 SCORES = ("precision", "f1", "accuracy")
 # The keys of scalar_metrics(), for example "cell_f1"
 SCALAR_METRICS = (
@@ -188,9 +188,17 @@ def score_document(
     def lenient(r: Mapping[str, str]) -> tuple[str, ...]:
         return (_norm(r.get(TAXON, "")), groups[r.get(TRAIT, "")])
 
+    def full_record(r: Mapping[str, str]) -> tuple[str, ...]:
+        """All the scored columns of a record, with the lenient trait name: a correct full record."""
+        return tuple(groups[r.get(c, "")] if c == TRAIT else _norm(r.get(c, "")) for c in SCORED_COLUMNS)
+
+    records_p = Counter(full_record(r) for r in pred)
+    records_g = Counter(full_record(r) for r in gold)
+
     out: dict[str, Any] = {}
     for name, p, g in (
         ("row", rows_p, rows_g),
+        ("record_lenient", records_p, records_g),
         ("cell", _facts(pred, SCORED_COLUMNS), _facts(gold, SCORED_COLUMNS)),
         ("value", _facts(pred, VALUE_COLUMNS), _facts(gold, VALUE_COLUMNS)),
         ("numbers", _facts(pred, VALUE_COLUMNS, taxon_only), _facts(gold, VALUE_COLUMNS, taxon_only)),
@@ -247,6 +255,7 @@ def format_summary(summary: Mapping[str, Any]) -> str:
     text = (
         f"cell P {cell['precision']:.3f} F1 {cell['f1']:.3f} acc {cell['accuracy']:.3f}"
         f", value F1 {summary['value']['f1']:.3f}, row F1 {summary['row']['f1']:.3f}"
+        f", record F1 (lenient trait) {summary['record_lenient']['f1']:.3f}"
     )
     if "exact_match" in summary:
         text += f", exact match {summary['exact_match']:.3f}"
