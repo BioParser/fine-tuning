@@ -154,6 +154,21 @@ def gold_records(gold: Mapping[str, Any], doc: Document, references: str = "") -
             raise ValueError(f"{doc.key} {table_id}: {error}")
         if mapping.records:
             out += result_records(mapping, table)
+        # A cell that no template of the mapping can read (one value of another form): a record by hand
+        for item in entry.get("extra_records", []):
+            record = dict(item["record"])
+            if record.get("verbatimScientificName") and not record.get("taxonRank"):
+                record["taxonRank"] = infer_taxon_rank(record["verbatimScientificName"])
+            cells = tuple(tuple(c) for c in item["cells"])
+            out.append(
+                {
+                    "record": record,
+                    "table": table_id,
+                    "page": table.block.page,
+                    "cells": cells,
+                    "text": " | ".join(table.text_at(r, c) for r, c in cells),
+                }
+            )
     for item in gold.get("text_records", []):
         record = dict(item["record"])
         if record.get("verbatimScientificName") and not record.get("taxonRank"):
