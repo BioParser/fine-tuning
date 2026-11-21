@@ -31,7 +31,9 @@ from .tables import (
     table_text,
 )
 
-MAPPING_PROMPT_VERSION = "map-v1"
+# map-v2: the fields as the article writes them (docs/annotation.md section 6). Code reads the trait
+# name from the label of its line and derives scientificName and traitName; "pool" for specimens.
+MAPPING_PROMPT_VERSION = "map-v2"
 MAX_DEFINITION_CHARS = 2_500
 MAX_CELL_CHARS = 60
 
@@ -42,14 +44,15 @@ Keys of the mapping:
 - "records": false if the table has no trait values of animals (for example localities, GenBank numbers, test statistics, correlations, PCA loadings). Then write no other keys.
 - "traits_in": "rows" if each trait is a row and each taxon or group is a column. "columns" if each trait is a column and each taxon or specimen is a row.
 - "template": the form of the value cells. Slots: {mean} {sd} {min} {max} {n}, {_} for a number to skip, {text} for a text value. Example: "{mean} ± {sd} ({min}-{max})".
-- "fields": the values for all the records of the table: "unit", "stat" ("SD" or "SE"), "sex", "stage", "locality", "source" ("Original study" for measurements of this article, else the cited source), "taxon" (if the table has one taxon).
-- "groups": the columns (traits_in "rows") or the rows (traits_in "columns") with values. Each group: {"index": i, "taxon": "Genus species", "sex": "Male", "n": "12", ...}. For many rows: {"lines": [first, last], "from": {"taxon": 0, "sex": 1}}: each line takes its taxon from the cell in column 0 (rows) or row 0 (columns).
-- "traits": each trait: {"index": i, "trait": "the trait name", "unit": "mm"}. Optional "template" for a trait whose cells have another form. A trait with values in more cells: "cells": [[i, "{mean}"], [i, "{sd}", 1]] (index, template, offset on the group axis).
+- "fields": the values for all the records of the table: "taxon" (if the table has one taxon), "unit", "stat" (the word of the article for the dispersion, for example "SD", "SE", "standard deviation"), "sex", "stage", "locality", "n", "source" ("Original study" for the measurements of this article, else the source that the article cites for the values).
+- "groups": the columns (traits_in "rows") or the rows (traits_in "columns") with values. Each group: {"index": i, "taxon": "M. ater", "sex": "males", "n": "12"}. A field in a cell of the group line: "from": {"taxon": 0, "sex": 1} (the cell in row 0 and row 1 for a column, or in column 0 and column 1 for a row). Many lines: {"lines": [first, last], "from": {...}}.
+- "traits": each trait line: {"index": i}. The program reads the trait name from the label of the line. Add "trait" only if the label is not the name of the trait. Optional: "unit", "template" (cells of another form), "cells": [[i, "{mean}"], [i, "{sd}", 1]] (index, template, offset on the group axis) for a trait with values in more cells, "from": {"n": 1} for a field in a cell of the trait line.
+- "pool": true for a table of single specimens (each group is one specimen, and the table gives no mean): the program calculates the summary of the specimens of each taxon, sex and group.
 
 Rules:
 - Use the index of the rows (r) and columns (c) of the table.
-- Write the full genus name for an abbreviated name ("M. ater" -> "Myotis ater") when the article gives it.
-- Write the trait name as the article defines it, with its abbreviation: "greatest length of skull (GLS)".
+- Copy each text as the article writes it: "M. ater" stays "M. ater", "males" stays "males". Do not translate or complete a value.
+- If a table gives both the values of single specimens and their mean, map only the lines of the means.
 - Only cells with trait values. Do not calculate values."""
 
 EXAMPLES: tuple[tuple[str, dict[str, Any]], ...] = (
@@ -68,13 +71,10 @@ EXAMPLES: tuple[tuple[str, dict[str, Any]], ...] = (
             "template": "{mean} ± {sd} ({min}-{max})",
             "fields": {"unit": "mm", "stat": "SD", "source": "Original study"},
             "groups": [
-                {"index": 1, "taxon": "Myotis ater", "n": "12"},
-                {"index": 2, "taxon": "Myotis nigra", "n": "7"},
+                {"index": 1, "taxon": "M. ater", "n": "12"},
+                {"index": 2, "taxon": "M. nigra", "n": "7"},
             ],
-            "traits": [
-                {"index": 1, "trait": "forearm length (FA)"},
-                {"index": 2, "trait": "greatest length of skull (GLS)"},
-            ],
+            "traits": [{"index": 1}, {"index": 2}],
         },
     ),
     (
@@ -91,7 +91,26 @@ EXAMPLES: tuple[tuple[str, dict[str, Any]], ...] = (
             "traits_in": "columns",
             "template": "{mean}",
             "groups": [{"lines": [1, 3], "from": {"taxon": 0, "sex": 1, "source": 3}}],
-            "traits": [{"index": 2, "trait": "Body mass", "unit": "g"}],
+            "traits": [{"index": 2, "unit": "g"}],
+        },
+    ),
+    (
+        "Article: Bats of a cave\n"
+        "Table T4 (page 5), section: Results\n"
+        "Caption: Table 4. Measurements (mm) of the specimens of Myotis ater.\n\n"
+        "   | c0 | c1 | c2 | c3\n"
+        "r0 |  | MZUSP 1 | MZUSP 2 | MZUSP 3\n"
+        "r1 | Sex | ♂ | ♂ | ♀\n"
+        "r2 | FA | 40.1 | 41.3 | 39.0\n"
+        "r3 | GLS | 15.2 | 15.6 | 14.9",
+        {
+            "table": "T4",
+            "traits_in": "rows",
+            "template": "{mean}",
+            "pool": True,
+            "fields": {"taxon": "Myotis ater", "unit": "mm", "n": "1", "source": "Original study"},
+            "groups": [{"lines": [1, 3], "from": {"sex": 1}}],
+            "traits": [{"index": 2}, {"index": 3}],
         },
     ),
     (
@@ -554,6 +573,9 @@ def map_article(
 ) -> list[TableResult]:
     """Map each table of an article. generate(messages, max_new_tokens) returns an infer.Generation.
 
+    The records are in the verbatim form (the ETS form of docs/annotation.md section 6), and
+    derive_fields adds scientificName and traitName for all the records of the article.
+
     A chain of continued tables (one table over pages) keeps its last valid mapping, and each next table
     of the chain continues it (continued_mapping) when it can. Without such a mapping, the model maps
     at most MAX_CHAIN_CALLS tables of the chain: an article can have hundreds of continued pages.
@@ -570,7 +592,7 @@ def map_article(
             if propagated is not None:
                 res = TableResult(table=table.id, mapping=None, from_table=base_table.id)
                 if propagated.records:
-                    res.records = result_records(propagated, table)
+                    res.records = result_records(propagated, table, verbatim=True)
                 results.append(res)
                 continue
         if first is not None:
@@ -609,8 +631,9 @@ def map_article(
         if mapping is not None:
             chain_mapping[chain] = (mapping, table)
             if mapping.records:
-                res.records = result_records(mapping, table)
+                res.records = result_records(mapping, table, verbatim=True)
         results.append(res)
+    derive_fields([rec for res in results for rec in res.records], article_text(doc))
     return results
 
 

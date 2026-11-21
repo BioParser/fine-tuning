@@ -329,8 +329,16 @@ row (for example `min` = `max` = the value for one specimen), and wrong links.
 ### The mapping task
 
 The model reads one table (with the index of each row and column, its caption and the definitions of
-its abbreviations) and writes its mapping as JSON (`maptask.py`). A continued table with the taxa
-in its rows gets the mapping of its first table.
+its abbreviations) and writes its mapping as JSON (`maptask.py`). A continued table (one table over
+pages) gets the mapping of its first table when it has the same columns. If a mapping does not agree
+with its table, the model gets one more call with the error (`--no-retry` turns it off).
+
+Prompt `map-v2` gives the ETS form of `docs/annotation.md` section 6: the model copies each text as
+the article writes it (`M. ater`, `males`), and code reads the trait name from the label of its line.
+`maptask.derive_fields` then adds `scientificName` (the full name that the article writes for an
+abbreviation) and `traitName` (the name that the article defines for a label). For a table of single
+specimens, `"pool": true` makes code calculate one summary of the specimens of each group. The
+silver mappings of `bioparser-induce` are still in the form of the delivered labels (`map-v1`).
 
 ```bash
 # The dataset: the silver mappings (80% or more of their rows) and "records": false for the tables

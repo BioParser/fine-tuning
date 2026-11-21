@@ -356,3 +356,32 @@ def test_map_article_makes_one_more_call_with_the_error() -> None:
     assert len(calls) == 2 and no_retry[0].error and no_retry[0].first_error == ""  # T1 and T2: one call each
     cut = map_article(article(), lambda messages, n: FakeGeneration(bad, new_tokens=n))
     assert cut[0].first_error == ""  # The token limit cut the output: no second call
+
+
+def test_the_examples_of_the_prompt_agree_with_their_tables() -> None:
+    from bioparser_ft.maptask import read_mapping
+
+    records = {}
+    for text, answer in EXAMPLES:
+        doc = build_document({"pages": [{"page_idx": "0", "blocks": [table_block(html_of(text))]}]}, "x")
+        mapping, error = read_mapping({**answer, "table": "T1"}, doc.tables[0])
+        assert mapping is not None and error == "", (answer["table"], error)
+        records[answer["table"]] = [
+            r["record"] for r in result_records(mapping, doc.tables[0], verbatim=True)
+        ]
+    first = records["T2"][0]
+    assert (first["verbatimScientificName"], first["verbatimTraitName"], first["individualCount"]) == (
+        "M. ater",
+        "FA",
+        "12",
+    )
+    assert {(r["verbatimTraitName"], r["sex"]) for r in records["T1"]} == {
+        ("Body mass", "female"),
+        ("Body mass", "male"),
+    }
+    pooled = [r for r in records["T4"] if r.get("warnings")]
+    assert [(r["verbatimTraitName"], r["sex"], r["individualCount"]) for r in pooled] == [
+        ("FA", "male", "2"),
+        ("GLS", "male", "2"),
+    ]
+    assert records["T3"] == []
