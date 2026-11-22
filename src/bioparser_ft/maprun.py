@@ -12,7 +12,8 @@ predictions of the v10 block model of plan v1 on the same articles
 (outputs/baseline/v10_predictions.jsonl). A paired bootstrap over the articles compares the two. All the scores come from evaluate.score_document.
 Against the gold set (the ETS form), all the levels count, also for scientificName and traitName.
 The v10 block model does not write these two columns. Against the client rows, only the levels of
-evaluate.CLIENT_METRICS count: the numbers with their taxa and traits.
+evaluate.CLIENT_METRICS count: the numbers with their taxa and traits. --silver scores against the
+targets of bioparser-induce (the words of the article), only on the tables with a target.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ import argparse
 import json
 import logging
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -168,6 +169,41 @@ def gold_set(gold_dir: Path) -> dict[str, Records]:
     }
 
 
+def silver_set(
+    mappings_path: Path,
+    articles: Iterable[str],
+    min_reproduced: float = 0.5,
+    links_path: Path = Path("outputs/evidence/links.jsonl"),
+) -> tuple[dict[str, Records], dict[str, set[str]]]:
+    """The records of the targets of bioparser-induce (the words of the article) for each article,
+    with the derived fields of the pipeline, and the tables with a target. Only the tables whose
+    induced mapping gives min_reproduced or more of its label rows again (as in data/map/v3)."""
+    from .maptask import article_text, derive_fields, read_mapping, result_records
+
+    wanted = set(articles)
+    targets: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
+    with mappings_path.open(encoding="utf-8") as fh:
+        for line in fh:
+            item = json.loads(line)
+            rate = item["reproduced"] / item["rows"] if item["rows"] else 0.0
+            if item["article"] in wanted and item.get("target") and rate >= min_reproduced:
+                targets[item["article"]].append((item["table"], item["target"]))
+    paths = article_paths(links_path)
+    records: dict[str, Records] = {}
+    tables: dict[str, set[str]] = {}
+    for article, items in sorted(targets.items()):
+        doc = load_document(paths[article], key=article)
+        out: list[dict[str, Any]] = []
+        for table_id, target in items:
+            mapping, _ = read_mapping(target, doc.table(table_id))
+            if mapping is not None:
+                out += result_records(mapping, doc.table(table_id))
+        derive_fields(out, article_text(doc))
+        records[article] = [item["record"] for item in out]
+        tables[article] = {table_id for table_id, _ in items}
+    return records, tables
+
+
 def score_main(argv: Sequence[str] | None = None) -> None:
     from .analysis import INTERVAL_METRICS, format_comparison, paired_bootstrap
     from .evaluate import (
@@ -187,13 +223,41 @@ def score_main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument(
         "--baseline", default="base", choices=("base", "base_s2"), help="the v10 run: seed 3407 or 3408"
     )
-    ap.add_argument(
+    other = ap.add_mutually_exclusive_group()
+    other.add_argument(
         "--gold-dir",
         type=Path,
         default=None,
         help="score against the gold set (for example outputs/gold), not against the client rows",
     )
+    other.add_argument(
+        "--silver",
+        type=Path,
+        default=None,
+        help="score against the targets of bioparser-induce (for example outputs/mappings/mappings.jsonl),"
+        " only on the tables with a target, without the block model",
+    )
     args = ap.parse_args(argv)
+    if args.silver is not None:
+        run_articles = [p.stem for p in args.run.glob("*.json") if p.stem != "run"]
+        silver, silver_tables = silver_set(args.silver, run_articles)
+        scores = {}
+        for article, want in silver.items():
+            results = json.loads((args.run / f"{article}.json").read_text())
+            got = [
+                r["record"]
+                for res in results
+                if res["table"] in silver_tables[article]
+                for r in res["records"]
+            ]
+            scores[article] = score_document(got, want, ETS_SCORED_COLUMNS)
+        if not scores:
+            raise SystemExit("no mapped article has a table with a target")
+        summary = aggregate(list(scores.values()))
+        print(f"{len(scores)} articles, {sum(len(t) for t in silver_tables.values())} tables with a target")
+        print(f"\n== mapping task ({args.run.name}) against the targets\n{format_summary(summary)}")
+        print(format_summary(summary, INTERVAL_METRICS))
+        return
     reference = gold_set(args.gold_dir) if args.gold_dir is not None else client_records()
     gold = args.gold_dir is not None
     # The gold set has the ETS form. The client rows give only the numbers with their taxa and traits.

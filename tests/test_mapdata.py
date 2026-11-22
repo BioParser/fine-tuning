@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from bioparser_ft.mapdata import build_examples, main
+from bioparser_ft.maprun import silver_set
 
 HTML = (
     "<table><tr><td></td><td>M. ater</td><td>M. nigra</td></tr>"
@@ -89,3 +90,18 @@ def test_variants_are_for_the_train_split_only(tmp_path: Path) -> None:
     train = (tmp_path / "v_f1" / "train.jsonl").read_text().splitlines()
     assert [json.loads(r)["id"] for r in test] == ["x1#T1"]
     assert [json.loads(r)["id"] for r in train] == ["x1#T1", "x1#T1#v1", "x1#T1#v2"]
+
+
+def test_the_silver_records_of_the_tables_with_a_target(tmp_path: Path) -> None:
+    links, _, mappings = write_inputs(tmp_path, MAPPING)
+    records, tables = silver_set(mappings, ["x1"], links_path=links)
+    assert tables == {"x1": {"T1"}}
+    assert sorted(
+        (r["verbatimScientificName"], r["verbatimTraitName"], r["verbatimTraitValue"]) for r in records["x1"]
+    ) == [
+        ("M. ater", "FA", "40.1"),
+        ("M. ater", "GLS", "15.2"),
+        ("M. nigra", "FA", "41.5"),
+        ("M. nigra", "GLS", "15.9"),
+    ]
+    assert silver_set(mappings, ["x1"], min_reproduced=1.1, links_path=links) == ({}, {})

@@ -216,6 +216,8 @@ over the articles tells if the difference is larger than the noise.
 - Against the client rows, only `numbers` and `value_lenient` count. The names, sex, life stages,
   ranks and sources of the client rows do not have the form of the output (`docs/annotation.md`
   section 6), but their numbers, taxa and traits are correct.
+- `--silver outputs/mappings/mappings.jsonl` scores against the targets of `bioparser-induce` (the
+  words of the article), only on the tables with a target, with all the levels.
 
 ### The output
 
