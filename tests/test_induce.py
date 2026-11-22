@@ -5,8 +5,8 @@ from __future__ import annotations
 from conftest import make_table
 
 from bioparser_ft.evidence import Evidence
-from bioparser_ft.induce import decide_traits_in, derive_template, induce
-from bioparser_ft.tables import expand
+from bioparser_ft.induce import article_form, decide_traits_in, derive_template, induce
+from bioparser_ft.tables import expand, mapping_from_json
 
 
 def ev(*cells: tuple[int, int]) -> Evidence:
@@ -188,3 +188,77 @@ def test_no_template_over_the_limits_of_the_templates() -> None:
     assert derive_template("1 2 3 4 5 6 7 8 9 40.1", {"verbatimTraitValue": "40.1"}, taken) is None
     assert taken == set()  # The slot {mean} stays free for the other cells of the row
     assert derive_template("40.1 (38-42)", {"verbatimTraitValue": "40.1"}, taken) == "{mean} ({_}-{_})"
+
+
+ARTICLE_TABLE = make_table(
+    "<table><tr><td></td><td>M. ater ♂♂</td><td>M. nigra ♀♀</td></tr>"
+    "<tr><td>GSL</td><td>15.2 ± 0.4</td><td>15.9 ± 0.3</td></tr>"
+    "<tr><td>FA</td><td>40.1 ± 1.2</td><td>41.5 ± 1.1</td></tr></table>",
+    caption="Table 1. Measurements (mm) of adults from Somewhere Cave: mean ± standard deviation.",
+)
+ARTICLE_TEXT = "Myotis ater and Myotis nigra were caught in Somewhere Cave."
+
+
+def client_mapping(**change: object) -> object:
+    data = {
+        "table": "T1",
+        "template": "{mean} ± {sd}",
+        "fields": {
+            "unit": "mm",
+            "stat": "SD",
+            "stage": "Adult",
+            "locality": "Somewhere Cave",
+            "by": "A. Curator",
+        },
+        "groups": [
+            {"index": 1, "taxon": "Myotis ater", "sex": "Male"},
+            {"index": 2, "taxon": "Myotis nigra", "sex": "Female"},
+        ],
+        "traits": [
+            {"index": 1, "trait": "greatest length of skull (GLS)"},
+            {"index": 2, "trait": "forearm length (FA)"},
+        ],
+    }
+    return mapping_from_json({**data, **change})
+
+
+def test_the_target_has_the_words_of_the_article() -> None:
+    target, error = article_form(client_mapping(), ARTICLE_TABLE, ARTICLE_TEXT)  # type: ignore[arg-type]
+    assert error == "" and target is not None
+    assert target.fields == {
+        "unit": "mm",
+        "stat": "standard deviation",
+        "stage": "adults",
+        "locality": "Somewhere Cave",
+    }  # No "by": the person who made the labels is not in the article
+    assert [g.fields for g in target.groups] == [
+        {"taxon": "M. ater", "sex": "♂♂"},
+        {"taxon": "M. nigra", "sex": "♀♀"},
+    ]
+    # The labels give the trait names: "GSL" is the name that the article uses for the "GLS" of the labels
+    assert [t.fields for t in target.traits] == [{}, {}]
+
+
+def test_no_target_for_a_name_that_the_article_does_not_write() -> None:
+    groups = [{"index": 1, "taxon": "Myotis alba"}, {"index": 2, "taxon": "Myotis nigra"}]
+    target, error = article_form(client_mapping(groups=groups), ARTICLE_TABLE, ARTICLE_TEXT)  # type: ignore[arg-type]
+    assert target is None and error == "the taxon is not in the article"
+    traits = [{"index": 1, "trait": "forearm length (FA)"}, {"index": 2, "trait": "skull length (GSL)"}]
+    target, error = article_form(client_mapping(traits=traits), ARTICLE_TABLE, ARTICLE_TEXT)  # type: ignore[arg-type]
+    assert target is None and error == "a trait label does not name its trait"  # The lines are shifted
+
+
+def test_a_trait_name_in_the_line_above_its_values() -> None:
+    table = make_table(
+        "<table><tr><td></td><td>M. ater</td></tr>"
+        '<tr><td colspan="2">Greatest length of skull</td></tr><tr><td></td><td>15.2</td></tr></table>'
+    )
+    mapping = mapping_from_json(
+        {
+            "table": "T1",
+            "groups": [{"index": 1, "taxon": "Myotis ater"}],
+            "traits": [{"index": 2, "trait": "greatest length of skull (GLS)"}],
+        }
+    )
+    target, _ = article_form(mapping, table, ARTICLE_TEXT)
+    assert target is not None and target.traits[0].fields == {"trait": "Greatest length of skull"}

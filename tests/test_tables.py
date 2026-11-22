@@ -18,7 +18,9 @@ from bioparser_ft.tables import (
     mapping_from_json,
     mapping_to_json,
     parse_cell,
+    plain_label,
     table_text,
+    trait_label,
 )
 
 
@@ -602,3 +604,23 @@ def test_the_limits_against_slow_regex_searches() -> None:
     assert parse_cell("40.112", "{mean} {n}") is None  # A space of the template must be in the cell
     assert parse_cell("0.392.93", "{sd}{min}") == {"sd": "0.39", "min": "2.93"}  # Two glued slots
     assert parse_cell("1" * 201, "{mean}") is None  # Too long for a value cell
+
+
+def test_the_label_of_a_trait_line() -> None:
+    table = make_table(
+        "<table><tr><td></td><td></td><td>Item</td><td>M. ater</td></tr>"
+        "<tr><td>1</td><td>FA</td><td>♀♀</td><td>40.1</td></tr>"
+        "<tr><td></td><td></td><td>Mean ± SD</td><td>15.2 ± 0.4</td></tr>"
+        "<tr><td>2</td><td>GLS</td><td>Range</td><td>14.6-15.9</td></tr></table>"
+    )
+    mapping = mapping_from_json(
+        {
+            "table": "T1",
+            "groups": [{"index": 3}],
+            "traits": [{"index": 1}, {"cells": [[2, "{mean} ± {sd}"], [3, "{min}-{max}"]]}],
+        }
+    )
+    # The number of the line and the sex after the name are not the label. The label of a trait in
+    # two lines ("Mean ± SD" and "Range") is in its second line.
+    assert [trait_label(mapping, table, t) for t in mapping.traits] == ["FA", "GLS"]
+    assert plain_label("$M^2M^2$ (mm)") == "M²M²"  # No "$" of a formula of the parser

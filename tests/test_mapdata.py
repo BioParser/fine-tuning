@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from bioparser_ft.mapdata import build_examples
+from bioparser_ft.mapdata import build_examples, main
 
 HTML = (
     "<table><tr><td></td><td>M. ater</td><td>M. nigra</td></tr>"
@@ -25,7 +25,7 @@ MAPPING: dict[str, Any] = {
 }
 
 
-def write_inputs(tmp_path: Path, mapping: dict[str, Any]) -> tuple[Path, Path, Path]:
+def write_inputs(tmp_path: Path, mapping: dict[str, Any], *, target: bool = True) -> tuple[Path, Path, Path]:
     zip_path = tmp_path / "x1.zip"
     with zipfile.ZipFile(zip_path, "w") as zf:
         zf.writestr("structured_content.json", json.dumps({"pages": [{"page_idx": "0", "blocks": [BLOCK]}]}))
@@ -36,6 +36,8 @@ def write_inputs(tmp_path: Path, mapping: dict[str, Any]) -> tuple[Path, Path, P
     report.write_text(json.dumps({"per_article": {"x1": {"excluded": None, "found_values": 1.0}}}))
     mappings = tmp_path / "mappings.jsonl"
     item = {"article": "x1", "table": "T1", "mapping": mapping, "reproduced": 4, "rows": 4}
+    if target:  # bioparser-induce writes the target in the words of the article
+        item.update({"target": mapping, "target_error": ""})
     mappings.write_text(json.dumps(item) + "\n")
     return links, report, mappings
 
@@ -54,3 +56,36 @@ def test_a_target_mapping_must_be_valid_for_the_code(
     examples, counts = build_examples(*write_inputs(tmp_path, mapping))
     assert counts == {reason: 1}
     assert len(examples["x1"]) == (1 if reason == "mapping" else 0)
+
+
+def test_no_example_without_a_target(tmp_path: Path) -> None:
+    examples, counts = build_examples(*write_inputs(tmp_path, MAPPING, target=False))
+    assert counts == {"skipped: no target (no target in the file)": 1} and examples["x1"] == []
+
+
+def test_variants_are_for_the_train_split_only(tmp_path: Path) -> None:
+    inputs = write_inputs(tmp_path, MAPPING)
+    examples, counts = build_examples(*inputs, variants=2)
+    assert counts == {"mapping": 1, "variants": 2}
+    rows = examples["x1"]
+    assert [r["variant"] for r in rows] == [False, True, True]
+    assert len({r["messages"][1]["content"] for r in rows}) == 3  # Three different tables
+    folds = tmp_path / "folds.json"
+    folds.write_text(json.dumps({"folds": [["x1"], [], [], [], []]}))
+    links, report, mappings = inputs
+    out = tmp_path / "v"
+    args = [
+        "--links",
+        str(links),
+        "--report",
+        str(report),
+        "--mappings",
+        str(mappings),
+        "--folds",
+        str(folds),
+    ]
+    main([*args, "--out-dir", str(out), "--variants", "2"])
+    test = (tmp_path / "v_f0" / "test.jsonl").read_text().splitlines()
+    train = (tmp_path / "v_f1" / "train.jsonl").read_text().splitlines()
+    assert [json.loads(r)["id"] for r in test] == ["x1#T1"]
+    assert [json.loads(r)["id"] for r in train] == ["x1#T1", "x1#T1#v1", "x1#T1#v2"]

@@ -21,6 +21,10 @@ reproduce() expands the mapping and compares the records with the label rows. A 
 mapping cannot give again can be a value that the curator calculated (a summary of specimen
 columns). It can also be a convention that differs from row to row, or a layout that a mapping
 cannot express.
+
+article_form() then makes the target of the mapping task: the same mapping with the texts as the
+article writes them (docs/annotation.md section 6). The label rows find the rows and columns, but
+their texts are often not the texts of the article.
 """
 
 from __future__ import annotations
@@ -28,18 +32,24 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .abbreviations import is_abbreviation
 from .coverage import _NUMBER, _canonical_numbers
 from .document import Document, Table, load_document
 from .evaluate import SCORED_COLUMNS
 from .evidence import Evidence, trait_in
+from .maptask import _NEW_NAME, article_text, defined_trait_name
+from .schema import CANONICAL_VALUES, ORIGINAL_STUDY
 from .tables import (
+    CELL_CODES,
     FIELD_COLUMNS,
     SLOT_FIELDS,
     GroupLine,
@@ -51,6 +61,9 @@ from .tables import (
     compile_template,
     expand,
     mapping_to_json,
+    plain_label,
+    qualifies_values,
+    trait_label,
 )
 from .tsv import Record
 
@@ -399,6 +412,247 @@ def reproduce(
     result.extra = sum(cells not in labels for cells in made)
 
 
+# The fields of a target as the article writes them (article_form)
+_KEPT_KEYS = frozenset({"n", "unit", "min", "max", "disp", "value"})  # Numbers and units stay
+_VOCABULARY_KEYS = ("sex", "stage", "stat")
+_LOOSE_KEYS = ("locality", "source")  # Other punctuation: "Winkler 1993" is "Winkler (1993)"
+# Words that are a value only as the full text of a cell. In a sentence they are other words
+# ("both species", "a mixed forest", "5 m").
+_CELL_ONLY = frozenset({"both", "mixed", "unknown", "ad", "juv"})
+_LABEL_WORD = re.compile(r"[a-z]{3,}")
+Place = tuple[Sequence[str], bool]  # Texts, and True if each text is the text of one cell
+
+
+def _forms(key: str, value: str) -> list[tuple[str, str]]:
+    """The forms of a field value that the article can write, the longest first: (kind, form). The
+    kind "cell" is a form that must be the full text of a cell, "upper" a short abbreviation in
+    capital letters ("SD": "se" is also a part of words), "loose" a form with other punctuation."""
+    value = " ".join(value.split())
+    if key in _VOCABULARY_KEYS:
+        column = FIELD_COLUMNS[key]
+        target = canonical_field(column, value)
+        words = {value.casefold()}
+        words |= {w for w, v in CANONICAL_VALUES.get(column, {}).items() if v == target}
+        words |= {w for w, v in CELL_CODES.get(column, {}).items() if v == target}
+        out = []
+        for word in sorted(words, key=lambda w: (-len(w), w)):
+            if word in _CELL_ONLY or (len(word) == 1 and word.isalpha()):
+                out.append(("cell", word))
+            elif word.isalpha() and len(word) <= 3:
+                out.append(("upper", word.upper()))
+            else:
+                out.append(("text", word))
+        return out
+    if key == "taxon":
+        name = _NEW_NAME.sub("", value).strip()
+        parts = name.split()
+        forms = [("text", name)]
+        if len(parts) >= 2 and len(parts[0]) > 2 and not parts[0].endswith("."):
+            forms.append(("text", f"{parts[0][0]}. {' '.join(parts[1:])}"))  # "M. ater"
+        return forms
+    return [("loose" if key in _LOOSE_KEYS else "text", value)]
+
+
+@lru_cache(maxsize=4096)
+def _form_regex(kind: str, form: str) -> re.Pattern[str]:
+    """The regex of a form: its words in their sequence, with spaces (kind "loose": up to 3 other
+    characters) in one line between them, and no letter or digit next to the form. Case is not
+    important, except for the kind "upper"."""
+    if kind == "upper":
+        return re.compile(rf"(?<!\w){re.escape(form)}(?!\w)")
+    tokens = re.findall(r"\w+", form) if kind == "loose" else re.findall(r"\w+|[^\w\s]", form)
+    if not tokens:
+        return re.compile(r"(?!)")  # No match
+    # Not over a line end: article_text puts each cell and each block on its own line
+    gap = r"[^\w\n]{0,3}?" if kind == "loose" else r"[^\S\n]*"
+    return re.compile(rf"(?<!\w){gap.join(re.escape(t) for t in tokens)}(?!\w)", re.IGNORECASE)
+
+
+def _written(key: str, value: str, places: Sequence[Place]) -> str:
+    """The form of a field value that the article writes, as it writes it, or "". The first place
+    with a form gives it: places has the nearest texts first (the line, the table, the article)."""
+    forms = _forms(key, value)
+    for texts, cells in places:
+        for kind, form in forms:
+            for text in texts:
+                if kind == "cell":
+                    if cells and text.casefold() == form:
+                        return text
+                    continue
+                m = _form_regex(kind, form).search(text)
+                if m is None:
+                    continue
+                found = m.group(0)
+                if found.count("(") > found.count(")") and text[m.end() : m.end() + 1] == ")":
+                    found += ")"  # "Winkler (1993"
+                return found
+    return ""
+
+
+def _line_texts(table: Table, traits_in: str, axis: str, index: int) -> list[str]:
+    """The texts of the cells of a trait line (axis "trait") or a group line (axis "group")."""
+    if (traits_in == "rows") == (axis == "trait"):
+        return (
+            [clean_cell(table.text_at(index, c)) for c in range(table.n_cols)] if index < table.n_rows else []
+        )
+    return [clean_cell(table.text_at(r, index)) for r in range(table.n_rows)] if index < table.n_cols else []
+
+
+@lru_cache(maxsize=4096)
+def _defined_name(label: str, text: str) -> str:
+    """maptask.defined_trait_name, one time for each label of an article (it reads the full text)."""
+    return defined_trait_name(label, text)
+
+
+def _plain(text: str) -> str:
+    """The letters and digits of a text, casefolded, with superscripts as digits: "M²-M²" -> "m2m2"."""
+    return re.sub(r"[\W_]", "", unicodedata.normalize("NFKC", text).casefold())
+
+
+def _names_trait(label: str, trait: str, text: str) -> bool:
+    """True if a label names a trait of the label rows: the same abbreviation or name
+    (evidence.trait_in, or the same letters and digits: "M-M" and "Molar-Molar Width (M-M)"), the
+    name that the article defines for the label, or the words of the label in the name ("2 Phalanx
+    on 5 metacarpal" and "2nd Phalanx on 5th metacarpal")."""
+    column = FIELD_COLUMNS["trait"]
+    if trait_in({column: trait}, label) or trait_in({column: label}, trait):
+        return True
+    parts = [trait, *re.findall(r"\(([^()]+)\)", trait), trait.split()[0] if trait.split() else ""]
+    if _plain(label) and _plain(label) in {_plain(p) for p in parts}:
+        return True
+    abbreviation = is_abbreviation(label.split()[0])
+    if abbreviation and (defined := _defined_name(label, text)) and trait_in({column: trait}, defined):
+        return True
+    words = set(_LABEL_WORD.findall(label.casefold()))
+    return bool(words) and words <= set(_LABEL_WORD.findall(trait.casefold()))
+
+
+def _label_fits(label: str, trait: str, others: Sequence[str], text: str) -> bool:
+    """True if the label of a trait line is the name of its trait as the article writes it. The label
+    rows found the values of the trait in this line, so a short label (an abbreviation) is the name
+    that the article uses ("GSL" for the "GLS" of the label rows). But a label that names another
+    trait of the table is on a shifted line, and a qualifier ("Mean ± SD"), a value or a taxon is not
+    a trait name."""
+    if not label:
+        return False
+    if not trait or _names_trait(label, trait, text):
+        return True  # Also a label that looks like a qualifier: "M" can be the body mass
+    if qualifies_values(label) or any(_names_trait(label, o, text) for o in others if o != trait):
+        return False
+    return _short_name(label)
+
+
+def _short_name(label: str) -> bool:
+    """True for the form of an abbreviation of a trait: one word of 12 characters or fewer, with a
+    capital letter or a digit ("GSL", "M-M", "3ML", "M²M²", "W"), or of 3 small letters ("lm"). A
+    plain word ("Tail", "chinga") is not an abbreviation."""
+    if not re.fullmatch(r"\S{1,12}", label) or not any(c.isalpha() for c in label):
+        return False
+    if re.fullmatch(r"[A-Z]?[a-z]{3,}", label):
+        return False
+    return (label.islower() and len(label) <= 3) or any(c.isupper() or c.isdigit() for c in label)
+
+
+def _name_above(table: Table, traits_in: str, line: int) -> str:
+    """The trait name of a line before the values: the one text of the line above (a merged name over
+    all the groups), as plain_label gives it, or ""."""
+    if line == 0:
+        return ""
+    texts = {t for t in _line_texts(table, traits_in, "trait", line - 1) if t}
+    if len(texts) != 1:
+        return ""
+    name = texts.pop()
+    return "" if any(c.isdigit() for c in name) and _NUMBER.fullmatch(name) else plain_label(name)
+
+
+def _numbers(expansion: Any) -> list[tuple[tuple[tuple[int, int], ...], tuple[str, ...]]]:
+    """The cells and the numbers of each record of an expansion, in a fixed sequence."""
+    columns = [column for _, column in SLOT_COLUMNS]
+    return sorted(
+        (tuple(sorted(r.cells)), tuple(r.record.get(c, "") for c in columns)) for r in expansion.records
+    )
+
+
+def article_form(mapping: TableMapping, table: Table, text: str) -> tuple[TableMapping | None, str]:
+    """The target of the mapping task: the mapping with the texts as the article writes them, or None
+    and the reason to skip the table. text: article_text of the document.
+
+    The label rows find the rows and the columns. Their texts are often not the texts of the article
+    (an accepted name, a curated trait name, "Male", "Adult", "SD"), and a target must not teach the
+    model texts that the article does not write (docs/annotation.md section 6):
+
+    * the trait name is the label of the trait line, without the field "trait". If the label does not
+      name the trait of the label rows, the table must write that trait name, else the table is
+      skipped;
+    * the taxon as the line, the table or the article writes it ("M. ater"), else the table is skipped;
+    * sex, life stage, method, locality and source as the article writes them ("males", "♀",
+      "standard deviation", "Winkler (1993)"), else the field is empty. A field of a line must be in
+      the table: the article text does not tell which line it is for. "Original study" stays: it is
+      the value for the measurements of the study;
+    * the numbers and the units stay. The person who made the labels ("by") is not in the article.
+
+    The target must give the same records at the same cells, with the same numbers.
+    """
+    cells = [clean_cell(c.text) for c in table.cells()]
+    in_table: list[Place] = [([table.caption, *table.footnotes], False), (cells, True)]
+    in_article: list[Place] = [([text], False)]
+
+    def convert(fields: Mapping[str, str], own: Sequence[Place]) -> dict[str, str] | None:
+        """The fields as the article writes them, without "trait"; None if the taxon is not written."""
+        out: dict[str, str] = {}
+        for key, value in fields.items():
+            if key in ("by", "trait"):
+                continue
+            if key in _KEPT_KEYS or (key == "source" and value == ORIGINAL_STUDY):
+                out[key] = value
+                continue
+            places = [*own, *in_table]
+            if key == "taxon" or not own:  # A field of the table, or a name, can be in the article text
+                places += in_article
+            if found := _written(key, value, places):
+                out[key] = found
+            elif key == "taxon":
+                return None
+        return out
+
+    fields = convert(mapping.fields, ())
+    if fields is None:
+        return None, "the taxon is not in the article"
+    groups: list[GroupLine] = []
+    for g in mapping.groups:
+        own = [(_line_texts(table, mapping.traits_in, "group", g.index), True)]
+        group_fields = convert(g.fields, own)
+        if group_fields is None:
+            return None, "the taxon is not in the article"
+        if "trait" in g.fields:  # One trait for each group line: the table must write it
+            if not (found := _written("trait", g.fields["trait"], [*own, *in_table])):
+                return None, "a trait name is not in the table"
+            group_fields["trait"] = found
+        groups.append(replace(g, fields=group_fields))
+    group_traits = any("trait" in g.fields for g in mapping.groups)
+    names = [t.fields.get("trait") or mapping.fields.get("trait", "") for t in mapping.traits]
+    traits: list[TraitLine] = []
+    for t, trait in zip(mapping.traits, names, strict=True):
+        own = [(_line_texts(table, mapping.traits_in, "trait", t.cells[0][0]), True)]
+        trait_fields = convert(t.fields, own)
+        if trait_fields is None:
+            return None, "the taxon is not in the article"
+        if not group_traits and not _label_fits(trait_label(mapping, table, t), trait, names, text):
+            # The name in the line above, or the name of the label rows as the table writes it
+            above = _name_above(table, mapping.traits_in, t.cells[0][0])
+            if trait and above and _names_trait(above, trait, text):
+                trait_fields["trait"] = above
+            elif not (found := _written("trait", trait, [*own, *in_table]) if trait else ""):
+                return None, "a trait label does not name its trait"
+            else:
+                trait_fields["trait"] = found
+        traits.append(replace(t, fields=trait_fields))
+    target = replace(mapping, fields=fields, groups=groups, traits=traits)
+    if _numbers(expand(target, table, verbatim=True)) != _numbers(expand(mapping, table)):
+        return None, "the target gives other numbers"
+    return target, ""
+
+
 @dataclass
 class TableResult:
     article: str
@@ -409,7 +663,9 @@ class TableResult:
     extra: int
     differences: dict[str, int]
     varying: list[str]
-    mapping: dict[str, Any]
+    mapping: dict[str, Any]  # The mapping with the texts of the label rows (for reproduce)
+    target: dict[str, Any] | None  # The mapping with the texts of the article (article_form)
+    target_error: str  # The reason for no target
 
 
 def induce_articles(links_path: Path) -> list[TableResult]:
@@ -428,10 +684,14 @@ def induce_articles(links_path: Path) -> list[TableResult]:
             by_table[(item["article"], ev["table"])].append((item["record"], evidence))
     out: list[TableResult] = []
     doc: Document | None = None  # The tables of an article come one after the other: one document at a time
+    text = ""
     for (article, table_id), rows in sorted(by_table.items()):
         if doc is None or doc.key != article:
             doc = load_document(paths[article], key=article)
-        result = induce(doc.table(table_id), rows)
+            text = article_text(doc)
+        table = doc.table(table_id)
+        result = induce(table, rows)
+        target, target_error = article_form(result.mapping, table, text)
         out.append(
             TableResult(
                 article=article,
@@ -443,6 +703,8 @@ def induce_articles(links_path: Path) -> list[TableResult]:
                 differences=dict(result.differences.most_common()),
                 varying=result.varying,
                 mapping=mapping_to_json(result.mapping),
+                target=mapping_to_json(target) if target is not None else None,
+                target_error=target_error,
             )
         )
     return out
@@ -466,6 +728,8 @@ def summary(results: Sequence[TableResult]) -> dict[str, Any]:
         "rows_in_tables_at_90": sum(r.rows for r in good),
         "differences": dict(differences.most_common()),
         "varying_fields": dict(Counter(f for r in results for f in r.varying).most_common()),
+        "targets": sum(r.target is not None for r in results),
+        "target_errors": dict(Counter(r.target_error for r in results if r.target_error).most_common()),
     }
 
 
@@ -488,6 +752,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     print(f"tables with 90% or more: {s['tables_at_90']} ({s['rows_in_tables_at_90']} label rows)")
     print(f"fields with another value: {s['differences']}")
     print(f"fields that no line can hold: {s['varying_fields']}")
+    print(f"targets in the words of the article: {s['targets']}; no target: {s['target_errors']}")
 
 
 if __name__ == "__main__":

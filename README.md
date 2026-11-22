@@ -85,8 +85,10 @@ uv run bioparser-evidence --out-dir outputs/evidence
 # 4. Find the mapping of each table with labels: the targets of the training.
 uv run bioparser-induce --out-dir outputs/mappings
 
-# 5. Make the dataset of the mapping task: 5 folds, without the gold articles.
-uv run bioparser-build-mapping --out-dir data/map/v3
+# 5. Make the dataset of the mapping task: 5 folds, without the gold articles. --variants adds
+#    tables with their lines in another sequence to the train split.
+uv run bioparser-build-mapping --out-dir data/map/v3 --min-reproduced 0.5 --negatives clear \
+    --max-negative-ratio 1.0 --variants 2
 
 # 6. Fine-tune the model on the train split of fold 0, on one GPU.
 uv run bioparser-train --config configs/rtx3090x2.toml --num-gpus 1 --no-eval \
@@ -176,7 +178,13 @@ fields stay as the article writes them. Only a code of a sex or a life stage bec
 (`F` becomes `female`).
 
 `bioparser-induce` finds the mapping of each linked table from its label rows (`induce.py`). The
-mappings give 75% of the 11,057 linked table rows again with all their fields.
+mappings give 77% of the 11,048 linked table rows again with all their fields.
+
+The label rows find the rows and columns, but their texts are often not the texts of the article (an
+accepted name, a curated trait name, "Male", "SD"). So `induce.article_form` makes the target of
+each mapping with the texts of the article: the trait name from the label of its line, the taxon as
+the table or the article writes it ("M. ater"), and the sex, life stage, method, locality and source
+as the article writes them, else no value. A table without such a target is not in the dataset.
 
 ### The mapping task
 

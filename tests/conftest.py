@@ -220,7 +220,8 @@ def manifest(tmp_path: Path, request: pytest.FixtureRequest) -> Path:
     return p
 
 
-def make_table(html: str) -> Table:
-    """The first table of a one-page document with this HTML table."""
-    block = {"type": "table", "bbox": [0, 0, 1, 1], "content": html, "captions": [], "footnotes": []}
+def make_table(html: str, caption: str = "") -> Table:
+    """The first table of a one-page document with this HTML table (and caption)."""
+    captions = [{"bbox": [0, 0, 1, 1], "content": caption}] if caption else []
+    block = {"type": "table", "bbox": [0, 0, 1, 1], "content": html, "captions": captions, "footnotes": []}
     return build_document({"pages": [{"page_idx": "0", "blocks": [block]}]}, "x").tables[0]

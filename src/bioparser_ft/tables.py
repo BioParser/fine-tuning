@@ -38,7 +38,7 @@ from functools import lru_cache
 from typing import Any
 
 from .document import Table
-from .schema import OUTPUT_KEYS
+from .schema import CANONICAL_VALUES, OUTPUT_KEYS
 from .tsv import canonicalize
 
 # The fields that a mapping can set. "ref" (the citation of the article) and "rank" (a rule on the
@@ -118,8 +118,10 @@ def script_digits(text: str) -> str:
 
 def plain_label(text: str) -> str:
     """A label as the article writes it, with its superscripts and subscripts (script_digits). The
-    label has no footnote marks and no unit at the end ("FA (mm)" -> "FA")."""
-    return _LABEL_UNIT.sub("", " ".join(_MARKS.sub("", script_digits(text)).split()))
+    label has no footnote marks, no unit at the end ("FA (mm)" -> "FA") and no "$" of the formulas of
+    the parser ("$M^2M^2$" -> "M²M²")."""
+    text = script_digits(text).replace("$", "")
+    return _LABEL_UNIT.sub("", " ".join(_MARKS.sub("", text).split()))
 
 
 def verbatim_field(column: str, value: str) -> str:
@@ -536,22 +538,54 @@ def _is_value_text(text: str) -> bool:
     return any(c.isdigit() for c in text) and all(c in _VALUE_CHARS or c.isspace() for c in text)
 
 
+# The words of the name of a statistic in a label ("Mean ± SD", "x̄ (min-max)", "n"): such a label
+# tells the form of the values, not the trait
+_STATISTIC_WORDS = frozenset(
+    {"mean", "x", "average", "sd", "se", "sem", "std", "range", "min", "max", "minimum", "maximum"}
+    | {"n", "cv", "median", "standard", "deviation", "error", "of", "the"}
+)
+
+
+def qualifies_values(label: str) -> bool:
+    """True for a label that tells the group or the form of the values of a line, not its trait: a
+    sex or a life stage ("♀♀", "M", "adults") or the name of a statistic ("Mean ± SD")."""
+    word = label.casefold()
+    if any(word in CANONICAL_VALUES[c] or word in CELL_CODES[c] for c in ("sex", "lifeStage")):
+        return True
+    tokens = re.findall(r"[^\W\d_]+", word.replace(".", ""))
+    return bool(tokens) and all(t in _STATISTIC_WORDS for t in tokens)
+
+
 def trait_label(mapping: TableMapping, table: Table, trait: TraitLine) -> str:
     """The label of a trait line as the article writes it (plain_label). This is the last text of
-    the line before the first group line, or "" if there is no text."""
-    index = trait.cells[0][0]
+    the line before the first group line, or "" if there is no text.
+
+    * A text after the trait name that tells the sex or the statistic of the values ("FA | ♀♀",
+      "ML | Mean ± SD") is not the label.
+    * A number before the label is the number of the line ("1 | Head and body length").
+    * A trait with cells in more lines (a line "Mean ± SD" and a line "Range") has its label in one of
+      them: the first line with a label that is not a statistic gives it.
+    """
     first = min((g.index for g in mapping.groups), default=0)
-    if mapping.traits_in == "rows":
-        texts = [table.text_at(index, c) for c in range(min(first, table.n_cols))]
-    else:
-        texts = [table.text_at(r, index) for r in range(min(first, table.n_rows))]
-    labels: list[str] = []
-    for text in texts:
-        if _is_value_text(text.strip()):
-            break  # A value: the header of the line ends before it
-        if label := plain_label(text):
-            labels.append(label)
-    return labels[-1] if labels else ""
+    fallback = ""
+    for index in dict.fromkeys(i for i, _, _ in trait.cells):
+        if mapping.traits_in == "rows":
+            texts = [table.text_at(index, c) for c in range(min(first, table.n_cols))]
+        else:
+            texts = [table.text_at(r, index) for r in range(min(first, table.n_rows))]
+        labels: list[str] = []
+        for text in texts:
+            if _is_value_text(text.strip()):
+                if not labels and text.strip().isdigit():
+                    continue
+                break  # A value: the header of the line ends before it
+            if label := plain_label(text):
+                labels.append(label)
+        names = [label for label in labels if not qualifies_values(label)]
+        if names:
+            return names[-1]
+        fallback = fallback or (labels[-1] if labels else "")
+    return fallback
 
 
 def _position(mapping: TableMapping, trait_line: int, group_line: int) -> tuple[int, int]:
