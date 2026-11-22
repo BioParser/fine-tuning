@@ -36,10 +36,12 @@ from pathlib import Path
 from typing import Any
 
 from .coverage import _NUMBER, _canonical_numbers
-from .document import Table
+from .document import Document, Table, load_document
+from .evaluate import SCORED_COLUMNS
 from .evidence import Evidence, trait_in
 from .tables import (
     FIELD_COLUMNS,
+    SLOT_FIELDS,
     GroupLine,
     MappingError,
     TableMapping,
@@ -53,33 +55,12 @@ from .tables import (
 from .tsv import Record
 
 # The slots of a template and their columns, in the sequence that takes a number of a cell
-SLOT_COLUMNS = (
-    ("mean", "verbatimTraitValue"),
-    ("sd", "dispersion"),
-    ("min", "measurementValue_min"),
-    ("max", "measurementValue_max"),
-    ("n", "individualCount"),
-)
+SLOT_COLUMNS = tuple((s, SLOT_FIELDS[s]) for s in ("mean", "sd", "min", "max", "n"))
 NUMBER_COLUMNS = frozenset(column for _, column in SLOT_COLUMNS)
 # The fields of the mapping, in short keys. The values of the slots come from the cells.
 GROUP_FIRST = ("taxon", "sex", "stage", "locality", "n", "source", "by")
 TRAIT_FIRST = ("trait", "unit", "stat")
-COMPARED_COLUMNS = (
-    "verbatimScientificName",
-    "verbatimTraitName",
-    "verbatimTraitUnit",
-    "individualCount",
-    "measurementValue_min",
-    "measurementValue_max",
-    "dispersion",
-    "statisticalMethod",
-    "verbatimTraitValue",
-    "sex",
-    "lifeStage",
-    "measurementDeterminedBy",
-    "verbatimLocality",
-    "associatedReferences",
-)
+COMPARED_COLUMNS = tuple(c for c in SCORED_COLUMNS if c != "taxonRank")  # The rank comes from a rule
 
 _ONE_NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 Pattern = tuple[tuple[int, int], ...]  # (index on the trait axis, offset on the group axis) of each cell
@@ -94,10 +75,6 @@ class Induction:
     extra: int = 0  # The records of the mapping without a label row at their cells
     differences: Counter[str] = field(default_factory=Counter)  # column -> label rows with another value
     varying: list[str] = field(default_factory=list)  # Fields that no line of the mapping can hold
-
-    @property
-    def rate(self) -> float:
-        return self.reproduced / self.rows if self.rows else 0.0
 
 
 def _axes(traits_in: str, cell: tuple[int, int]) -> tuple[int, int]:
@@ -437,7 +414,6 @@ class TableResult:
 
 def induce_articles(links_path: Path) -> list[TableResult]:
     """Induce the mappings of all the linked tables of links.jsonl (bioparser-evidence)."""
-    from .document import load_document
 
     by_table: dict[tuple[str, str], list[tuple[Record, Evidence]]] = defaultdict(list)
     paths: dict[str, Path] = {}
@@ -451,11 +427,11 @@ def induce_articles(links_path: Path) -> list[TableResult]:
             evidence = Evidence(**{**ev, "cells": tuple(tuple(c) for c in ev["cells"])})
             by_table[(item["article"], ev["table"])].append((item["record"], evidence))
     out: list[TableResult] = []
-    docs: dict[str, Any] = {}
+    doc: Document | None = None  # The tables of an article come one after the other: one document at a time
     for (article, table_id), rows in sorted(by_table.items()):
-        if article not in docs:
-            docs[article] = load_document(paths[article], key=article)
-        result = induce(docs[article].table(table_id), rows)
+        if doc is None or doc.key != article:
+            doc = load_document(paths[article], key=article)
+        result = induce(doc.table(table_id), rows)
         out.append(
             TableResult(
                 article=article,

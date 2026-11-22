@@ -12,14 +12,15 @@ from conftest import paper_a_markdown, paper_a_rows, write_ets
 
 from bioparser_ft.document import Document, build_document
 from bioparser_ft.evidence import (
+    DocumentIndex,
     Evidence,
+    _row_candidates,
     article_kind,
     header_rows,
     index_document,
     is_number_cell,
     link_articles,
     link_records,
-    link_row,
     name_form,
     report,
     trait_in,
@@ -27,6 +28,12 @@ from bioparser_ft.evidence import (
     value_kind,
     write_links,
 )
+
+
+def link_row(record: Mapping[str, str], index: DocumentIndex) -> Evidence:
+    """The evidence of one label row, alone (link_records also uses the other rows)."""
+    found = _row_candidates(record, index)
+    return found if isinstance(found, Evidence) else max(found, key=lambda c: c.key).evidence
 
 
 def link_rows(doc: Document, records: Sequence[Mapping[str, str]]) -> list[Evidence]:

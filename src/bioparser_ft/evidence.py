@@ -31,16 +31,19 @@ from __future__ import annotations
 import argparse
 import json
 import re
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from .abbreviations import is_abbreviation
-from .coverage import _NUMBER, MAX_NUMBER_CHARS, SUPPORT_COLUMNS, _name_key, numbers_in
+from .coverage import _NUMBER, MAX_NUMBER_CHARS, SUPPORT_COLUMNS, _name_key, label_coverage, numbers_in
 from .document import Block, Document, Table, load_document
 from .evaluate import trait_keys
+from .pairing import exclusion_reason, pair_articles, read_article_records, unique_article_rows
 from .tsv import Record
 
 # The block types that can hold measurements in their text. Titles and page parts cannot.
@@ -76,7 +79,6 @@ class Evidence:
 @dataclass
 class _TableInfo:
     table: Table
-    header_rows: int
     col_headers: list[str]
     row_labels: list[str]
     row_words: list[set[str]]
@@ -143,7 +145,6 @@ def _table_info(table: Table) -> _TableInfo:
     words = _words(" ".join([table.caption, *table.footnotes, *(c.text for c in table.cells())]))
     return _TableInfo(
         table=table,
-        header_rows=top,
         col_headers=col_headers,
         row_labels=row_labels,
         row_words=[_words(" ".join(c.text for c in row)) for row in table.grid],
@@ -220,6 +221,14 @@ def _trait_tokens(text: str) -> list[str]:
     return [t for t in _TRAIT_TOKEN.findall(text) if t.casefold() not in _UNIT_TOKENS]
 
 
+@lru_cache(maxsize=65536)
+def _token_text(text: str) -> tuple[frozenset[str], str]:
+    """The casefolded trait tokens of a text, as a set and as one string with a space at each end."""
+    tokens = [t.casefold() for t in _trait_tokens(text)]
+    return frozenset(tokens), f" {' '.join(tokens)} "
+
+
+@lru_cache(maxsize=65536)
 def trait_parts(name: str) -> tuple[frozenset[str], str]:
     """The abbreviations and the name phrase of a trait name, casefolded.
 
@@ -246,18 +255,14 @@ def trait_in(record: Mapping[str, str], text: str) -> bool:
     if trait_keys(name) & trait_keys(text):
         return True
     abbreviations, phrase = trait_parts(name)
-    tokens = [t.casefold() for t in _trait_tokens(text)]
-    if abbreviations & set(tokens):
+    tokens, joined = _token_text(text)
+    if abbreviations & tokens:
         return True
-    return len(phrase) >= 4 and f" {phrase} " in f" {' '.join(tokens)} "
+    return len(phrase) >= 4 and f" {phrase} " in joined
 
 
 def _trait_match(record: Mapping[str, str], texts: Iterable[str]) -> bool:
     return any(trait_in(record, t) for t in texts)
-
-
-def _sentence_has_trait(record: Mapping[str, str], sentence: str) -> bool:
-    return trait_in(record, sentence)
 
 
 def _level(taxon: set[str], line: set[str], near: set[str], article: set[str]) -> str:
@@ -304,15 +309,17 @@ def _table_candidates(record: Mapping[str, str], main: set[str], index: Document
             line = info.row_words[r].union(*(info.header_words[c] for _, c in cells))
             level = _level(taxon, line, info.words, index.words)
             trait = _trait_match(record, [info.col_headers[c] for _, c in cells] + [info.row_labels[r]])
-            out.append(_candidate(record, main, index, info, sorted(cells), cover, level, trait, first))
+            out.append(_candidate(record, main, info, sorted(cells), cover, level, trait, first))
     for (table_id, c), found in by_col.items():
         info = index.tables[table_id]
-        rows = sorted({r for r, _ in found})
+        items = sorted(found.items())
+        starts = [rc[0] for rc, _ in items]
         # The densest window of COLUMN_WINDOW rows: one row of the label has its values close together
         best: list[tuple[int, int]] = []
         best_cover: set[str] = set()
-        for start in rows:
-            window = {rc: n for rc, n in found.items() if start <= rc[0] < start + COLUMN_WINDOW}
+        for start in sorted(set(starts)):
+            lo, hi = bisect_left(starts, start), bisect_left(starts, start + COLUMN_WINDOW)
+            window = dict(items[lo:hi])
             chosen, cover = _fewest_cells(window, main, info)
             if len(cover) > len(best_cover) or (len(cover) == len(best_cover) and len(chosen) < len(best)):
                 best, best_cover = chosen, cover
@@ -321,7 +328,7 @@ def _table_candidates(record: Mapping[str, str], main: set[str], index: Document
         line = info.header_words[c].union(*(info.row_words[r] for r, _ in best))
         level = _level(taxon, line, info.words, index.words)
         trait = _trait_match(record, [info.col_headers[c]] + [info.row_labels[r] for r, _ in best])
-        out.append(_candidate(record, main, index, info, sorted(best), best_cover, level, trait, min(best)))
+        out.append(_candidate(record, main, info, sorted(best), best_cover, level, trait, min(best)))
     return out
 
 
@@ -385,7 +392,6 @@ def _with_n_cell(
 def _candidate(
     record: Mapping[str, str],
     main: set[str],
-    index: DocumentIndex,
     info: _TableInfo,
     cells: list[tuple[int, int]],
     cover: set[str],
@@ -432,7 +438,7 @@ def _text_candidates(record: Mapping[str, str], main: set[str], index: DocumentI
     for i, cover in found.items():
         s = index.sentences[i]
         level = _level(taxon, set(s.words), set(s.paragraph_words), index.words)
-        trait = _sentence_has_trait(record, s.text)
+        trait = trait_in(record, s.text)
         evidence = Evidence(
             kind="text",
             values="all" if cover >= main else "some",
@@ -475,7 +481,6 @@ def _text_value_candidates(record: Mapping[str, str], index: DocumentIndex) -> l
                 _candidate(
                     record,
                     set(),
-                    index,
                     info,
                     [(cell.row, cell.col)],
                     set(),
@@ -491,7 +496,7 @@ def _text_value_candidates(record: Mapping[str, str], index: DocumentIndex) -> l
                     kind="text",
                     values="all",
                     taxon="line",
-                    trait=_sentence_has_trait(record, s.text),
+                    trait=trait_in(record, s.text),
                     page=s.block.page,
                     section=s.block.section,
                     block=s.block.index,
@@ -515,18 +520,11 @@ def _row_candidates(record: Mapping[str, str], index: DocumentIndex) -> list[_Ca
     return candidates or Evidence(kind="none", reason="text value not found")
 
 
-def link_row(record: Mapping[str, str], index: DocumentIndex) -> Evidence:
-    """The evidence of one label row, alone (link_records also uses the other rows)."""
-    found = _row_candidates(record, index)
-    return found if isinstance(found, Evidence) else max(found, key=lambda c: c.key).evidence
-
-
-def _claim(ev: Evidence, record: Mapping[str, str], index: DocumentIndex) -> set[tuple[str, int, int]]:
-    """The cells that a link takes: the cells with a value of the row. A cell of n is not taken (all the
-    traits of a row can share a column "Sample size")."""
+def _claim(ev: Evidence, main: set[str], index: DocumentIndex) -> set[tuple[str, int, int]]:
+    """The cells that a link takes: the cells with a value of the row (main: row_numbers). A cell of n
+    is not taken (all the traits of a row can share a column "Sample size")."""
     if ev.kind != "table":
         return set()
-    main = row_numbers(record)
     numbers = index.tables[ev.table].numbers
     return {(ev.table, r, c) for r, c in ev.cells if numbers.get((r, c), set()) & main}
 
@@ -549,16 +547,18 @@ def link_records(records: Sequence[Mapping[str, str]], index: DocumentIndex) -> 
     best = {i: max(f, key=lambda c: c.key) for i, f in enumerate(found) if not isinstance(f, Evidence)}
     taken: set[tuple[str, int, int]] = set()
     for i in sorted(best, key=lambda i: _rank(best[i]), reverse=True):  # stable: a tie keeps the row order
-        record = records[i]
+        main = row_numbers(records[i])
         candidates = found[i]
         assert not isinstance(candidates, Evidence)
         chosen = best[i]
-        if _claim(chosen.evidence, record, index) & taken:
-            free = [c for c in candidates if not (_claim(c.evidence, record, index) & taken)]
+        claimed = _claim(chosen.evidence, main, index)
+        if claimed & taken:
+            free = [c for c in candidates if not (_claim(c.evidence, main, index) & taken)]
             if free:
                 chosen = max(free, key=lambda c: c.key)
+                claimed = _claim(chosen.evidence, main, index)
         out[i] = chosen.evidence
-        taken |= _claim(chosen.evidence, record, index)
+        taken |= claimed
     return out
 
 
@@ -618,19 +618,13 @@ def link_articles(
     only: Sequence[str] = (),
 ) -> list[ArticleLinks]:
     """Link the rows of each article, paired and selected as in pairing.py."""
-    from .coverage import label_coverage
-    from .pairing import exclusion_reason, pair_articles, read_article_records, unique_article_rows
-
     out = []
-    pairing = pair_articles(tsv_dir, markdown_dir, manifest)
-    for article in pairing.articles:
+    for article in pair_articles(tsv_dir, markdown_dir, manifest):
         if only and article.id not in only:
             continue
         if article.raw_markdown is None or article.pair.markdown.path.suffix != ".zip":
             continue
-        warnings: list[str] = []
-        records = read_article_records(article, min_coverage, warnings)
-        records, _ = unique_article_rows(records, warnings)
+        records = unique_article_rows(read_article_records(article, min_coverage))
         doc = load_document(article.pair.markdown.path, key=article.id)
         index = index_document(doc)
         evidence = link_records(records, index)

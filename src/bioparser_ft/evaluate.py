@@ -33,6 +33,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from decimal import Decimal
+from functools import lru_cache
 from typing import Any
 
 from .coverage import VALUE_COLUMNS
@@ -101,6 +102,7 @@ def _name_words(text: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", text.casefold()))
 
 
+@lru_cache(maxsize=65536)
 def trait_keys(name: str) -> frozenset[str]:
     """The keys of a trait name: its abbreviation and its full name, for the lenient trait match.
 

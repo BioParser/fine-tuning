@@ -26,6 +26,15 @@ _SP_NUMBERED = re.compile(r"^spp?\.?\d+[a-z]?$", re.IGNORECASE)  # "Oligoryzomys
 _RANK_SUFFIXES = (("oidea", "Superfamily"), ("idae", "Family"), ("inae", "Subfamily"), ("ini", "Tribe"))
 
 
+def add_taxon_rank(record: dict[str, str]) -> None:
+    """Set taxonRank by rule (infer_taxon_rank) from scientificName, else from verbatimScientificName,
+    if the record has a name and no rank."""
+    if (name := record.get("scientificName") or record.get("verbatimScientificName")) and not record.get(
+        "taxonRank"
+    ):
+        record["taxonRank"] = infer_taxon_rank(name)
+
+
 def infer_taxon_rank(name: str) -> str:
     """The rule of the client: 1 word is Genus, 2 words are Species, 3 words are Subspecies. A suffix
     gives a higher rank.

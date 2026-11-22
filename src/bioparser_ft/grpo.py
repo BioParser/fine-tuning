@@ -28,12 +28,14 @@ import os
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from .document import Table
+from .document import Table, load_document
 from .evaluate import aggregate, score_document
-from .maptask import parse_output, read_mapping, result_records
+from .maprun import article_paths
+from .maptask import read_output, result_records
 
 NUM_GENERATIONS = 4
 TableOf = Callable[[str, str], Table]  # (article id, table id) -> the table
@@ -48,18 +50,19 @@ def _text(completion: Any) -> str:
 
 def mapping_records(text: str, table: Table) -> list[dict[str, str]] | None:
     """The records of a mapping text on its table (the verbatim form), or None for a bad mapping."""
-    data, error = parse_output(text, table.id)
-    mapping, error = read_mapping(data, table) if not error else (None, error)
-    if mapping is None:
-        return None
-    return (
-        [item["record"] for item in result_records(mapping, table, verbatim=True)] if mapping.records else []
-    )
+    mapping = read_output(text, table)[1]
+    return None if mapping is None else [item["record"] for item in result_records(mapping, table)]
 
 
 def make_rewards(table_of: TableOf) -> list[Callable[..., list[float]]]:
     """The reward functions of GRPO. TRL gives them the columns of the dataset rows (target, article,
-    table) as keyword arguments."""
+    table) as keyword arguments. The two functions share the records of each text: a completion is
+    expanded one time, and the target one time for all the generations of its prompt."""
+
+    @lru_cache(maxsize=1024)
+    def records(text: str, article_id: str, table_id: str) -> tuple[dict[str, str], ...] | None:
+        found = mapping_records(text, table_of(article_id, table_id))
+        return None if found is None else tuple(found)
 
     def reward_records(
         completions: Sequence[Any],
@@ -70,9 +73,8 @@ def make_rewards(table_of: TableOf) -> list[Callable[..., list[float]]]:
     ) -> list[float]:
         rewards = []
         for completion, gold, article_id, table_id in zip(completions, target, article, table, strict=True):
-            tab = table_of(article_id, table_id)
-            want = mapping_records(gold, tab) or []
-            got = mapping_records(_text(completion), tab)
+            want = records(gold, article_id, table_id) or ()
+            got = records(_text(completion), article_id, table_id)
             if got is None:
                 rewards.append(0.0)
             elif not want:
@@ -86,7 +88,7 @@ def make_rewards(table_of: TableOf) -> list[Callable[..., list[float]]]:
         completions: Sequence[Any], article: Sequence[str], table: Sequence[str], **kwargs: Any
     ) -> list[float]:
         return [
-            -1.0 if mapping_records(_text(completion), table_of(article_id, table_id)) is None else 0.0
+            -1.0 if records(_text(completion), article_id, table_id) is None else 0.0
             for completion, article_id, table_id in zip(completions, article, table, strict=True)
         ]
 
@@ -94,17 +96,16 @@ def make_rewards(table_of: TableOf) -> list[Callable[..., list[float]]]:
 
 
 def table_resolver(links_path: Path = Path("outputs/evidence/links.jsonl")) -> TableOf:
-    """A table_of function that loads each article one time (the paths of bioparser-evidence)."""
-    from .document import Document, load_document
-    from .maprun import article_paths
-
+    """A table_of function that loads each article one time (the paths of bioparser-evidence). It keeps
+    only the tables of an article, not the whole document."""
     paths = article_paths(links_path)
-    cache: dict[str, Document] = {}
+    cache: dict[str, dict[str, Table]] = {}
 
     def table_of(article_id: str, table_id: str) -> Table:
         if article_id not in cache:
-            cache[article_id] = load_document(paths[article_id], key=article_id)
-        return cache[article_id].table(table_id)
+            doc = load_document(paths[article_id], key=article_id)
+            cache[article_id] = {table.id: table for table in doc.tables}
+        return cache[article_id][table_id]
 
     return table_of
 
@@ -158,9 +159,12 @@ def load_trainable_adapter(adapter_dir: Path, max_seq_length: int) -> tuple[Any,
     The function train.load_model makes the same Unsloth LoRA model as the training (TrainConfig of
     bioparser_ft.json). Then the saved adapter weights go into it.
     """
+    from .infer import read_training_metadata
     from .train import TrainConfig, load_model
 
-    meta = json.loads((adapter_dir / "bioparser_ft.json").read_text(encoding="utf-8"))
+    meta = read_training_metadata(adapter_dir)
+    if meta is None:
+        raise SystemExit(f"{adapter_dir} has no bioparser_ft.json: it is not an adapter of bioparser-train")
     saved = meta["config"]
     cfg = replace(
         TrainConfig(),

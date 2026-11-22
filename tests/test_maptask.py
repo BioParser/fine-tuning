@@ -273,7 +273,7 @@ def test_verbatim_records_get_the_label_and_the_derived_fields() -> None:
     mapping = mapping_from_json(
         {"table": "T1", "groups": [{"index": 1, "taxon": "M. ater"}], "traits": [{"index": 1}, {"index": 2}]}
     )
-    items = result_records(mapping, table, verbatim=True)
+    items = result_records(mapping, table)
     assert [i["record"]["verbatimTraitName"] for i in items] == ["FA", "CM³L"]  # The labels, without the unit
     derive_fields(items, "Myotis ater was caught. FA = forearm length.")
     fa, cm = (i["record"] for i in items)
@@ -283,7 +283,7 @@ def test_verbatim_records_get_the_label_and_the_derived_fields() -> None:
         "forearm length",
     )
     assert "traitName" not in cm  # The article does not define it
-    assert "verbatimTraitName" not in result_records(mapping, table)[0]["record"]  # The client form: no label
+    assert "verbatimTraitName" not in expand(mapping, table).records[0].record  # The client form: no label
 
 
 def rows_article(second_page: str) -> Any:
@@ -366,9 +366,7 @@ def test_the_examples_of_the_prompt_agree_with_their_tables() -> None:
         doc = build_document({"pages": [{"page_idx": "0", "blocks": [table_block(html_of(text))]}]}, "x")
         mapping, error = read_mapping({**answer, "table": "T1"}, doc.tables[0])
         assert mapping is not None and error == "", (answer["table"], error)
-        records[answer["table"]] = [
-            r["record"] for r in result_records(mapping, doc.tables[0], verbatim=True)
-        ]
+        records[answer["table"]] = [r["record"] for r in result_records(mapping, doc.tables[0])]
     first = records["T2"][0]
     assert (first["verbatimScientificName"], first["verbatimTraitName"], first["individualCount"]) == (
         "M. ater",

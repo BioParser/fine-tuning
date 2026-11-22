@@ -2,17 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any
+from conftest import make_table
 
-from bioparser_ft.document import build_document
 from bioparser_ft.evidence import Evidence
 from bioparser_ft.induce import decide_traits_in, derive_template, induce
 from bioparser_ft.tables import expand
-
-
-def make_table(html: str) -> Any:
-    block = {"type": "table", "bbox": [0, 0, 1, 1], "content": html, "captions": [], "footnotes": []}
-    return build_document({"pages": [{"page_idx": "0", "blocks": [block]}]}, "x").tables[0]
 
 
 def ev(*cells: tuple[int, int]) -> Evidence:

@@ -15,13 +15,13 @@ A warning that the record has (for example the warning of a pooled summary) stay
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
+from .coverage import VALUE_COLUMNS as NUMBER_COLUMNS
 from .schema import LIST_SEPARATOR
-from .tables import number_value
+from .tables import POOLED, number_value, script_digits
 
 # The ETS vocabulary of the fields. A capital letter or a plural ("Males") is the same term.
 VOCABULARIES: Mapping[str, frozenset[str]] = {
@@ -30,24 +30,12 @@ VOCABULARIES: Mapping[str, frozenset[str]] = {
 }
 # The columns that the article must write as they are in the record
 VERBATIM_COLUMNS = ("verbatimScientificName", "verbatimTraitName", "verbatimLocality")
-NUMBER_COLUMNS = (
-    "verbatimTraitValue",
-    "measurementValue_min",
-    "measurementValue_max",
-    "dispersion",
-    "individualCount",
-)
-POOLED = "calculated from"  # The start of the warning of tables.pool_records
-_SUPERSCRIPTS = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
-_SUBSCRIPTS = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
 
 
 def normalized_text(text: str) -> str:
     """The text for a search: superscripts and subscripts as in the labels ("^3" -> "³"), one space
     between the words, and no capital letters."""
-    text = re.sub(r"\^(\d+)", lambda m: m.group(1).translate(_SUPERSCRIPTS), text)
-    text = re.sub(r"_(\d+)", lambda m: m.group(1).translate(_SUBSCRIPTS), text)
-    return " ".join(text.split()).casefold()
+    return " ".join(script_digits(text).split()).casefold()
 
 
 def _in_vocabulary(column: str, value: str) -> bool:

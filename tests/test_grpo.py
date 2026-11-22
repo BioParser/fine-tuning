@@ -6,15 +6,15 @@ import json
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from bioparser_ft.document import build_document
+from conftest import make_table
+
 from bioparser_ft.grpo import grpo_rows, make_rewards
 
 HTML = (
     "<table><tr><td></td><td>M. ater</td><td>M. nigra</td></tr>"
     "<tr><td>FA</td><td>40.1</td><td>41.5</td></tr><tr><td>GLS</td><td>15.2</td><td>15.9</td></tr></table>"
 )
-BLOCK = {"type": "table", "bbox": [0, 0, 1, 1], "content": HTML, "captions": [], "footnotes": []}
-TABLE = build_document({"pages": [{"page_idx": "0", "blocks": [BLOCK]}]}, "x").tables[0]
+TABLE = make_table(HTML)
 MAPPING: dict[str, Any] = {
     "table": "T1",
     "traits_in": "rows",

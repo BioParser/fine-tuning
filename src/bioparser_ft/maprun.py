@@ -31,7 +31,6 @@ log = logging.getLogger(__name__)
 GOLD_ARTICLES = frozenset(
     {"073", "014", "001", "043", "094", "117", "162", "165", "136", "040", "047", "128", "034", "112", "179"}
 )
-DEFAULT_REVISIONS = {"Qwen/Qwen3.5-4B": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a"}
 
 
 def cv_articles(report_path: Path = Path("outputs/evidence/report.json")) -> list[str]:
@@ -94,7 +93,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     articles = articles[i::n]
     paths = article_paths()
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    revision = args.revision or DEFAULT_REVISIONS.get(args.model)
+    from .train import MODEL_REVISIONS  # The same base weights as the training
+
+    revision = args.revision or MODEL_REVISIONS.get(args.model)
     (args.out_dir / "run.json").write_text(
         json.dumps(
             {

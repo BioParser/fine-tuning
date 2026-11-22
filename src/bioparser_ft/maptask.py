@@ -16,10 +16,12 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 from .abbreviations import definitions, is_abbreviation
 from .document import Document, Table
+from .postprocess import add_taxon_rank, infer_taxon_rank
 from .tables import (
     GroupLine,
     MappingError,
@@ -27,6 +29,7 @@ from .tables import (
     TraitLine,
     check_mapping,
     clean_cell,
+    expand,
     is_empty_cell,
     mapping_from_json,
     table_text,
@@ -127,11 +130,19 @@ EXAMPLES: tuple[tuple[str, dict[str, Any]], ...] = (
 )
 
 
+@lru_cache(maxsize=4)
+def _body_definitions(body: str) -> dict[str, tuple[str, ...]]:
+    """definitions of the body text of an article: the same for all the tables of the article."""
+    return {abbreviation: tuple(found) for abbreviation, found in definitions(body).items()}
+
+
 def table_definitions(doc: Document, table: Table, max_chars: int = MAX_DEFINITION_CHARS) -> str:
     """The sentences of the article that define the abbreviations of the table ("FA = forearm length")."""
-    text = "\n".join(b.text for b in doc.body() if b.type in ("text", "page_footnote"))
-    text += "\n" + "\n".join([table.caption, *table.footnotes])
-    found = definitions(text)
+    body = "\n".join(b.text for b in doc.body() if b.type in ("text", "page_footnote"))
+    # definitions splits the text at each line break, so the body and the caption can go separately
+    found = {abbreviation: list(s) for abbreviation, s in _body_definitions(body).items()}
+    for abbreviation, sentences in definitions("\n".join([table.caption, *table.footnotes])).items():
+        found.setdefault(abbreviation, []).extend(sentences)
     tokens = {tok for cell in table.cells() for tok in re.findall(r"[A-Za-z][A-Za-z0-9]*", cell.text)}
     out: list[str] = []
     size = 0
@@ -276,6 +287,17 @@ def normalize_model_json(data: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def read_output(text: str, table: Table) -> tuple[dict[str, Any] | None, TableMapping | None, str]:
+    """The JSON of a model output, its mapping (None if it is not valid for the table) and the error
+    message ("" if there is no error): parse_output, then read_mapping. The inference, the dataset
+    filter (mapdata) and the GRPO rewards read an output with this function."""
+    data, error = parse_output(text, table.id)
+    if error:
+        return data, None, error
+    mapping, error = read_mapping(data, table)
+    return data, mapping, error
+
+
 def read_mapping(data: Mapping[str, Any] | None, table: Table) -> tuple[TableMapping | None, str]:
     if data is None:
         return None, "no mapping"
@@ -386,17 +408,13 @@ def tables_to_map(doc: Document) -> list[Table]:
     return [t for t in doc.tables if t.grid and not t.block.back_matter]
 
 
-def result_records(mapping: TableMapping, table: Table, *, verbatim: bool = False) -> list[dict[str, Any]]:
-    """The records of a mapping, with the rank by rule and the evidence of each record. verbatim: the
-    fields as the article writes them (tables.expand)."""
-    from .postprocess import infer_taxon_rank
-    from .tables import expand
-
+def result_records(mapping: TableMapping, table: Table) -> list[dict[str, Any]]:
+    """The records of a mapping in the verbatim form (tables.expand), with the rank by rule and the
+    evidence of each record. A mapping with "records": false gives no records."""
     out = []
-    for rec in expand(mapping, table, verbatim=verbatim).records:
+    for rec in expand(mapping, table, verbatim=True).records:
         record = dict(rec.record)
-        if name := record.get("scientificName") or record.get("verbatimScientificName"):
-            record["taxonRank"] = infer_taxon_rank(name)
+        add_taxon_rank(record)
         out.append(
             {"record": record, "table": rec.table, "page": rec.page, "cells": rec.cells, "text": rec.text}
         )
@@ -452,7 +470,6 @@ _LEAD_WORDS = frozenset({"the", "a", "an", "and", "or", "of", "from", "by", "wit
 _MEASUREMENT_WORD = re.compile(
     r"(?i)length|breadth|width|height|depth|mass|weight|diameter|distance|span|frequency|duration"
 )
-_DIGITS = "0123456789"
 
 
 def _trim_name(phrase: str) -> str:
@@ -471,10 +488,10 @@ def _label_pattern(label: str) -> str:
         if ch in "-–—−":
             out.append("[-–—−]")
         elif ch in "⁰¹²³⁴⁵⁶⁷⁸⁹":
-            digit = _DIGITS["⁰¹²³⁴⁵⁶⁷⁸⁹".index(ch)]
+            digit = "⁰¹²³⁴⁵⁶⁷⁸⁹".index(ch)
             out.append(rf"(?:\^?{digit}|{ch})")
         elif ch in "₀₁₂₃₄₅₆₇₈₉":
-            digit = _DIGITS["₀₁₂₃₄₅₆₇₈₉".index(ch)]
+            digit = "₀₁₂₃₄₅₆₇₈₉".index(ch)
             out.append(rf"(?:_?{digit}|{ch})")
         else:
             out.append(re.escape(ch))
@@ -524,8 +541,6 @@ def article_text(doc: Document) -> str:
 def derive_fields(items: Sequence[dict[str, Any]], text: str) -> None:
     """Add scientificName (accepted_name), its taxonRank, and traitName (defined_trait_name) to the
     records that do not have them. text: article_text of the document."""
-    from .postprocess import infer_taxon_rank
-
     names: dict[str, str] = {}
     traits: dict[str, str] = {}
     for item in items:
@@ -597,8 +612,7 @@ def map_article(
             propagated = continued_mapping(base, base_table, table)
             if propagated is not None:
                 res = TableResult(table=table.id, mapping=None, from_table=base_table.id)
-                if propagated.records:
-                    res.records = result_records(propagated, table, verbatim=True)
+                res.records = result_records(propagated, table)
                 results.append(res)
                 continue
         if first is not None:
@@ -610,8 +624,7 @@ def map_article(
                 continue
         messages = mapping_messages(doc, table, first, examples=examples)
         gen = generate(messages, max_new_tokens)
-        data, error = parse_output(gen.text, table.id)
-        mapping, error = read_mapping(data, table) if not error else (None, error)
+        data, mapping, error = read_output(gen.text, table)
         output, seconds, tokens, first_error = gen.text, gen.seconds, gen.new_tokens, ""
         if mapping is None and retry and gen.new_tokens < max_new_tokens:
             # One more call with the error (not for an output that the token limit cut)
@@ -622,8 +635,7 @@ def map_article(
                 {"role": "user", "content": RETRY_PROMPT.format(error=error)},
             ]
             gen = generate(again, max_new_tokens)
-            data, error = parse_output(gen.text, table.id)
-            mapping, error = read_mapping(data, table) if not error else (None, error)
+            data, mapping, error = read_output(gen.text, table)
             output, seconds, tokens = gen.text, seconds + gen.seconds, tokens + gen.new_tokens
         res = TableResult(
             table=table.id,
@@ -636,8 +648,7 @@ def map_article(
         )
         if mapping is not None:
             chain_mapping[chain] = (mapping, table)
-            if mapping.records:
-                res.records = result_records(mapping, table, verbatim=True)
+            res.records = result_records(mapping, table)
         results.append(res)
     items = [rec for res in results for rec in res.records]
     text = article_text(doc)

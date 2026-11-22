@@ -109,12 +109,17 @@ _SUBSCRIPTS = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
 _LABEL_UNIT = re.compile(r"\s*[\(\[]\s*(?:mm|cm|m|mg|g|kg|ml|Hz|kHz|ms|s|%|°C|N/m\S*)\s*[\)\]]\s*$")
 
 
-def plain_label(text: str) -> str:
-    """A label as the article writes it: "CM^3L" -> "CM³L" and "CM_3L" -> "CM₃L" (document.inline_text
-    writes ^ and _). The label has no footnote marks and no unit at the end ("FA (mm)" -> "FA")."""
+def script_digits(text: str) -> str:
+    """The superscripts and subscripts that document.inline_text writes with ^ and _, as characters:
+    "CM^3L" -> "CM³L" and "CM_3L" -> "CM₃L"."""
     text = re.sub(r"\^(\d+)", lambda m: m.group(1).translate(_SUPERSCRIPTS), text)
-    text = re.sub(r"_(\d+)", lambda m: m.group(1).translate(_SUBSCRIPTS), text)
-    return _LABEL_UNIT.sub("", " ".join(_MARKS.sub("", text).split()))
+    return re.sub(r"_(\d+)", lambda m: m.group(1).translate(_SUBSCRIPTS), text)
+
+
+def plain_label(text: str) -> str:
+    """A label as the article writes it, with its superscripts and subscripts (script_digits). The
+    label has no footnote marks and no unit at the end ("FA (mm)" -> "FA")."""
+    return _LABEL_UNIT.sub("", " ".join(_MARKS.sub("", script_digits(text)).split()))
 
 
 def verbatim_field(column: str, value: str) -> str:
@@ -658,7 +663,10 @@ def number_value(text: str) -> Decimal | None:
         return None
 
 
-def pool_records(records: Sequence[CellRecord], lines: Sequence[int] | None = None) -> list[CellRecord]:
+POOLED = "calculated from"  # The start of the warning of a summary of pool_records (validate reads it)
+
+
+def pool_records(records: Sequence[CellRecord], lines: Sequence[int]) -> list[CellRecord]:
     """One summary record of the specimen records of each group (docs/annotation.md section 6).
 
     The records of single specimens with the same fields and the same trait line become one record.
@@ -677,9 +685,9 @@ def pool_records(records: Sequence[CellRecord], lines: Sequence[int] | None = No
     * a group with a range, a dispersion, an n that is not 1, or a value that is not a number.
     """
     groups: dict[tuple[int, tuple[tuple[str, str], ...]], list[CellRecord]] = {}
-    for i, rec in enumerate(records):
+    for line, rec in zip(lines, records, strict=True):
         fields = tuple(sorted((k, v) for k, v in rec.record.items() if k not in _SPECIMEN_NUMBERS))
-        groups.setdefault((lines[i] if lines is not None else 0, fields), []).append(rec)
+        groups.setdefault((line, fields), []).append(rec)
     out: list[CellRecord] = []
     for (_, key), members in groups.items():
         numbers = [number_value(m.record.get("verbatimTraitValue", "")) for m in members]
@@ -705,7 +713,7 @@ def pool_records(records: Sequence[CellRecord], lines: Sequence[int] | None = No
                 "measurementValue_min": min(zip(values, texts, strict=True))[1],
                 "measurementValue_max": max(zip(values, texts, strict=True))[1],
                 "individualCount": str(len(members)),
-                "warnings": f"calculated from {len(members)} specimen values",
+                "warnings": f"{POOLED} {len(members)} specimen values",
             }
         )
         # Specimens in the positions of one cell ("37.30 / 37.28") share the cell: each cell one time

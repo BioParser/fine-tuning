@@ -15,14 +15,13 @@ from __future__ import annotations
 import html
 import json
 import re
-import zipfile
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-from .linking import ZIP_ERRORS
+from .linking import ZIP_ERRORS, read_zip_member
 from .markdown import clean_markdown, ends_back_matter, is_back_matter
 
 STRUCTURED_MEMBER = "structured_content.json"  # MinerU 4.2.3 --format zip
@@ -360,12 +359,9 @@ def build_document(structured: Mapping[str, Any], key: str) -> Document:
 def read_structured(path: Path, max_bytes: int = MAX_JSON_BYTES) -> dict[str, Any]:
     """Read structured_content.json from a MinerU zip file. Raises ValueError for a bad file."""
     try:
-        with zipfile.ZipFile(path) as zf, zf.open(STRUCTURED_MEMBER) as fh:
-            data = fh.read(max_bytes + 1)  # Do not trust the size in the zip directory
+        data = read_zip_member(path, STRUCTURED_MEMBER, max_bytes)
     except ZIP_ERRORS as exc:
         raise ValueError(f"{path.name}: no readable {STRUCTURED_MEMBER} ({exc})") from exc
-    if len(data) > max_bytes:
-        raise ValueError(f"{path.name}:{STRUCTURED_MEMBER}: larger than {max_bytes} bytes")
     try:
         content = json.loads(data.decode("utf-8", errors="replace"))
     except json.JSONDecodeError as exc:

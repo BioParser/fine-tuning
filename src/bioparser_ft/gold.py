@@ -33,8 +33,8 @@ from typing import Any
 
 from .document import Document, load_document
 from .maprun import GOLD_ARTICLES
-from .maptask import read_mapping, result_records, table_definitions
-from .postprocess import infer_taxon_rank
+from .maptask import read_mapping, result_records, table_definitions, tables_to_map
+from .postprocess import add_taxon_rank
 from .tables import table_text
 
 SHEET_COLUMNS = (
@@ -81,9 +81,7 @@ def review_sheet(
         f"Pages: {doc.pages}; parse mode: {doc.parse_mode}; tables: {len(doc.tables)}; label rows: {len(links)}",
         "",
     ]
-    for table in doc.tables:
-        if table.block.back_matter or not table.grid:
-            continue
+    for table in tables_to_map(doc):
         rows = by_table.get(table.id, [])
         out += [
             f"## {table.id} (page {table.block.page}, section: {table.block.section or '-'})"
@@ -156,15 +154,11 @@ def gold_records(gold: Mapping[str, Any], doc: Document, references: str = "") -
         mapping, error = read_mapping(data, table)
         if mapping is None:
             raise ValueError(f"{doc.key} {table_id}: {error}")
-        if mapping.records:
-            out += result_records(mapping, table, verbatim=True)
+        out += result_records(mapping, table)
         # A cell that no template of the mapping can read (one value of another form): a record by hand
         for item in entry.get("extra_records", []):
             record = dict(item["record"])
-            if (
-                name := record.get("scientificName") or record.get("verbatimScientificName")
-            ) and not record.get("taxonRank"):
-                record["taxonRank"] = infer_taxon_rank(name)
+            add_taxon_rank(record)
             cells = tuple(tuple(c) for c in item["cells"])
             out.append(
                 {
@@ -177,10 +171,7 @@ def gold_records(gold: Mapping[str, Any], doc: Document, references: str = "") -
             )
     for item in gold.get("text_records", []):
         record = dict(item["record"])
-        if (name := record.get("scientificName") or record.get("verbatimScientificName")) and not record.get(
-            "taxonRank"
-        ):
-            record["taxonRank"] = infer_taxon_rank(name)
+        add_taxon_rank(record)
         out.append({"record": record, "page": item.get("page"), "text": item.get("quote", "")})
     if references:
         for item in out:
@@ -195,9 +186,7 @@ def draft(
     for the other tables. It also has the client rows that the links find in the text, to check one by
     one."""
     tables: dict[str, Any] = {}
-    for table in doc.tables:
-        if table.block.back_matter or not table.grid:
-            continue
+    for table in tables_to_map(doc):
         found = induced.get(table.id)
         if found is not None:
             tables[table.id] = {

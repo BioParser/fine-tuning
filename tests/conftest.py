@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from bioparser_ft.document import Table, build_document
 from bioparser_ft.schema import ETS_COLUMNS
 
 CITATION_A = "Doe, J. and Roe, R., 2020. Bats of Somewhere. Journal of Mammalogy, 101(2), pp.10-20."
@@ -217,3 +218,9 @@ def manifest(tmp_path: Path, request: pytest.FixtureRequest) -> Path:
             'tsv,markdown\n"ETS_Doe and Roe, 2020 part 2.tsv","Doe and Roe, 2020.zip"\n', encoding="utf-8"
         )
     return p
+
+
+def make_table(html: str) -> Table:
+    """The first table of a one-page document with this HTML table."""
+    block = {"type": "table", "bbox": [0, 0, 1, 1], "content": html, "captions": [], "footnotes": []}
+    return build_document({"pages": [{"page_idx": "0", "blocks": [block]}]}, "x").tables[0]

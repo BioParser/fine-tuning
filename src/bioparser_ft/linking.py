@@ -61,13 +61,21 @@ class MarkdownSource:
             data = self.path.read_bytes()
         else:
             try:
-                with zipfile.ZipFile(self.path) as zf, zf.open(self.member) as fh:
-                    data = fh.read(max_bytes + 1)  # never trust the declared size
+                data = read_zip_member(self.path, self.member, max_bytes)
             except ZIP_ERRORS as exc:
                 raise ValueError(f"{self.path.name}:{self.member}: damaged zip file ({exc})") from exc
-            if len(data) > max_bytes:
-                raise ValueError(f"{self.path.name}:{self.member}: larger than {max_bytes} bytes")
         return data.decode("utf-8", errors="replace")
+
+
+def read_zip_member(path: Path, member: str, max_bytes: int) -> bytes:
+    """The bytes of one member of a zip file, at most max_bytes. The size in the zip directory can be
+    wrong, so the function reads one byte more and checks. Raises ValueError for a larger member; the
+    errors of ZIP_ERRORS go to the caller."""
+    with zipfile.ZipFile(path) as zf, zf.open(member) as fh:
+        data = fh.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"{path.name}:{member}: larger than {max_bytes} bytes")
+    return data
 
 
 def _zip_markdown_member(path: Path) -> str | None:

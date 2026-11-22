@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
-from pathlib import Path
 
 import pytest
 
@@ -66,11 +64,6 @@ def test_accuracy_and_exact_match() -> None:
 def test_scores_survive_extreme_numbers() -> None:
     pred = [dict(GOLD[0], verbatimTraitValue="1e1000000"), dict(GOLD[1], verbatimTraitValue="9" * 5000)]
     assert aggregate([score_document(pred, GOLD)])["value"]["f1"] == 0.0  # No crash
-
-
-def _write_jsonl(path: Path, rows: list[dict[str, object]]) -> Path:
-    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-    return path
 
 
 class StubTokenizer:

@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
 import pytest
 
 from bioparser_ft.analysis import (
@@ -119,11 +116,6 @@ def test_bootstrap_resamples_whole_articles() -> None:
     assert result["value"]["difference"] == 0.0
     assert result["value"]["interval"] == [0.0, 0.0]
     assert article_of("053#16") == "053" and article_of("088") == "088"
-
-
-def _write(path: Path, rows: list[dict[str, object]]) -> Path:
-    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-    return path
 
 
 def test_perfect_output_gets_1_for_all_metrics() -> None:
