@@ -37,16 +37,17 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from decimal import Decimal, InvalidOperation
+from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from .abbreviations import is_abbreviation
-from .coverage import _NUMBER, _canonical_numbers
+from .coverage import _NUMBER, _canonical_numbers, _name_key
 from .document import Document, Table, load_document
 from .evaluate import SCORED_COLUMNS
 from .evidence import Evidence, trait_in
-from .maptask import _NEW_NAME, article_text, defined_trait_name
+from .maptask import _NEW_NAME, article_text, defined_trait_name, table_message
 from .schema import CANONICAL_VALUES, ORIGINAL_STUDY
 from .tables import (
     CELL_CODES,
@@ -413,7 +414,7 @@ def reproduce(
 
 
 # The fields of a target as the article writes them (article_form)
-_KEPT_KEYS = frozenset({"n", "unit", "min", "max", "disp", "value"})  # Numbers and units stay
+_NUMBER_KEYS = frozenset({"n", "min", "max", "disp", "value"})
 _VOCABULARY_KEYS = ("sex", "stage", "stat")
 _LOOSE_KEYS = ("locality", "source")  # Other punctuation: "Winkler 1993" is "Winkler (1993)"
 # Words that are a value only as the full text of a cell. In a sentence they are other words
@@ -450,6 +451,8 @@ def _forms(key: str, value: str) -> list[tuple[str, str]]:
         if len(parts) >= 2 and len(parts[0]) > 2 and not parts[0].endswith("."):
             forms.append(("text", f"{parts[0][0]}. {' '.join(parts[1:])}"))  # "M. ater"
         return forms
+    if key in _NUMBER_KEYS:
+        return [("number", value)]
     return [("loose" if key in _LOOSE_KEYS else "text", value)]
 
 
@@ -460,6 +463,8 @@ def _form_regex(kind: str, form: str) -> re.Pattern[str]:
     important, except for the kind "upper"."""
     if kind == "upper":
         return re.compile(rf"(?<!\w){re.escape(form)}(?!\w)")
+    if kind == "number":  # "12" is not a part of "12.5" or "112"
+        return re.compile(rf"(?<![\w.,]){re.escape(form)}(?!\w|[.,]\d)")
     tokens = re.findall(r"\w+", form) if kind == "loose" else re.findall(r"\w+|[^\w\s]", form)
     if not tokens:
         return re.compile(r"(?!)")  # No match
@@ -486,6 +491,23 @@ def _written(key: str, value: str, places: Sequence[Place]) -> str:
                 if found.count("(") > found.count(")") and text[m.end() : m.end() + 1] == ")":
                     found += ")"  # "Winkler (1993"
                 return found
+    return ""
+
+
+_NAME_IN_TEXT = re.compile(r"\b[A-Z][a-z]*\.?\s+(?:(?:cf|aff)\.\s+)?[a-z]{3,}(?:\s+[a-z]{3,})?")
+
+
+def _name_in_line(texts: Sequence[str], value: str) -> str:
+    """The name of a taxon as a cell of its line writes it, also with another spelling: "D. dasyrus"
+    for the "Gerbillus dasyurus" of the label rows. The epithet must be the same or almost the same."""
+    key = _name_key(value)
+    if not key:
+        return ""
+    for text in texts:
+        for m in _NAME_IN_TEXT.finditer(text):
+            words = m.group(0).split()[1:]
+            if any(w == key or SequenceMatcher(None, w, key).ratio() >= 0.8 for w in words):
+                return m.group(0)
     return ""
 
 
@@ -566,66 +588,73 @@ def _name_above(table: Table, traits_in: str, line: int) -> str:
 
 
 def _numbers(expansion: Any) -> list[tuple[tuple[tuple[int, int], ...], tuple[str, ...]]]:
-    """The cells and the numbers of each record of an expansion, in a fixed sequence."""
-    columns = [column for _, column in SLOT_COLUMNS]
+    """The cells and the values of each record of an expansion, in a fixed sequence. Not n: an n of a
+    field (not of a cell) that the input of the model does not write is not in the target."""
+    columns = [column for slot, column in SLOT_COLUMNS if slot != "n"]
     return sorted(
         (tuple(sorted(r.cells)), tuple(r.record.get(c, "") for c in columns)) for r in expansion.records
     )
 
 
-def article_form(mapping: TableMapping, table: Table, text: str) -> tuple[TableMapping | None, str]:
-    """The target of the mapping task: the mapping with the texts as the article writes them, or None
-    and the reason to skip the table. text: article_text of the document.
+def article_form(
+    mapping: TableMapping, table: Table, text: str, shown: str
+) -> tuple[TableMapping | None, str]:
+    """The target of the mapping task: the mapping with the texts as the input of the model writes
+    them, or None and the reason to skip the table. text: article_text of the document (only to check
+    the trait labels). shown: the input of the model for the table (maptask.table_message).
 
     The label rows find the rows and the columns. Their texts are often not the texts of the article
-    (an accepted name, a curated trait name, "Male", "Adult", "SD"), and a target must not teach the
-    model texts that the article does not write (docs/annotation.md section 6):
+    (an accepted name, a curated trait name, "Male", "Adult", "SD"). A target must not teach the
+    model to guess (docs/annotation.md section 6), so each text of a target must be in the input of
+    the model: the table, its caption, its footnotes and its definitions. A text of the article that
+    is not in this input (for example "adults" in the methods) is not in the target.
 
     * the trait name is the label of the trait line, without the field "trait". If the label does not
       name the trait of the label rows, the table must write that trait name, else the table is
       skipped;
-    * the taxon as the line, the table or the article writes it ("M. ater"), else the table is skipped;
-    * sex, life stage, method, locality and source as the article writes them ("males", "♀",
-      "standard deviation", "Winkler (1993)"), else the field is empty. A field of a line must be in
-      the table: the article text does not tell which line it is for. "Original study" stays: it is
-      the value for the measurements of the study;
-    * the numbers and the units stay. The person who made the labels ("by") is not in the article.
+    * the taxon as its line or the input writes it ("M. ater", also "D. dasyrus" for "Gerbillus
+      dasyurus"), else the table is skipped;
+    * sex, life stage, method, locality, source, unit and n as the input writes them ("males", "♀",
+      "standard deviation", "Winkler (1993)"), else the field is empty. "Original study" stays: it
+      is the value for the measurements of the study. The person who made the labels ("by") is not
+      in the article.
 
-    The target must give the same records at the same cells, with the same numbers.
+    The target must give the same records at the same cells, with the same values (_numbers).
     """
     cells = [clean_cell(c.text) for c in table.cells()]
-    in_table: list[Place] = [([table.caption, *table.footnotes], False), (cells, True)]
-    in_article: list[Place] = [([text], False)]
+    in_input: list[Place] = [([shown], False), (cells, True)]
 
     def convert(fields: Mapping[str, str], own: Sequence[Place]) -> dict[str, str] | None:
-        """The fields as the article writes them, without "trait"; None if the taxon is not written."""
+        """The fields as the input writes them, without "trait"; None if the taxon is not in it."""
         out: dict[str, str] = {}
         for key, value in fields.items():
             if key in ("by", "trait"):
                 continue
-            if key in _KEPT_KEYS or (key == "source" and value == ORIGINAL_STUDY):
+            if key == "source" and value == ORIGINAL_STUDY:
                 out[key] = value
-                continue
-            places = [*own, *in_table]
-            if key == "taxon" or not own:  # A field of the table, or a name, can be in the article text
-                places += in_article
-            if found := _written(key, value, places):
-                out[key] = found
             elif key == "taxon":
-                return None
+                line = [t for texts, _ in own for t in texts]
+                found = (
+                    _written(key, value, own) or _name_in_line(line, value) or _written(key, value, in_input)
+                )
+                if not found:
+                    return None
+                out[key] = found
+            elif found := _written(key, value, [*own, *in_input]):
+                out[key] = found
         return out
 
     fields = convert(mapping.fields, ())
     if fields is None:
-        return None, "the taxon is not in the article"
+        return None, "the taxon is not in the input"
     groups: list[GroupLine] = []
     for g in mapping.groups:
         own = [(_line_texts(table, mapping.traits_in, "group", g.index), True)]
         group_fields = convert(g.fields, own)
         if group_fields is None:
-            return None, "the taxon is not in the article"
+            return None, "the taxon is not in the input"
         if "trait" in g.fields:  # One trait for each group line: the table must write it
-            if not (found := _written("trait", g.fields["trait"], [*own, *in_table])):
+            if not (found := _written("trait", g.fields["trait"], [*own, *in_input])):
                 return None, "a trait name is not in the table"
             group_fields["trait"] = found
         groups.append(replace(g, fields=group_fields))
@@ -636,13 +665,13 @@ def article_form(mapping: TableMapping, table: Table, text: str) -> tuple[TableM
         own = [(_line_texts(table, mapping.traits_in, "trait", t.cells[0][0]), True)]
         trait_fields = convert(t.fields, own)
         if trait_fields is None:
-            return None, "the taxon is not in the article"
+            return None, "the taxon is not in the input"
         if not group_traits and not _label_fits(trait_label(mapping, table, t), trait, names, text):
             # The name in the line above, or the name of the label rows as the table writes it
             above = _name_above(table, mapping.traits_in, t.cells[0][0])
             if trait and above and _names_trait(above, trait, text):
                 trait_fields["trait"] = above
-            elif not (found := _written("trait", trait, [*own, *in_table]) if trait else ""):
+            elif not (found := _written("trait", trait, [*own, *in_input]) if trait else ""):
                 return None, "a trait label does not name its trait"
             else:
                 trait_fields["trait"] = found
@@ -691,7 +720,8 @@ def induce_articles(links_path: Path) -> list[TableResult]:
             text = article_text(doc)
         table = doc.table(table_id)
         result = induce(table, rows)
-        target, target_error = article_form(result.mapping, table, text)
+        shown = table_message(doc, table, doc.table(table.continues) if table.continues else None)
+        target, target_error = article_form(result.mapping, table, text, shown)
         out.append(
             TableResult(
                 article=article,

@@ -116,11 +116,13 @@ def use_memory_efficient_attention() -> bool:
 
 
 def load_for_inference(model_path: str | Path, *, max_seq_length: int = 32768) -> tuple[Any, Any]:
-    """Load the base model and the adapter as they were trained: 16-bit LoRA, not 4-bit. With 4-bit
-    weights, the adapter works on other weights than in the training."""
+    """Load the base model and the adapter as they were trained: 16-bit LoRA, or 4-bit for an adapter
+    of a QLoRA training (load_in_4bit in bioparser_ft.json). With other weights than in the training,
+    the adapter works on other weights."""
     check_prompt_version(model_path)  # A fast check before the slow model load
     from unsloth import FastLanguageModel  # Before transformers, so that the changes of Unsloth apply
 
+    four_bit = bool(((read_training_metadata(model_path) or {}).get("config") or {}).get("load_in_4bit"))
     base = base_model_of_adapter(model_path)
     if base is not None:
         # Unsloth loads the base model of an adapter by name and ignores `revision`, so it gets the
@@ -129,12 +131,12 @@ def load_for_inference(model_path: str | Path, *, max_seq_length: int = 32768) -
         from peft import PeftModel
 
         model, processor = FastLanguageModel.from_pretrained(
-            model_name=base[0], revision=base[1], max_seq_length=max_seq_length, load_in_4bit=False
+            model_name=base[0], revision=base[1], max_seq_length=max_seq_length, load_in_4bit=four_bit
         )
         model = PeftModel.from_pretrained(model, str(model_path))
     else:
         model, processor = FastLanguageModel.from_pretrained(
-            model_name=str(model_path), max_seq_length=max_seq_length, load_in_4bit=False
+            model_name=str(model_path), max_seq_length=max_seq_length, load_in_4bit=four_bit
         )
     use_memory_efficient_attention()
     check_base_model(model, model_path)

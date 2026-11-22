@@ -175,6 +175,7 @@ def load_trainable_adapter(adapter_dir: Path, max_seq_length: int) -> tuple[Any,
         lora_alpha=int(saved["lora_alpha"]),
         target_modules=tuple(saved["target_modules"]),
         tiled_mlp=bool(saved.get("tiled_mlp", True)),
+        load_in_4bit=bool(saved.get("load_in_4bit", False)),  # As in the SFT: 16-bit LoRA or QLoRA
     )
     model, processor = load_model(cfg)
     from peft import set_peft_model_state_dict

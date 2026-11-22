@@ -22,8 +22,11 @@ The rules of the output are in `docs/annotation.md`. Section 6 has the decisions
 ## Requirements
 
 - An NVIDIA GPU for the training and the mapping (Unsloth). Qwen3.5-4B is tested on 2 x RTX 3090
-  with 24 GB. On a GPU with less than 16 GB, use `Qwen/Qwen3.5-0.8B` (`configs/rtx2060.toml`). The
-  tests and the steps without a model (3, 4 and 5, the gold set and the scores) also run on a CPU.
+  with 24 GB. On a GPU with less than 16 GB, use `Qwen/Qwen3.5-0.8B` (`configs/rtx2060.toml`).
+  `Qwen/Qwen3.5-9B` trains with its weights in 4 bits (QLoRA) on one RTX 3090:
+  `bioparser-train --model-name Qwen/Qwen3.5-9B --load-in-4bit`. The mapping and GRPO then load it
+  in 4 bits too. The tests and the steps without a model (3, 4 and 5, the gold set and the scores)
+  also run on a CPU.
 - An NVIDIA driver for CUDA 13.0, that is, the driver version 580 or newer. `uv.lock` contains
   torch 2.14 for CUDA 13.0.
 - [uv](https://docs.astral.sh/uv/). uv installs Python 3.13 and all the packages.

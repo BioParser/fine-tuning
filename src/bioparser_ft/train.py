@@ -65,6 +65,7 @@ LORA_TARGET_MODULES: tuple[str, ...] = (
 # The tested commits of the base models on the Hub (the same as in configs/). A run without
 # --model-revision uses the commit of its model from this table, so each run trains on the same weights.
 MODEL_REVISIONS: Mapping[str, str] = {
+    "Qwen/Qwen3.5-9B": "c202236235762e1c871ad0ccb60c8ee5ba337b9a",
     "Qwen/Qwen3.5-4B": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
     "Qwen/Qwen3.5-0.8B": "2fc06364715b967f1860aea9cf38778875588b17",
 }
@@ -81,6 +82,9 @@ class TrainConfig:
     model_revision: str | None = None  # The commit of the model. None: MODEL_REVISIONS of the model
     # An example longer than this is dropped (prepare_training_texts). A table example is short.
     max_seq_length: int = 32768
+    # QLoRA: the base weights in 4 bits. Only for a model that is too large for 16-bit LoRA on one GPU
+    # (Qwen3.5-9B on a 24 GB GPU: its 16-bit weights alone are approximately 19 GB).
+    load_in_4bit: bool = False
 
     # LoRA: W' = W + (alpha / r) * B @ A, with A of shape (r, d_in) and B of shape (d_out, r).
     # Each adapted linear layer adds r * (d_in + d_out) trainable parameters: 32,768 for one
@@ -230,7 +234,7 @@ def load_model(cfg: TrainConfig) -> tuple[Any, Any]:
         revision=cfg.model_revision,
         max_seq_length=cfg.max_seq_length,  # Unsloth also uses it to decide the embedding offload
         dtype=None,  # bf16 if the GPU has it, else float32 for Qwen3.5
-        load_in_4bit=False,  # 16-bit LoRA
+        load_in_4bit=cfg.load_in_4bit,  # 16-bit LoRA, or QLoRA
         use_gradient_checkpointing="unsloth",  # The activations go to the CPU memory
         unsloth_tiled_mlp=cfg.tiled_mlp,
         random_state=cfg.seed,
@@ -489,6 +493,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         "Default: the pin of the model in train.MODEL_REVISIONS.",
     )
     ap.add_argument("--max-seq-length", type=int, default=d.max_seq_length)
+    ap.add_argument(
+        "--load-in-4bit",
+        action=argparse.BooleanOptionalAction,
+        default=d.load_in_4bit,
+        help="QLoRA: the base weights in 4 bits, for a model that is too large for 16-bit LoRA (Qwen3.5-9B)",
+    )
     ap.add_argument("--lora-r", type=int, default=d.lora_r)
     ap.add_argument("--lora-alpha", type=int, default=d.lora_alpha)
     ap.add_argument("--epochs", type=float, default=d.epochs)
@@ -565,6 +575,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             model_name=a.model_name,
             model_revision=a.model_revision,
             max_seq_length=a.max_seq_length,
+            load_in_4bit=a.load_in_4bit,
             lora_r=a.lora_r,
             lora_alpha=a.lora_alpha,
             epochs=a.epochs,
