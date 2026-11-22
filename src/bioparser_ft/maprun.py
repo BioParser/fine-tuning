@@ -220,13 +220,20 @@ def score_main(argv: Sequence[str] | None = None) -> None:
     )
 
     ap = argparse.ArgumentParser(
-        description="Score a run of the mapping task and compare it with the v10 block model."
+        description="Score a run (of the mapping task, or of a predictions file) and compare it with "
+        "the v10 block model."
     )
-    ap.add_argument("--run", type=Path, required=True, help="the --out-dir of bioparser-map")
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument("--run", type=Path, help="the --out-dir of bioparser-map")
+    source.add_argument(
+        "--predictions",
+        type=Path,
+        help="a predictions file (one line for each run, fold and article, as the baseline file), "
+        "for example of the block model or of bioparser-ensemble; --name selects the run",
+    )
+    ap.add_argument("--name", help="the run of --predictions")
     ap.add_argument("--baseline-file", type=Path, default=Path("outputs/baseline/v10_predictions.jsonl"))
-    ap.add_argument(
-        "--baseline", default="base", choices=("base", "base_s2"), help="the v10 run: seed 3407 or 3408"
-    )
+    ap.add_argument("--baseline", default="base", help="the run of the baseline file (v10: base or base_s2)")
     other = ap.add_mutually_exclusive_group()
     other.add_argument(
         "--gold-dir",
@@ -242,6 +249,8 @@ def score_main(argv: Sequence[str] | None = None) -> None:
         " only on the tables with a target, without the block model",
     )
     args = ap.parse_args(argv)
+    if args.predictions is not None and (not args.name or args.silver is not None):
+        ap.error("--predictions needs --name, and it has no tables for --silver")
     if args.silver is not None:
         run_articles = [p.stem for p in args.run.glob("*.json") if p.stem != "run"]
         silver, silver_tables = silver_set(args.silver, run_articles)
@@ -269,21 +278,29 @@ def score_main(argv: Sequence[str] | None = None) -> None:
     metrics = INTERVAL_METRICS if gold else CLIENT_METRICS
     shown = None if gold else metrics  # format_summary: all the main values, or only these levels
     baseline = baseline_records(args.baseline_file, args.baseline)
-    done = sorted(p.stem for p in args.run.glob("*.json") if p.stem != "run" and p.stem in reference)
-    if not done:
-        raise SystemExit("no mapped article has reference records")
-    mapped: dict[str, Any] = {}
-    block: dict[str, Any] = {}
-    errors = tables = 0
-    for article in done:
-        results = json.loads((args.run / f"{article}.json").read_text())
-        tables += len(results)
-        errors += sum(bool(r["error"]) for r in results)
-        records = [r["record"] for res in results for r in res["records"]]
-        mapped[article] = score_document(records, reference[article], columns)
-        block[article] = score_document(baseline.get(article, []), reference[article], columns)
-    print(f"{len(done)} articles, {tables} tables, {errors} tables with a bad mapping")
-    print(f"\n== block model (v10 {args.baseline})\n{format_summary(aggregate(list(block.values())), shown)}")
-    print(f"\n== mapping task ({args.run.name})\n{format_summary(aggregate(list(mapped.values())), shown)}")
-    print("\nB = mapping task, A = block model")
+    run_records: dict[str, Records] = {}
+    if args.predictions is not None:
+        run_name = args.name
+        run_records = {
+            a: r for a, r in baseline_records(args.predictions, args.name).items() if a in reference
+        }
+        print(f"{len(run_records)} articles of the run {args.name!r}")
+    else:
+        run_name = args.run.name
+        errors = tables = 0
+        for path in sorted(args.run.glob("*.json")):
+            if path.stem == "run" or path.stem not in reference:
+                continue
+            results = json.loads(path.read_text())
+            tables += len(results)
+            errors += sum(bool(r["error"]) for r in results)
+            run_records[path.stem] = [r["record"] for res in results for r in res["records"]]
+        print(f"{len(run_records)} articles, {tables} tables, {errors} tables with a bad mapping")
+    if not run_records:
+        raise SystemExit("no article of the run has reference records")
+    mapped = {a: score_document(r, reference[a], columns) for a, r in sorted(run_records.items())}
+    block = {a: score_document(baseline.get(a, []), reference[a], columns) for a in mapped}
+    print(f"\n== baseline ({args.baseline})\n{format_summary(aggregate(list(block.values())), shown)}")
+    print(f"\n== run ({run_name})\n{format_summary(aggregate(list(mapped.values())), shown)}")
+    print("\nB = run, A = baseline")
     print(format_comparison(paired_bootstrap(block, mapped, metrics)))

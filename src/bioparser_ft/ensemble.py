@@ -1,0 +1,117 @@
+"""A vote over the records of more runs of the extraction (stdlib only).
+
+Two training runs of the same model often give different numbers for the same article, and a wrong
+number is less often in two runs than a correct number. vote_values keeps a value of a record only
+if min_votes runs give the same value (the same taxon, column and value, as evaluate compares them).
+On the client rows of the v10 block model (104 articles), the vote of two seeds gives numbers F1
+0.678 (one seed 0.628) and value_lenient F1 0.530 (0.492): the precision goes up more than the
+recall goes down.
+
+    uv run bioparser-ensemble --predictions outputs/baseline/v10_predictions.jsonl \\
+        --runs base base_s2 --min-votes 2 --name vote2 --out outputs/baseline/vote2.jsonl
+
+The predictions file has one line for each run, fold and article:
+{"run": ..., "fold": ..., "article": ..., "records": [...]}.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from collections import Counter, defaultdict
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from .coverage import VALUE_COLUMNS
+from .evaluate import _field, _taxon
+
+Record = Mapping[str, str]
+Fact = tuple[str, str, str]  # (taxon, column, value), in the normalized form of evaluate
+
+
+def _facts(record: Record) -> list[tuple[str, Fact]]:
+    """The value columns of a record and their facts."""
+    taxon = _taxon(record)
+    return [(c, (taxon, c, v)) for c in VALUE_COLUMNS if (v := _field(record, c))]
+
+
+def vote_values(runs: Sequence[Sequence[Record]], min_votes: int) -> list[dict[str, str]]:
+    """The records of the runs of one article, with only the values that min_votes runs give.
+
+    A fact that a run gives k times counts k times in that run. The number of the kept copies of a
+    fact is the min_votes-th largest count of the runs: with the counts 2, 1 and 0, and min_votes 2,
+    one copy stays. The records come from the runs in their sequence. Each record keeps its values
+    with a vote that no earlier record used, and loses its other values. A record without a value
+    does not stay. The other fields (taxon, trait, unit, sex) are those of the record.
+    """
+    if not 1 <= min_votes <= len(runs):
+        raise ValueError(f"min_votes must be 1 to {len(runs)}, not {min_votes}")
+    counts = [Counter(fact for record in run for _, fact in _facts(record)) for run in runs]
+    left: Counter[Fact] = Counter()
+    for fact in set().union(*counts):
+        votes = sorted((c[fact] for c in counts), reverse=True)
+        if votes[min_votes - 1]:
+            left[fact] = votes[min_votes - 1]
+    out: list[dict[str, str]] = []
+    for run in runs:
+        for record in run:
+            kept = dict(record)
+            values = 0
+            for column, fact in _facts(record):
+                if left[fact] > 0:
+                    left[fact] -= 1
+                    values += 1
+                else:
+                    kept[column] = ""
+            if values:
+                out.append({k: v for k, v in kept.items() if v})
+    return out
+
+
+def read_runs(path: Path, names: Sequence[str]) -> dict[str, dict[tuple[int, str], list[dict[str, str]]]]:
+    """The records of each run of a predictions file, by (fold, article)."""
+    out: dict[str, dict[tuple[int, str], list[dict[str, str]]]] = {n: defaultdict(list) for n in names}
+    with path.open(encoding="utf-8") as fh:
+        for line in fh:
+            item = json.loads(line)
+            if item["run"] in out:
+                out[item["run"]][(int(item["fold"]), item["article"])] += item["records"]
+    for name, items in out.items():
+        if not items:
+            raise SystemExit(f"{path}: no records of the run {name!r}")
+    return out
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(description="A vote over the records of more runs (vote_values).")
+    ap.add_argument("--predictions", type=Path, nargs="+", required=True, help="the files of the runs")
+    ap.add_argument("--runs", nargs="+", required=True, help="the names of the runs in the files")
+    ap.add_argument("--min-votes", type=int, default=2)
+    ap.add_argument("--name", required=True, help="the run name of the result")
+    ap.add_argument("--out", type=Path, required=True, help="the predictions file of the result")
+    args = ap.parse_args(argv)
+    runs: dict[str, dict[tuple[int, str], list[dict[str, str]]]] = {}
+    for path in args.predictions:
+        names = [n for n in args.runs if n not in runs]
+        with path.open(encoding="utf-8") as fh:
+            present = {json.loads(line)["run"] for line in fh}
+        runs.update(read_runs(path, [n for n in names if n in present]))
+    missing = [n for n in args.runs if n not in runs]
+    if missing:
+        raise SystemExit(f"runs not in the files: {missing}")
+    keys = sorted(set().union(*(set(r) for r in runs.values())))
+    written: Counter[str] = Counter()
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with args.out.open("w", encoding="utf-8") as fh:
+        for fold, article in keys:
+            records = vote_values([runs[n].get((fold, article), []) for n in args.runs], args.min_votes)
+            item: dict[str, Any] = {"run": args.name, "fold": fold, "article": article, "records": records}
+            fh.write(json.dumps(item, ensure_ascii=False) + "\n")
+            written["articles"] += 1
+            written["records"] += len(records)
+    print(f"{args.out}: {written['articles']} articles, {written['records']} records ({args.name})")
+
+
+if __name__ == "__main__":
+    main()
