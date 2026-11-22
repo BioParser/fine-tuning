@@ -65,9 +65,9 @@ def align_rows(pred: Sequence[Record], gold: Sequence[Record]) -> list[tuple[int
     return sorted(pairs)
 
 
-def _f1s(doc_scores: Sequence[dict[str, Any]]) -> dict[str, float]:
+def _f1s(doc_scores: Sequence[dict[str, Any]], metrics: Sequence[str] = INTERVAL_METRICS) -> dict[str, float]:
     summary = aggregate(doc_scores)
-    return {m: summary[m]["f1"] for m in INTERVAL_METRICS}
+    return {m: summary[m]["f1"] for m in metrics}
 
 
 def article_of(block_id: str) -> str:
@@ -109,8 +109,12 @@ def _interval(values: list[float]) -> list[float]:
     return [values[int(0.025 * (len(values) - 1))], values[int(0.975 * (len(values) - 1))]]
 
 
-def paired_bootstrap(a: Mapping[str, dict[str, Any]], b: Mapping[str, dict[str, Any]]) -> dict[str, Any]:
-    """The F1 difference B - A for each INTERVAL_METRICS level, and its 95% interval.
+def paired_bootstrap(
+    a: Mapping[str, dict[str, Any]],
+    b: Mapping[str, dict[str, Any]],
+    metrics: Sequence[str] = INTERVAL_METRICS,
+) -> dict[str, Any]:
+    """The F1 difference B - A for each level of metrics, and its 95% interval.
 
     A and B are the scores of two runs for each article, on the same references. Each resample
     takes the same articles from A and from B, so only the difference of the runs counts. If the
@@ -122,16 +126,17 @@ def paired_bootstrap(a: Mapping[str, dict[str, Any]], b: Mapping[str, dict[str, 
         raise ValueError("the two prediction files have no shared block")
     articles = _articles(ids)
     rng = random.Random(BOOTSTRAP_SEED)
-    base_a, base_b = _f1s([a[i] for i in ids]), _f1s([b[i] for i in ids])
+    base_a, base_b = _f1s([a[i] for i in ids], metrics), _f1s([b[i] for i in ids], metrics)
     samples: dict[str, list[float]] = defaultdict(list)
     for _ in range(BOOTSTRAP_SAMPLES):
         chosen = _resample(rng, articles)
-        fa, fb = _f1s([a[i] for i in chosen]), _f1s([b[i] for i in chosen])
-        for m in INTERVAL_METRICS:
+        fa, fb = _f1s([a[i] for i in chosen], metrics), _f1s([b[i] for i in chosen], metrics)
+        for m in metrics:
             samples[m].append(fb[m] - fa[m])
     return {
         "blocks": len(ids),
         "articles": len(articles),
+        "metrics": list(metrics),
         **{
             m: {
                 "a": base_a[m],
@@ -139,7 +144,7 @@ def paired_bootstrap(a: Mapping[str, dict[str, Any]], b: Mapping[str, dict[str, 
                 "difference": base_b[m] - base_a[m],
                 "interval": _interval(samples[m]),
             }
-            for m in INTERVAL_METRICS
+            for m in metrics
         },
     }
 
@@ -149,7 +154,7 @@ def format_comparison(result: Mapping[str, Any]) -> str:
         f"paired bootstrap on {result['blocks']} shared blocks of {result['articles']} articles "
         "(whole articles are resampled; B - A, 95% interval):"
     ]
-    for m in INTERVAL_METRICS:
+    for m in result["metrics"]:
         r = result[m]
         low, high = r["interval"]
         verdict = "B better" if low > 0 else "A better" if high < 0 else "no clear difference"

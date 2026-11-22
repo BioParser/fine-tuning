@@ -10,6 +10,9 @@ bioparser-map-score compares the records of a run with all the client rows of ea
 (outputs/evidence/links.jsonl), or with the gold set (--gold-dir). It also scores the fixed
 predictions of the v10 block model of plan v1 on the same articles
 (outputs/baseline/v10_predictions.jsonl). A paired bootstrap over the articles compares the two. All the scores come from evaluate.score_document.
+Against the gold set (the ETS form), all the levels count, also for scientificName and traitName.
+The v10 block model does not write these two columns. Against the client rows, only the levels of
+evaluate.CLIENT_METRICS count: the numbers with their taxa and traits.
 """
 
 from __future__ import annotations
@@ -166,8 +169,15 @@ def gold_set(gold_dir: Path) -> dict[str, Records]:
 
 
 def score_main(argv: Sequence[str] | None = None) -> None:
-    from .analysis import format_comparison, paired_bootstrap
-    from .evaluate import aggregate, format_summary, score_document
+    from .analysis import INTERVAL_METRICS, format_comparison, paired_bootstrap
+    from .evaluate import (
+        CLIENT_METRICS,
+        ETS_SCORED_COLUMNS,
+        SCORED_COLUMNS,
+        aggregate,
+        format_summary,
+        score_document,
+    )
 
     ap = argparse.ArgumentParser(
         description="Score a run of the mapping task and compare it with the v10 block model."
@@ -185,6 +195,11 @@ def score_main(argv: Sequence[str] | None = None) -> None:
     )
     args = ap.parse_args(argv)
     reference = gold_set(args.gold_dir) if args.gold_dir is not None else client_records()
+    gold = args.gold_dir is not None
+    # The gold set has the ETS form. The client rows give only the numbers with their taxa and traits.
+    columns = ETS_SCORED_COLUMNS if gold else SCORED_COLUMNS
+    metrics = INTERVAL_METRICS if gold else CLIENT_METRICS
+    shown = None if gold else metrics  # format_summary: all the main values, or only these levels
     baseline = baseline_records(args.baseline_file, args.baseline)
     done = sorted(p.stem for p in args.run.glob("*.json") if p.stem != "run" and p.stem in reference)
     if not done:
@@ -197,10 +212,10 @@ def score_main(argv: Sequence[str] | None = None) -> None:
         tables += len(results)
         errors += sum(bool(r["error"]) for r in results)
         records = [r["record"] for res in results for r in res["records"]]
-        mapped[article] = score_document(records, reference[article])
-        block[article] = score_document(baseline.get(article, []), reference[article])
+        mapped[article] = score_document(records, reference[article], columns)
+        block[article] = score_document(baseline.get(article, []), reference[article], columns)
     print(f"{len(done)} articles, {tables} tables, {errors} tables with a bad mapping")
-    print(f"\n== block model (v10 {args.baseline})\n{format_summary(aggregate(list(block.values())))}")
-    print(f"\n== mapping task ({args.run.name})\n{format_summary(aggregate(list(mapped.values())))}")
+    print(f"\n== block model (v10 {args.baseline})\n{format_summary(aggregate(list(block.values())), shown)}")
+    print(f"\n== mapping task ({args.run.name})\n{format_summary(aggregate(list(mapped.values())), shown)}")
     print("\nB = mapping task, A = block model")
-    print(format_comparison(paired_bootstrap(block, mapped)))
+    print(format_comparison(paired_bootstrap(block, mapped, metrics)))

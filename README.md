@@ -199,6 +199,16 @@ with the gold set (`--gold-dir`). The levels are in `evaluate.py`: whole records
 same articles: `outputs/baseline/v10_predictions.jsonl` keeps its predictions. A paired bootstrap
 over the articles tells if the difference is larger than the noise.
 
+- A value of a vocabulary is compared in the form of the labels: "males" is "Male", and "standard
+  deviation" is "SD". The client rows use these forms, and the output uses the words of the article.
+- The levels `numbers` and `value_lenient` compare the taxon by its accepted name (`scientificName`)
+  if the record has one. The client rows write the accepted name in `verbatimScientificName`.
+- Against the gold set (the ETS form), all the levels count, also for `scientificName` and
+  `traitName`.
+- Against the client rows, only `numbers` and `value_lenient` count. The names, sex, life stages,
+  ranks and sources of the client rows do not have the form of the output (`docs/annotation.md`
+  section 6), but their numbers, taxa and traits are correct.
+
 ### The output
 
 `postprocess.ets_dataset` gives the ETS form: one `bibliographicCitation` and one `author` for the

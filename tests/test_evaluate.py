@@ -8,9 +8,18 @@ from bioparser_ft.analysis import (
     align_rows,
     article_of,
     bootstrap,
+    format_comparison,
     paired_bootstrap,
 )
-from bioparser_ft.evaluate import aggregate, lenient_trait_groups, score_document, trait_keys
+from bioparser_ft.evaluate import (
+    CLIENT_METRICS,
+    ETS_SCORED_COLUMNS,
+    aggregate,
+    format_summary,
+    lenient_trait_groups,
+    score_document,
+    trait_keys,
+)
 from bioparser_ft.schema import MODEL_COLUMNS
 
 
@@ -53,6 +62,36 @@ def test_wrong_trait_lowers_the_lenient_metric_but_not_numbers() -> None:
     pred = [dict(GOLD[0], verbatimTraitName="braincase width (BCW)"), GOLD[1]]
     s = aggregate([score_document(pred, GOLD)])
     assert s["value_lenient"]["f1"] == 0.5 and s["numbers"]["f1"] == 1.0
+
+
+def test_a_vocabulary_value_has_the_form_of_the_labels() -> None:
+    # The client rows and the v10 model write "Male" and "SD". The output writes the words of the article.
+    gold = [dict(GOLD[0], sex="Male", lifeStage="Adult", statisticalMethod="SD", dispersion="0.3")]
+    pred = [dict(gold[0], sex="males", lifeStage="adults", statisticalMethod="standard deviations")]
+    assert aggregate([score_document(pred, gold)])["row"]["f1"] == 1.0
+    assert aggregate([score_document([dict(pred[0], sex="females")], gold)])["row"]["f1"] == 0.0
+
+
+def test_the_number_levels_compare_the_accepted_name() -> None:
+    # The client rows write the accepted name in verbatimScientificName. The output writes the name of
+    # the article there, and the accepted name in scientificName.
+    pred = [dict(r, verbatimScientificName="M. spretus", scientificName="Mus spretus") for r in GOLD]
+    s = aggregate([score_document(pred, GOLD)])
+    assert s["numbers"]["f1"] == s["value_lenient"]["f1"] == 1.0
+    assert s["value"]["f1"] == 0.0  # The strict levels compare the name as written
+    assert format_summary(s, CLIENT_METRICS) == "numbers F1 1.000, value_lenient F1 1.000 (1 documents)"
+
+
+def test_the_ets_columns_score_scientific_name_and_trait_name() -> None:
+    gold = [
+        dict(r, scientificName="Mus spretus", traitName=name)
+        for r, name in zip(GOLD, ("zygomatic width", "head-body length"), strict=True)
+    ]
+    pred = [dict(gold[0], traitName=""), gold[1]]
+    s = aggregate([score_document(pred, gold, ETS_SCORED_COLUMNS)])
+    assert s["row"]["f1"] == s["record_lenient"]["f1"] == 0.5 and s["cell"]["f1"] < 1.0
+    assert s["numbers"]["f1"] == 1.0
+    assert aggregate([score_document(pred, gold)])["row"]["f1"] == 1.0  # The delivered columns only
 
 
 def test_trait_keys() -> None:
@@ -103,6 +142,9 @@ def test_paired_bootstrap() -> None:
     assert paired_bootstrap(a, a)["value"]["interval"] == [0.0, 0.0]
     with pytest.raises(ValueError, match="no shared block"):
         paired_bootstrap(a, {"x": b["0"]})
+    some = paired_bootstrap(a, b, CLIENT_METRICS)  # Only some levels, for example against the client rows
+    assert some["metrics"] == list(CLIENT_METRICS) and "value" not in some
+    assert "numbers" in format_comparison(some) and "record_lenient" not in format_comparison(some)
 
 
 def test_bootstrap_resamples_whole_articles() -> None:

@@ -61,7 +61,8 @@ LIST_SEPARATOR = " | "
 # The labels have more forms: "Species" and "species" (2,926 rows), "Male", "male" and "Males", the
 # typing error "Famale", "both" and "sexes combined" for samples of both sexes. A value that is not in
 # the table does not change. The silver targets use these forms. The ETS output does not
-# (tables.verbatim_field).
+# (tables.verbatim_field). The scores (evaluate.py) compare the values in these forms, because the
+# client rows use them and the output uses the words of the article.
 CANONICAL_VALUES: Mapping[str, Mapping[str, str]] = MappingProxyType(
     {
         "taxonRank": MappingProxyType(
@@ -98,10 +99,15 @@ CANONICAL_VALUES: Mapping[str, Mapping[str, str]] = MappingProxyType(
         "statisticalMethod": MappingProxyType(
             {
                 "sd": "SD",
+                "s.d.": "SD",
                 "standard deviation": "SD",
+                "standard deviations": "SD",
                 "se": "SE",
+                "s.e.": "SE",
                 "sem": "SE",
+                "s.e.m.": "SE",
                 "standard error": "SE",
+                "standard errors": "SE",
                 "error of the mean": "SE",
                 "standard error of the mean": "SE",
             }
