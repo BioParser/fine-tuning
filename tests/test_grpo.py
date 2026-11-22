@@ -72,3 +72,6 @@ def test_grpo_rows() -> None:
     assert TARGET not in kept[0]["prompt"]  # The prompt does not contain the target
     assert len(grpo_rows(rows, Tok(), max_prompt_tokens=100, max_gold_tokens=100, include_empty=True)) == 2
     assert grpo_rows(rows, Tok(), max_prompt_tokens=100, max_gold_tokens=1) == []
+    # A variant has its lines at other places than the table of the rewards: not a GRPO row
+    variant = {**row(TARGET, 1), "id": "a#T1#v1", "variant": True}
+    assert grpo_rows([variant], Tok(), max_prompt_tokens=100, max_gold_tokens=100) == []

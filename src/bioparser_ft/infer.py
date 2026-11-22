@@ -131,12 +131,19 @@ def load_for_inference(model_path: str | Path, *, max_seq_length: int = 32768) -
         from peft import PeftModel
 
         model, processor = FastLanguageModel.from_pretrained(
-            model_name=base[0], revision=base[1], max_seq_length=max_seq_length, load_in_4bit=four_bit
+            model_name=base[0],
+            revision=base[1],
+            max_seq_length=max_seq_length,
+            load_in_4bit=four_bit,
+            use_exact_model_name=four_bit,  # The pinned weights, as in train.load_model
         )
         model = PeftModel.from_pretrained(model, str(model_path))
     else:
         model, processor = FastLanguageModel.from_pretrained(
-            model_name=str(model_path), max_seq_length=max_seq_length, load_in_4bit=four_bit
+            model_name=str(model_path),
+            max_seq_length=max_seq_length,
+            load_in_4bit=four_bit,
+            use_exact_model_name=four_bit,
         )
     use_memory_efficient_attention()
     check_base_model(model, model_path)

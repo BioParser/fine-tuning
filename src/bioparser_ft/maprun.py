@@ -63,7 +63,11 @@ def load_model(name: str, revision: str | None, max_seq_length: int, load_in_4bi
     from unsloth import FastLanguageModel  # Import before transformers so that the patches apply
 
     model, processor = FastLanguageModel.from_pretrained(
-        model_name=name, revision=revision, max_seq_length=max_seq_length, load_in_4bit=load_in_4bit
+        model_name=name,
+        revision=revision,
+        max_seq_length=max_seq_length,
+        load_in_4bit=load_in_4bit,
+        use_exact_model_name=load_in_4bit,  # The pinned weights, as in train.load_model
     )
     FastLanguageModel.for_inference(model)
     return model, processor

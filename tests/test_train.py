@@ -182,3 +182,15 @@ def test_early_stopping_options(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
     assert train.read_profile(profile) == {"early_stopping_patience": 3, "early_stopping_threshold": 0.01}
     with pytest.raises(ValueError, match="early_stopping"):
         TrainConfig(early_stopping_patience=-1)
+
+
+def test_another_model_gets_its_own_pin_and_4bit(monkeypatch: pytest.MonkeyPatch) -> None:
+    got: list[TrainConfig] = []
+    monkeypatch.setattr(train, "run", got.append)
+    args = ["--config", "configs/rtx3090x2.toml", "--num-gpus", "1", "--no-eval"]
+    train.main([*args, "--model-name", "Qwen/Qwen3.5-9B", "--load-in-4bit"])
+    train.main(args)
+    big, profile = got
+    # The pin of the profile is the commit of its model (4B), not of the other model
+    assert big.model_revision == train.MODEL_REVISIONS["Qwen/Qwen3.5-9B"] and big.load_in_4bit
+    assert profile.model_revision == train.MODEL_REVISIONS["Qwen/Qwen3.5-4B"] and not profile.load_in_4bit

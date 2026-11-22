@@ -123,12 +123,16 @@ def grpo_rows(
     Each row has the prompt (chat.render_prompt, the prompt of the training), the target mapping, the
     article and the table id. Without include_empty, the tables with the target "records": false are
     not used. After the SFT, the model usually writes "records": false for these tables. Then all the
-    outputs get the same reward, and GRPO learns nothing from them.
+    outputs get the same reward, and GRPO learns nothing from them. A variant of a table
+    (mapdata --variants) is not used: the rewards expand the mappings on the table of the article,
+    and a variant has its lines at other places.
     """
     from .chat import count_tokens, render_prompt
 
     candidates = []
     for r in rows:
+        if r.get("variant"):
+            continue
         target = r["messages"][-1]["content"]
         empty = json.loads(target).get("records") is False
         if include_empty or not empty:

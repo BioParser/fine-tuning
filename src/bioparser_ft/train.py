@@ -235,6 +235,9 @@ def load_model(cfg: TrainConfig) -> tuple[Any, Any]:
         max_seq_length=cfg.max_seq_length,  # Unsloth also uses it to decide the embedding offload
         dtype=None,  # bf16 if the GPU has it, else float32 for Qwen3.5
         load_in_4bit=cfg.load_in_4bit,  # 16-bit LoRA, or QLoRA
+        # 4-bit: quantize the pinned weights. Else Unsloth loads its own 4-bit copy of the model from
+        # the Hub, which is not the pinned commit (and is not in the cache of an offline run).
+        use_exact_model_name=cfg.load_in_4bit,
         use_gradient_checkpointing="unsloth",  # The activations go to the CPU memory
         unsloth_tiled_mlp=cfg.tiled_mlp,
         random_state=cfg.seed,
@@ -573,7 +576,11 @@ def main(argv: Sequence[str] | None = None) -> None:
             dataset_dir=a.dataset_dir,
             output_dir=a.output_dir,
             model_name=a.model_name,
-            model_revision=a.model_revision,
+            # The pin of a profile is the commit of the model of the profile. For another
+            # --model-name, None gives the pin of that model (MODEL_REVISIONS).
+            model_revision=a.model_revision
+            if a.model_name == d.model_name or a.model_revision != profile.get("model_revision")
+            else None,
             max_seq_length=a.max_seq_length,
             load_in_4bit=a.load_in_4bit,
             lora_r=a.lora_r,
