@@ -1,23 +1,24 @@
 """CLI: GRPO (reinforcement learning) after the supervised fine-tuning.  `uv run bioparser-grpo --help`
 
-Plan v2, Phase 5 (optional). Use GRPO only if the SFT model of the mapping task has a clear error
-that a reward can measure. The supervised training teaches the format of the mapping. Its loss treats each
-token of the target the same. GRPO lets the model write NUM_GENERATIONS mappings for one table, gives
-each mapping a reward, and makes the mappings with a higher reward more probable. The rewards come
-from code, so they measure the records and not the tokens:
+GRPO lets the model write NUM_GENERATIONS outputs for one example, gives each output a reward, and
+makes the outputs with a higher reward more probable. The supervised training treats each token of the
+target the same. The rewards come from code, so they measure the records and not the tokens. The task
+of the dataset (its "task" field) selects the rewards:
 
-* reward_records: code expands the mapping of the model and the target mapping on the same table
-  (maptask.result_records, the verbatim form), and compares the records (evaluate.score_document).
-  The reward is the mean of the cell F1 and the value F1, from 0 to 1. If the target is "records":
-  false, the reward is 1 for "records": false and 0 for records.
-* reward_format: minus 1 for an output that is not a valid mapping of its table.
+* the block model (task "records"), make_block_rewards:
+  * reward_rows: the rows of the output against the target rows of the block (rowformat.parse_model_text,
+    evaluate.score_document). The reward is the mean of the numbers F1 and the value_lenient F1, from
+    0 to 1. For a block without records, the reward is 1 for no records and 0 for records.
+  * reward_block_format: minus 1 for an output that gives no records and is not NO_RECORDS; else minus
+    the part of the generated numbers that are not in the block (coverage.invented_numbers).
+* the mapping task (task "mapping"), make_rewards:
+  * reward_records: code expands the mapping of the model and the target mapping on the same table
+    (maptask.result_records, the verbatim form), and compares the records. The reward is the mean of
+    the cell F1 and the value F1. If the target is "records": false, the reward is 1 for "records":
+    false and 0 for records.
+  * reward_format: minus 1 for an output that is not a valid mapping of its table.
 
-Code copies each value from its cell, so the model cannot invent a number. For this reason, the
-mapping task needs no reward for invented numbers (the block model had one).
-
-The rewards need the table of each example: make_rewards gets a function that gives the table of an
-article and a table id. The rewards need no GPU (the tests use them). The training imports Unsloth
-and TRL in main().
+The rewards need no GPU (the tests use them). The training imports Unsloth and TRL in main().
 """
 
 from __future__ import annotations
@@ -32,10 +33,13 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .coverage import invented_numbers
 from .document import Table, load_document
 from .evaluate import aggregate, score_document
 from .maprun import article_paths
 from .maptask import read_output, result_records
+from .rowformat import parse_model_text
+from .schema import NO_RECORDS
 
 NUM_GENERATIONS = 4
 TableOf = Callable[[str, str], Table]  # (article id, table id) -> the table
@@ -95,6 +99,40 @@ def make_rewards(table_of: TableOf) -> list[Callable[..., list[float]]]:
     return [reward_records, reward_format]
 
 
+def make_block_rewards() -> list[Callable[..., list[float]]]:
+    """The reward functions of GRPO for the block model. TRL gives them the columns of the dataset
+    rows (target, block) as keyword arguments. The two functions share the parsed rows of each text."""
+
+    @lru_cache(maxsize=1024)
+    def rows(text: str) -> tuple[dict[str, str], ...]:
+        return tuple(dict(r) for r in parse_model_text(text).records)
+
+    def reward_rows(completions: Sequence[Any], target: Sequence[str], **kwargs: Any) -> list[float]:
+        rewards = []
+        for completion, gold in zip(completions, target, strict=True):
+            want, got = rows(gold), rows(_text(completion))
+            if not want:
+                rewards.append(1.0 if not got else 0.0)  # A block without records
+            else:
+                summary = aggregate([score_document(got, want)])
+                rewards.append((summary["numbers"]["f1"] + summary["value_lenient"]["f1"]) / 2)
+        return rewards
+
+    def reward_block_format(completions: Sequence[Any], block: Sequence[str], **kwargs: Any) -> list[float]:
+        rewards = []
+        for completion, text in zip(completions, block, strict=True):
+            output = _text(completion)
+            got = rows(output)
+            if not got:
+                rewards.append(0.0 if NO_RECORDS in output else -1.0)
+                continue
+            invented, generated = invented_numbers(got, text)
+            rewards.append(-invented / generated if generated else 0.0)
+        return rewards
+
+    return [reward_rows, reward_block_format]
+
+
 def table_resolver(links_path: Path = Path("outputs/evidence/links.jsonl")) -> TableOf:
     """A table_of function that loads each article one time (the paths of bioparser-evidence). It keeps
     only the tables of an article, not the whole document."""
@@ -118,14 +156,15 @@ def grpo_rows(
     max_gold_tokens: int,
     include_empty: bool = False,
 ) -> list[dict[str, str]]:
-    """The examples of the mapping task with a prompt and a target within the limits, as GRPO rows.
+    """The examples with a prompt and a target within the limits, as GRPO rows.
 
-    Each row has the prompt (chat.render_prompt, the prompt of the training), the target mapping, the
-    article and the table id. Without include_empty, the tables with the target "records": false are
-    not used. After the SFT, the model usually writes "records": false for these tables. Then all the
-    outputs get the same reward, and GRPO learns nothing from them. A variant of a table
-    (mapdata --variants) is not used: the rewards expand the mappings on the table of the article,
-    and a variant has its lines at other places.
+    Each row has the prompt (chat.render_prompt, the prompt of the training), the target, the article,
+    the table id (the mapping task) and the block text (the user message, for the block model).
+    Without include_empty, the examples without records (the target "records": false, or NO_RECORDS)
+    are not used. After the SFT, the model usually writes no records for them. Then all the outputs
+    get the same reward, and GRPO learns nothing from them. A variant of a table (mapdata --variants)
+    is not used: the rewards expand the mappings on the table of the article, and a variant has its
+    lines at other places.
     """
     from .chat import count_tokens, render_prompt
 
@@ -134,7 +173,10 @@ def grpo_rows(
         if r.get("variant"):
             continue
         target = r["messages"][-1]["content"]
-        empty = json.loads(target).get("records") is False
+        if r.get("task") == "mapping":
+            empty = json.loads(target).get("records") is False
+        else:
+            empty = not parse_model_text(target).records
         if include_empty or not empty:
             candidates.append((r, target))
     prompts = [render_prompt(processor, r["messages"]) for r, _ in candidates]
@@ -151,7 +193,8 @@ def grpo_rows(
                     "prompt": prompt,
                     "target": target,
                     "article": r["article_id"],
-                    "table": r["table"],
+                    "table": r.get("table", ""),
+                    "block": next((m["content"] for m in reversed(r["messages"]) if m["role"] == "user"), ""),
                 }
             )
     return out
@@ -251,7 +294,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     if not rows:
         raise SystemExit("no training example is in the limits of --max-prompt-tokens and --max-gold-tokens")
-    print(f"GRPO: {len(rows)} of {len(train_raw)} training examples are within the limits", flush=True)
+    block_task = train_raw[0].get("task") != "mapping"  # The block model: task "records"
+    task = "the block model" if block_task else "the mapping task"
+    print(
+        f"GRPO ({task}): {len(rows)} of {len(train_raw)} training examples are within the limits", flush=True
+    )
 
     config = GRPOConfig(
         output_dir=str(args.output_dir / "checkpoints"),
@@ -275,7 +322,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     trainer = GRPOTrainer(
         model=model,
         processing_class=processor,
-        reward_funcs=make_rewards(table_resolver(args.links)),
+        reward_funcs=make_block_rewards() if block_task else make_rewards(table_resolver(args.links)),
         args=config,
         train_dataset=Dataset.from_list(rows),
     )

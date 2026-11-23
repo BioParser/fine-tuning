@@ -61,6 +61,7 @@ def test_grpo_rows() -> None:
         messages = [{"role": "system", "content": "S"}, {"role": "user", "content": "the table"}]
         return {
             "id": f"a#T{i}",
+            "task": "mapping",
             "article_id": "a",
             "table": f"T{i}",
             "messages": [*messages, {"role": "assistant", "content": target}],
@@ -75,3 +76,41 @@ def test_grpo_rows() -> None:
     # A variant has its lines at other places than the table of the rewards: not a GRPO row
     variant = {**row(TARGET, 1), "id": "a#T1#v1", "variant": True}
     assert grpo_rows([variant], Tok(), max_prompt_tokens=100, max_gold_tokens=100) == []
+
+
+def test_the_block_rewards() -> None:
+    from bioparser_ft.grpo import make_block_rewards
+    from bioparser_ft.rowformat import to_model_text
+    from bioparser_ft.schema import NO_RECORDS
+
+    reward_rows, reward_format = make_block_rewards()
+    rows = [
+        {"verbatimScientificName": "Myotis ater", "verbatimTraitName": "FA", "verbatimTraitValue": "40.1"},
+        {"verbatimScientificName": "Myotis ater", "verbatimTraitName": "GLS", "verbatimTraitValue": "15.2"},
+    ]
+    target = to_model_text(rows)
+    block = "Myotis ater: FA 40.1 mm, GLS 15.2 mm."
+    outputs = [target, to_model_text(rows[:1]), "hello", NO_RECORDS]
+    scores = reward_rows(outputs, target=[target] * 4)
+    assert scores[0] == 1.0 and 0.0 < scores[1] < 1.0 and scores[2] == scores[3] == 0.0
+    assert reward_rows([NO_RECORDS, target], target=[NO_RECORDS] * 2) == [1.0, 0.0]  # A block without records
+    invented = to_model_text([dict(rows[0], verbatimTraitValue="99.9")])
+    assert reward_format([target, "hello", NO_RECORDS, invented], block=[block] * 4) == [0.0, -1.0, 0.0, -1.0]
+
+
+def test_grpo_rows_of_the_block_model() -> None:
+    from bioparser_ft.rowformat import to_model_text
+    from bioparser_ft.schema import NO_RECORDS
+
+    def row(target: str, i: int) -> dict[str, Any]:
+        messages = [{"role": "system", "content": "S"}, {"role": "user", "content": f"block {i}"}]
+        return {
+            "id": f"a#{i}",
+            "task": "records",
+            "article_id": "a",
+            "messages": [*messages, {"role": "assistant", "content": target}],
+        }
+
+    records = to_model_text([{"verbatimScientificName": "Myotis ater", "verbatimTraitValue": "40.1"}])
+    kept = grpo_rows([row(records, 1), row(NO_RECORDS, 2)], Tok(), max_prompt_tokens=100, max_gold_tokens=100)
+    assert [(r["id"], r["block"], r["table"]) for r in kept] == [("a#1", "block 1", "")]
