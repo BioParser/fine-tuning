@@ -120,7 +120,9 @@ uv run bioparser-fetch-pdfs --email you@helsinki.fi --browser --manual \
 #     fine_tuning_data/pdfs/_unverified/ first. Without --apply, the command only shows the result.
 uv run bioparser-link-pdfs --apply
 
-# 2. Parse the PDF files with MinerU. GPUS="0 1" uses two GPUs.
+# 2. Parse the PDF files with MinerU. GPUS="0 1" uses two GPUs. The script first repairs the
+#    symbol fonts of the Advent 3B2 typesetter (bioparser-repair-fonts: "a ¼ 0.05" -> "a = 0.05")
+#    and writes the changes to fine_tuning_data/parsed/font_repair.json.
 GPUS="0 1" scripts/parse_pdfs.sh
 
 # 3. Link each label row to its place in the parsed PDF (table cells or a sentence).

@@ -60,6 +60,7 @@ bioparser-build-mapping = "bioparser_ft.mapdata:main"
 bioparser-gold = "bioparser_ft.gold:main"
 bioparser-fetch-pdfs = "bioparser_ft.fetch.cli:main"
 bioparser-link-pdfs = "bioparser_ft.fetch.link:main"
+bioparser-repair-fonts = "bioparser_ft.symbol_fonts:main"
 
 [build-system]
 requires = ["uv_build>=0.12.19,<0.14.0"]
