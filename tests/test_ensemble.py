@@ -121,3 +121,10 @@ def test_the_extract_command_votes_over_the_adapters(tmp_path: Path, monkeypatch
     ]
     [line] = [json.loads(x) for x in predictions.read_text().splitlines()]
     assert (line["run"], line["article"], len(line["records"])) == ("extract", "x1", 1)
+
+    # With a cache, a second run uses the outputs again and does not load the adapters
+    cache = tmp_path / "cache"
+    infer.extract_main([*args, "--out-dir", str(out), "--cache-dir", str(cache)])
+    monkeypatch.setattr(infer, "load_for_inference", lambda path, **kw: pytest.fail("the adapter loads"))
+    infer.extract_main([*args, "--out-dir", str(tmp_path / "again"), "--cache-dir", str(cache)])
+    assert (tmp_path / "again" / "x1.json").read_text() == (out / "x1.json").read_text()

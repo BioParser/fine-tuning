@@ -451,6 +451,25 @@ def article_markdown(path: Path) -> str:
     return clean_markdown(MarkdownSource(path, member).read_text())
 
 
+def _cache_path(cache_dir: Path, model_path: str, article: Path) -> Path:
+    """The cache file of the outputs of one adapter for one article."""
+    key = str(Path(model_path).resolve()).strip("/").replace("/", "_")
+    return cache_dir / key / f"{article.stem}.json"
+
+
+def _cached_outputs(
+    cache_dir: Path | None, model_path: str, articles: Sequence[Path]
+) -> dict[Path, list[Any]]:
+    """The cached outputs ([text, complete] of each block) of an adapter for the articles."""
+    out: dict[Path, list[Any]] = {}
+    if cache_dir is not None:
+        for path in articles:
+            cache = _cache_path(cache_dir, model_path, path)
+            if cache.is_file():
+                out[path] = json.loads(cache.read_text(encoding="utf-8"))
+    return out
+
+
 def extract_main(argv: Sequence[str] | None = None) -> None:
     """bioparser-extract: the ETS JSON of parsed articles from more block-model adapters (a vote).
 
@@ -478,34 +497,51 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
         help="also write the records of all the articles as a predictions file (run 'extract'), for "
         "bioparser-map-score --predictions",
     )
+    ap.add_argument(
+        "--cache-dir",
+        type=Path,
+        help="keep the outputs of each adapter and article here (<adapter>/<article>.json), and use them "
+        "again: an adapter with the outputs of all the articles does not load",
+    )
     args = ap.parse_args(argv)
     if not 1 <= args.min_votes <= len(args.models):
         ap.error(f"--min-votes must be 1 to {len(args.models)}")
     markdowns = {path: article_markdown(path) for path in args.articles}  # Stops early for a bad file
     runs: dict[Path, list[list[dict[str, str]]]] = {path: [] for path in args.articles}
     for model_path in args.models:
-        import torch
+        outputs = _cached_outputs(args.cache_dir, model_path, args.articles)
+        if len(outputs) < len(args.articles):
+            import torch
 
-        model, processor = load_for_inference(
-            model_path, max_seq_length=args.max_seq_length, prompt_version=PROMPT_VERSION
-        )
-        for path, markdown in markdowns.items():
-            gens = generate_article(
-                model,
-                processor,
-                markdown,
-                **prompt_settings(model_path),
-                max_new_tokens=args.max_new_tokens,
-                max_seq_length=args.max_seq_length,
+            model, processor = load_for_inference(
+                model_path, max_seq_length=args.max_seq_length, prompt_version=PROMPT_VERSION
             )
-            result = block_outputs_to_ets_records([g.text for g in gens], [g.complete for g in gens])
+            for path, markdown in markdowns.items():
+                if path in outputs:
+                    continue
+                gens = generate_article(
+                    model,
+                    processor,
+                    markdown,
+                    **prompt_settings(model_path),
+                    max_new_tokens=args.max_new_tokens,
+                    max_seq_length=args.max_seq_length,
+                )
+                outputs[path] = [[g.text, g.complete] for g in gens]
+                if args.cache_dir is not None:
+                    cache = _cache_path(args.cache_dir, model_path, path)
+                    cache.parent.mkdir(parents=True, exist_ok=True)
+                    cache.write_text(json.dumps(outputs[path], ensure_ascii=False), encoding="utf-8")
+            del model, processor
+            torch.cuda.empty_cache()
+        for path in args.articles:
+            texts = [text for text, _ in outputs[path]]
+            result = block_outputs_to_ets_records(texts, [complete for _, complete in outputs[path]])
             runs[path].append([dict(r) for r in result.records])
             print(
-                f"{model_path} {path.name}: {len(gens)} blocks, {len(result.records)} records",
+                f"{model_path} {path.name}: {len(texts)} blocks, {len(result.records)} records",
                 file=sys.stderr,
             )
-        del model, processor
-        torch.cuda.empty_cache()
     args.out_dir.mkdir(parents=True, exist_ok=True)
     lines = []
     for path in args.articles:
