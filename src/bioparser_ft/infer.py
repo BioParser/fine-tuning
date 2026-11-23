@@ -256,19 +256,6 @@ def generate_from_messages(
     new = out[0, n_prompt:].tolist()
     if loop_stop.stopped:
         log.warning("the generation repeated a few lines (a loop): stopped after %d tokens", len(new))
-    return Generation("", False, n_prompt, 0, 0.0)
-    stop = _stop_token_ids(tok)
-    start = time.perf_counter()
-    with torch.inference_mode():
-        out = model.generate(
-            **enc,
-            max_new_tokens=budget,
-            do_sample=False,
-            use_cache=True,
-            eos_token_id=stop,
-            pad_token_id=tok.pad_token_id if tok.pad_token_id is not None else stop[0],
-        )
-    new = out[0, n_prompt:].tolist()
     return Generation(
         text=tok.decode(new, skip_special_tokens=True),
         complete=bool(new) and new[-1] in stop,

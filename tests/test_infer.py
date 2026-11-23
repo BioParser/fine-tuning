@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -85,3 +86,37 @@ def test_predict_dataset_shows_running_metrics(
     assert "all articles: cell P 1.000 F1 1.000" in text  # After the first article
     assert "all articles: cell P 1.000 F1 0.667" in text  # The empty table finds nothing
     assert '"exact_match": 0.5' in text and '"documents": 2' in text  # The final summary
+
+
+def test_generate_from_messages_gives_the_new_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    import torch
+
+    from bioparser_ft import infer
+
+    class Encoding(dict[str, Any]):
+        def to(self, device: str) -> Encoding:
+            return self
+
+    class Tokenizer:
+        eos_token_id, pad_token_id = 9, 0
+
+        def __call__(self, text: str, return_tensors: str = "", add_special_tokens: bool = False) -> Encoding:
+            return Encoding(input_ids=torch.tensor([[1, 2, 3]]))
+
+        def convert_tokens_to_ids(self, token: str) -> int:
+            return 9
+
+        def decode(self, ids: list[int], skip_special_tokens: bool = True) -> str:
+            return " ".join(str(i) for i in ids if i != 9)
+
+    class Model:
+        device = "cpu"
+
+        def generate(self, input_ids: Any, **kwargs: Any) -> Any:
+            return torch.cat([input_ids, torch.tensor([[5, 6, 9]])], dim=1)  # The prompt, then 3 new tokens
+
+    monkeypatch.setattr(infer, "render_prompt", lambda processor, messages: "the prompt")
+    gen = infer.generate_from_messages(
+        Model(), Tokenizer(), [{"role": "user", "content": "x"}], max_new_tokens=10
+    )
+    assert (gen.text, gen.complete, gen.prompt_tokens, gen.new_tokens) == ("5 6", True, 3, 3)
