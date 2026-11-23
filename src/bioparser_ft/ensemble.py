@@ -10,6 +10,8 @@ recall goes down.
     uv run bioparser-ensemble --predictions outputs/baseline/v10_predictions.jsonl \\
         --runs base base_s2 --min-votes 2 --name vote2 --out outputs/baseline/vote2.jsonl
 
+--evidence then keeps only the records with evidence in the article (evidence.linked_records).
+
 The predictions file has one line for each run, fold and article:
 {"run": ..., "fold": ..., "article": ..., "records": [...]}.
 """
@@ -24,7 +26,9 @@ from pathlib import Path
 from typing import Any
 
 from .coverage import VALUE_COLUMNS
+from .document import load_document
 from .evaluate import _field, _taxon
+from .evidence import index_document, linked_records
 
 Record = Mapping[str, str]
 Fact = tuple[str, str, str]  # (taxon, column, value), in the normalized form of evaluate
@@ -90,6 +94,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--min-votes", type=int, default=2)
     ap.add_argument("--name", required=True, help="the run name of the result")
     ap.add_argument("--out", type=Path, required=True, help="the predictions file of the result")
+    ap.add_argument(
+        "--evidence",
+        action="store_true",
+        help="after the vote, keep only the records with evidence in the article (evidence.linked_records)",
+    )
+    ap.add_argument(
+        "--links",
+        type=Path,
+        default=Path("outputs/evidence/links.jsonl"),
+        help="the parsed article of each article id (--evidence)",
+    )
     args = ap.parse_args(argv)
     runs: dict[str, dict[tuple[int, str], list[dict[str, str]]]] = {}
     for path in args.predictions:
@@ -101,16 +116,30 @@ def main(argv: Sequence[str] | None = None) -> None:
     if missing:
         raise SystemExit(f"runs not in the files: {missing}")
     keys = sorted(set().union(*(set(r) for r in runs.values())))
+    paths: dict[str, Path] = {}
+    if args.evidence:
+        with args.links.open(encoding="utf-8") as fh:
+            for line in fh:
+                link = json.loads(line)
+                paths.setdefault(link["article"], Path(link["path"]))
     written: Counter[str] = Counter()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("w", encoding="utf-8") as fh:
         for fold, article in keys:
             records = vote_values([runs[n].get((fold, article), []) for n in args.runs], args.min_votes)
+            if args.evidence:
+                if article not in paths:
+                    raise SystemExit(f"{args.links}: no parsed file of the article {article}")
+                index = index_document(load_document(paths[article], key=article))
+                linked = linked_records(records, index)
+                written["records without evidence"] += len(records) - len(linked)
+                records = [dict(r) for r, _ in linked]
             item: dict[str, Any] = {"run": args.name, "fold": fold, "article": article, "records": records}
             fh.write(json.dumps(item, ensure_ascii=False) + "\n")
             written["articles"] += 1
             written["records"] += len(records)
-    print(f"{args.out}: {written['articles']} articles, {written['records']} records ({args.name})")
+    dropped = f", {written['records without evidence']} without evidence dropped" if args.evidence else ""
+    print(f"{args.out}: {written['articles']} articles, {written['records']} records ({args.name}){dropped}")
 
 
 if __name__ == "__main__":

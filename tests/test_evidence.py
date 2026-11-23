@@ -21,6 +21,7 @@ from bioparser_ft.evidence import (
     is_number_cell,
     link_articles,
     link_records,
+    linked_records,
     name_form,
     report,
     trait_in,
@@ -308,3 +309,11 @@ def test_link_articles_report_and_links_file(tmp_path: Path) -> None:
         lines[0]["evidence"]["table"] == "T1"
         and lines[0]["record"]["verbatimScientificName"] == "Myotis ater"
     )
+
+
+def test_only_the_records_with_evidence_stay() -> None:
+    doc = doc_of(table(ROWS_TABLE, "Table 1. Bats."))
+    found = row(verbatimTraitValue="40.1", dispersion="1.2")
+    invented = row(verbatimScientificName="Myotis alba", verbatimTraitValue="77.7")
+    kept = linked_records([found, invented], index_document(doc))
+    assert [r for r, _ in kept] == [found] and kept[0][1].cells == ((1, 1), (1, 2))
