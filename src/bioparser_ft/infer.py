@@ -8,11 +8,13 @@ bioparser_ft.json, and check_prompt_version stops if the code has another versio
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
+import os
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -438,23 +440,25 @@ def article_markdown(path: Path) -> str:
     return clean_markdown(MarkdownSource(path, member).read_text())
 
 
-def _cache_path(cache_dir: Path, model_path: str, article: Path) -> Path:
-    """The cache file of the outputs of one adapter for one article."""
+def _cache_path(
+    cache_dir: Path, model_path: str, article: Path, markdown: str, settings: Mapping[str, Any]
+) -> Path:
+    """The cache file of the outputs of one adapter for one article: <adapter>/<article>.<digest>.json.
+    The digest is of the article text and the generation settings, so a new parse of the article
+    (for example after bioparser-repair-fonts) or other settings do not use old outputs."""
     key = str(Path(model_path).resolve()).strip("/").replace("/", "_")
-    return cache_dir / key / f"{article.stem}.json"
+    data = json.dumps([markdown, dict(settings)], sort_keys=True, ensure_ascii=False, default=str)
+    digest = hashlib.sha256(data.encode("utf-8")).hexdigest()[:16]
+    return cache_dir / key / f"{article.stem}.{digest}.json"
 
 
-def _cached_outputs(
-    cache_dir: Path | None, model_path: str, articles: Sequence[Path]
-) -> dict[Path, list[Any]]:
-    """The cached outputs ([text, complete] of each block) of an adapter for the articles."""
-    out: dict[Path, list[Any]] = {}
-    if cache_dir is not None:
-        for path in articles:
-            cache = _cache_path(cache_dir, model_path, path)
-            if cache.is_file():
-                out[path] = json.loads(cache.read_text(encoding="utf-8"))
-    return out
+def _write_atomic(path: Path, text: str) -> None:
+    """Write a file in one step: another process (a second GPU with the same cache) reads the
+    complete file or no file, never a part."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def extract_main(argv: Sequence[str] | None = None) -> None:
@@ -487,8 +491,9 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument(
         "--cache-dir",
         type=Path,
-        help="keep the outputs of each adapter and article here (<adapter>/<article>.json), and use them "
-        "again: an adapter with the outputs of all the articles does not load",
+        help="keep the outputs of each adapter and article here (<adapter>/<article>.<digest>.json, "
+        "the digest of the article text and the settings), and use them again: an adapter with the "
+        "outputs of all the articles does not load. Two processes can share the folder",
     )
     args = ap.parse_args(argv)
     if not 1 <= args.min_votes <= len(args.models):
@@ -496,7 +501,21 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
     markdowns = {path: article_markdown(path) for path in args.articles}  # Stops early for a bad file
     runs: dict[Path, list[list[dict[str, str]]]] = {path: [] for path in args.articles}
     for model_path in args.models:
-        outputs = _cached_outputs(args.cache_dir, model_path, args.articles)
+        settings = prompt_settings(model_path)
+        key = {
+            "prompt_version": PROMPT_VERSION,
+            **settings,
+            "max_new_tokens": args.max_new_tokens,
+            "max_seq_length": args.max_seq_length,
+        }
+        caches = {
+            path: _cache_path(args.cache_dir, model_path, path, markdown, key)
+            for path, markdown in markdowns.items()
+            if args.cache_dir is not None
+        }
+        outputs = {
+            path: json.loads(c.read_text(encoding="utf-8")) for path, c in caches.items() if c.is_file()
+        }
         if len(outputs) < len(args.articles):
             import torch
 
@@ -510,15 +529,13 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
                     model,
                     processor,
                     markdown,
-                    **prompt_settings(model_path),
+                    **settings,
                     max_new_tokens=args.max_new_tokens,
                     max_seq_length=args.max_seq_length,
                 )
                 outputs[path] = [[g.text, g.complete] for g in gens]
-                if args.cache_dir is not None:
-                    cache = _cache_path(args.cache_dir, model_path, path)
-                    cache.parent.mkdir(parents=True, exist_ok=True)
-                    cache.write_text(json.dumps(outputs[path], ensure_ascii=False), encoding="utf-8")
+                if path in caches:
+                    _write_atomic(caches[path], json.dumps(outputs[path], ensure_ascii=False))
             del model, processor
             torch.cuda.empty_cache()
         for path in args.articles:

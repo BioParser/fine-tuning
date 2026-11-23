@@ -128,3 +128,44 @@ def test_the_extract_command_votes_over_the_adapters(tmp_path: Path, monkeypatch
     monkeypatch.setattr(infer, "load_for_inference", lambda path, **kw: pytest.fail("the adapter loads"))
     infer.extract_main([*args, "--out-dir", str(tmp_path / "again"), "--cache-dir", str(cache)])
     assert (tmp_path / "again" / "x1.json").read_text() == (out / "x1.json").read_text()
+
+
+def test_the_extract_cache_follows_the_article_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import zipfile
+
+    from bioparser_ft import infer
+    from bioparser_ft.rowformat import to_model_text
+
+    loads: list[str] = []
+
+    def load(path: str, **kw: object) -> tuple[str, None]:
+        loads.append(path)
+        return path, None
+
+    def generate(model: str, processor: object, markdown: str, **kw: object) -> list[infer.Generation]:
+        return [infer.Generation(to_model_text([fa("Myotis ater", "40.1")]), True, 10, 5, 0.1)]
+
+    monkeypatch.setattr(infer, "load_for_inference", load)
+    monkeypatch.setattr(infer, "prompt_settings", lambda path: {})
+    monkeypatch.setattr(infer, "generate_article", generate)
+    article = parsed_article(tmp_path)
+    cache = tmp_path / "cache"
+    args = [
+        "--articles",
+        str(article),
+        "--models",
+        "m1",
+        "--min-votes",
+        "1",
+        "--out-dir",
+        str(tmp_path / "out"),
+    ]
+    infer.extract_main([*args, "--cache-dir", str(cache)])
+    infer.extract_main([*args, "--cache-dir", str(cache)])
+    assert loads == ["m1"]  # The second run uses the cached outputs
+    with zipfile.ZipFile(article, "w") as zf:  # A new parse of the article: other text
+        zf.writestr("markdown.md", "# Bats\n\n" + TABLE_HTML.replace("40.1", "40.2") + "\n")
+        zf.writestr("structured_content.json", json.dumps({"pages": []}))
+    infer.extract_main([*args, "--cache-dir", str(cache)])
+    assert loads == ["m1", "m1"]  # The old outputs are not for this text
+    assert len(list(cache.rglob("*.json"))) == 2 and not list(cache.rglob("*.tmp"))
