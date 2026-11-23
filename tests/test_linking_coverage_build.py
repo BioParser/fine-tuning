@@ -14,7 +14,7 @@ from conftest import (
     write_ets,
 )
 
-from bioparser_ft.build_dataset import assign_split, build
+from bioparser_ft.build_dataset import assign_split, build, exclude_articles
 from bioparser_ft.coverage import label_coverage, numbers_in, row_support
 from bioparser_ft.linking import MarkdownSource, discover_markdown, link, paper_key
 from bioparser_ft.markdown import clean_markdown
@@ -113,6 +113,24 @@ def test_build_end_to_end(ets_dir: Path, parsed_dir: Path, manifest: Path, tmp_p
     assert user["content"].startswith("<article>") and "![](" not in user["content"]  # images dropped
     assert assistant["content"].startswith("ref=")
     assert len(parse_model_text(assistant["content"]).records) == 3 == doe["n_rows"]
+
+
+def test_build_holds_out_the_excluded_articles(
+    ets_dir: Path, parsed_dir: Path, manifest: Path, tmp_path: Path
+) -> None:
+    out = tmp_path / "processed"
+    report = build(
+        ets_dir,
+        parsed_dir,
+        out,
+        manifest=manifest,
+        val_fraction=0.0,
+        test_fraction=0.0,
+        exclude={"doe and roe, 2020"},
+    )
+    assert report["counts"]["train"] == 1  # Smith only
+    assert report["excluded"]["doe and roe, 2020"] == "held out (--exclude-articles)"
+    assert "014" in exclude_articles(["gold"]) and exclude_articles(["x1", "x2"]) == {"x1", "x2"}
 
 
 def test_split_is_stable_and_grouped() -> None:

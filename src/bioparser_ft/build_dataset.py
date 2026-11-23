@@ -45,7 +45,7 @@ import argparse
 import hashlib
 import json
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -333,6 +333,7 @@ def build(
     glossary: bool = False,
     augment_factor: float = 1.0,
     augment_methods: Sequence[str] = AUGMENT_METHODS,
+    exclude: Collection[str] = frozenset(),
 ) -> dict[str, Any]:
     if output_format not in OUTPUT_FORMATS:
         raise ValueError(f"unknown output format {output_format!r}; use one of {OUTPUT_FORMATS}")
@@ -430,6 +431,8 @@ def build(
 
         cov = label_coverage(markdown, records)
         reason = exclusion_reason(records, cov, min_coverage, min_name_coverage)
+        if reason is None and example_id in exclude:
+            reason = "held out (--exclude-articles)"  # For example the gold articles: in no split
 
         unsupported = partly = 0
         if reason is None:
@@ -770,6 +773,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         "(--test-fraction is then not used). Build and train K times, with --fold 0 ... K-1.",
     )
     ap.add_argument("--fold", type=int, default=0, metavar="I", help="the test fold, 0 ... K-1 (default: 0)")
+    ap.add_argument(
+        "--exclude-articles",
+        nargs="+",
+        default=[],
+        metavar="ID",
+        help="articles in no split; 'gold' is the 15 articles of the gold set (maprun.GOLD_ARTICLES), "
+        "for the final models that the gold set tests",
+    )
     args = ap.parse_args(argv)
     if args.folds and not (args.folds >= 2 and 0 <= args.fold < args.folds):
         ap.error("--folds must be 2 or more, and --fold must be 0 ... K-1")
@@ -794,8 +805,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         glossary=args.glossary,
         augment_factor=args.augment_factor,
         augment_methods=[m.strip() for m in args.augment_methods.split(",") if m.strip()],
+        exclude=exclude_articles(args.exclude_articles),
     )
     _print_summary(report, args.out_dir)
+
+
+def exclude_articles(ids: Sequence[str]) -> frozenset[str]:
+    """The article ids of --exclude-articles. 'gold' gives the articles of the gold set."""
+    from .maprun import GOLD_ARTICLES
+
+    return frozenset(a for i in ids for a in (GOLD_ARTICLES if i == "gold" else {i}))
 
 
 if __name__ == "__main__":
