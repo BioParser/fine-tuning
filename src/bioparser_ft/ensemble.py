@@ -76,17 +76,15 @@ def vote_values(runs: Sequence[Sequence[Record]], min_votes: int) -> list[dict[s
     return out
 
 
-def extract_article(
-    doc: Document, runs: Sequence[Sequence[Record]], min_votes: int, citation: str = ""
-) -> dict[str, Any]:
-    """The ETS form of one article from the records of more runs of the block model.
+def article_items(doc: Document, runs: Sequence[Sequence[Record]], min_votes: int) -> list[dict[str, Any]]:
+    """The records of one article from the records of more runs of the block model, with their
+    evidence ({"record", "page", "table", "cells", "text"}, as maptask.result_records):
 
     1. vote_values: the values that min_votes runs give.
     2. evidence.linked_records: only the records with a place in the article, with that place (the
        page, and the table cells or the sentence).
     3. maptask.derive_fields: scientificName and traitName from the text of the article.
     4. validate.add_warnings: the warnings of the client decisions (docs/annotation.md section 6).
-    5. postprocess.ets_dataset: the ETS form with the evidence of each record.
     """
     records = vote_values(runs, min_votes)
     items: list[dict[str, Any]] = [
@@ -96,7 +94,15 @@ def extract_article(
     text = article_text(doc)
     derive_fields(items, text)
     add_warnings(items, text)
-    return ets_dataset(items, citation)
+    return items
+
+
+def extract_article(
+    doc: Document, runs: Sequence[Sequence[Record]], min_votes: int, citation: str = ""
+) -> dict[str, Any]:
+    """The ETS form of one article (postprocess.ets_dataset) from the records of more runs of the
+    block model (article_items)."""
+    return ets_dataset(article_items(doc, runs, min_votes), citation)
 
 
 def read_runs(path: Path, names: Sequence[str]) -> dict[str, dict[tuple[int, str], list[dict[str, str]]]]:

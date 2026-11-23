@@ -47,8 +47,9 @@ uv run bioparser-ensemble --predictions runs.jsonl --runs s1 s2 s3 --min-votes 2
 uv run bioparser-map-score --predictions vote3.jsonl --name vote3 --baseline-file runs.jsonl --baseline s1
 ```
 
-The production path for one parsed article: `bioparser-extract --article PARSED.zip --models A B C
---min-votes 2 --out ARTICLE.json`. Each adapter writes the records of each block (with the prompt,
+The production path for parsed articles: `bioparser-extract --articles A.zip B.zip --models M1 M2 M3
+--min-votes 2 --out-dir OUT` (an ETS JSON file for each article; `--predictions FILE` also writes the
+records for `bioparser-map-score --predictions`). Each adapter writes the records of each block (with the prompt,
 the block size and the format of its training, `bioparser_ft.json`). Then `ensemble.extract_article`
 keeps the values that two adapters give, keeps only the records with evidence in the article (the
 page, and the table cells or the sentence), adds `scientificName`, `traitName` and the warnings, and

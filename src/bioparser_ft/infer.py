@@ -452,59 +452,75 @@ def article_markdown(path: Path) -> str:
 
 
 def extract_main(argv: Sequence[str] | None = None) -> None:
-    """bioparser-extract: the ETS JSON of one parsed article from more block-model adapters (a vote).
+    """bioparser-extract: the ETS JSON of parsed articles from more block-model adapters (a vote).
 
-    Each adapter writes the records of each block of the article (generate_article, with the
-    settings of its training). Then ensemble.extract_article keeps the values that --min-votes
-    adapters give, and the records with evidence in the article. The adapters load one after the
-    other, so one GPU is sufficient.
+    Each adapter writes the records of each block of each article (generate_article, with the
+    settings of its training). Then ensemble.article_items keeps the values that --min-votes adapters
+    give, and the records with evidence in the article. The adapters load one after the other, so
+    one GPU is sufficient.
     """
     from .document import load_document
-    from .ensemble import extract_article
-    from .postprocess import block_outputs_to_ets_records
+    from .ensemble import article_items
+    from .postprocess import block_outputs_to_ets_records, ets_dataset
 
     ap = argparse.ArgumentParser(description=extract_main.__doc__)
-    ap.add_argument("--article", type=Path, required=True, help="a parsed article: a MinerU zip")
+    ap.add_argument("--articles", type=Path, nargs="+", required=True, help="parsed articles: MinerU zips")
     ap.add_argument("--models", nargs="+", required=True, help="the lora_adapter folders of the block model")
     ap.add_argument("--min-votes", type=int, default=2)
-    ap.add_argument(
-        "--citation", default="", help="the Harvard citation of the article (bibliographicCitation)"
-    )
     ap.add_argument("--max-new-tokens", type=int, default=20000)
     ap.add_argument("--max-seq-length", type=int, default=32768)
-    ap.add_argument("--out", type=Path, help="the ETS JSON file (default: stdout)")
+    ap.add_argument(
+        "--out-dir", type=Path, required=True, help="<article>.json: the ETS JSON of each article"
+    )
+    ap.add_argument(
+        "--predictions",
+        type=Path,
+        help="also write the records of all the articles as a predictions file (run 'extract'), for "
+        "bioparser-map-score --predictions",
+    )
     args = ap.parse_args(argv)
     if not 1 <= args.min_votes <= len(args.models):
         ap.error(f"--min-votes must be 1 to {len(args.models)}")
-    markdown = article_markdown(args.article)
-    runs: list[list[dict[str, str]]] = []
-    for path in args.models:
+    markdowns = {path: article_markdown(path) for path in args.articles}  # Stops early for a bad file
+    runs: dict[Path, list[list[dict[str, str]]]] = {path: [] for path in args.articles}
+    for model_path in args.models:
         import torch
 
         model, processor = load_for_inference(
-            path, max_seq_length=args.max_seq_length, prompt_version=PROMPT_VERSION
+            model_path, max_seq_length=args.max_seq_length, prompt_version=PROMPT_VERSION
         )
-        gens = generate_article(
-            model,
-            processor,
-            markdown,
-            **prompt_settings(path),
-            max_new_tokens=args.max_new_tokens,
-            max_seq_length=args.max_seq_length,
-        )
-        result = block_outputs_to_ets_records([g.text for g in gens], [g.complete for g in gens])
-        runs.append([dict(r) for r in result.records])
-        print(f"{path}: {len(gens)} blocks, {len(result.records)} records", file=sys.stderr)
+        for path, markdown in markdowns.items():
+            gens = generate_article(
+                model,
+                processor,
+                markdown,
+                **prompt_settings(model_path),
+                max_new_tokens=args.max_new_tokens,
+                max_seq_length=args.max_seq_length,
+            )
+            result = block_outputs_to_ets_records([g.text for g in gens], [g.complete for g in gens])
+            runs[path].append([dict(r) for r in result.records])
+            print(
+                f"{model_path} {path.name}: {len(gens)} blocks, {len(result.records)} records",
+                file=sys.stderr,
+            )
         del model, processor
         torch.cuda.empty_cache()
-    doc = load_document(args.article, key=args.article.stem)
-    payload = json.dumps(
-        extract_article(doc, runs, args.min_votes, args.citation), ensure_ascii=False, indent=1
-    )
-    if args.out:
-        args.out.write_text(payload + "\n", encoding="utf-8")
-    else:
-        sys.stdout.write(payload + "\n")
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    lines = []
+    for path in args.articles:
+        doc = load_document(path, key=path.stem)
+        items = article_items(doc, runs[path], args.min_votes)
+        payload = json.dumps(ets_dataset(items), ensure_ascii=False, indent=1)
+        (args.out_dir / f"{path.stem}.json").write_text(payload + "\n", encoding="utf-8")
+        lines.append(
+            {"run": "extract", "fold": 0, "article": path.stem, "records": [i["record"] for i in items]}
+        )
+        print(f"{path.stem}: {len(items)} records", file=sys.stderr)
+    if args.predictions:
+        args.predictions.write_text(
+            "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in lines), encoding="utf-8"
+        )
 
 
 if __name__ == "__main__":

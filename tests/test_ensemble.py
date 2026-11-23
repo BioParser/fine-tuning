@@ -112,11 +112,12 @@ def test_the_extract_command_votes_over_the_adapters(tmp_path: Path, monkeypatch
         return [infer.Generation(to_model_text(outputs[model]), True, 10, 5, 0.1)]
 
     monkeypatch.setattr(infer, "generate_article", generate)
-    out = tmp_path / "x1.json"
-    infer.extract_main(
-        ["--article", str(parsed_article(tmp_path)), "--models", "m1", "m2", "--out", str(out)]
-    )
-    records = json.loads(out.read_text())["records"]
+    out, predictions = tmp_path / "out", tmp_path / "predictions.jsonl"
+    args = ["--articles", str(parsed_article(tmp_path)), "--models", "m1", "m2"]
+    infer.extract_main([*args, "--out-dir", str(out), "--predictions", str(predictions)])
+    records = json.loads((out / "x1.json").read_text())["records"]
     assert [(r["verbatimScientificName"], r["verbatimTraitValue"]) for r in records] == [
         ("Myotis ater", "40.1")
     ]
+    [line] = [json.loads(x) for x in predictions.read_text().splitlines()]
+    assert (line["run"], line["article"], len(line["records"])) == ("extract", "x1", 1)
