@@ -48,6 +48,7 @@ from .chat import (
 )
 from .infer import use_memory_efficient_attention
 from .maptask import MAPPING_PROMPT_VERSION
+from .schema import PROMPT_VERSION
 
 # Qwen3.5 has 3 Gated DeltaNet (linear attention) layers for each full attention layer. q, k, v and o
 # are only in the 6 full attention layers, so the adapters also go on the projections of the Gated
@@ -181,12 +182,60 @@ def read_split(dataset_dir: Path, split: str) -> list[dict[str, Any]]:
         return []
     with path.open(encoding="utf-8") as fh:
         rows = [json.loads(line) for line in fh if line.strip()]
-    stale = {r.get("prompt_version") for r in rows} - {MAPPING_PROMPT_VERSION}
-    if stale:
+    versions = {r.get("prompt_version") for r in rows}
+    if stale := versions - {PROMPT_VERSION, MAPPING_PROMPT_VERSION}:
         raise ValueError(
-            f"{path} has the prompt version {stale}, but the code has {MAPPING_PROMPT_VERSION}: build it again"
+            f"{path} has the prompt version {stale}, but the code has {PROMPT_VERSION} (the block model) "
+            f"and {MAPPING_PROMPT_VERSION} (the mapping task): build it again"
+        )
+    if len(versions) > 1:
+        raise ValueError(
+            f"{path} has more prompt versions {sorted(map(str, versions))}: one task for each dataset"
         )
     return rows
+
+
+def prompt_settings(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Return the settings of the dataset rows that inference needs: prompt, block_chars, two_step,
+    output_format and glossary (the keyword arguments of infer.generate_article).
+
+    All the rows must have the same values: inference uses them for each article. Raises ValueError.
+    """
+    from .blocks import DEFAULT_BLOCK_CHARS
+    from .schema import DEFAULT_FORMAT, DEFAULT_PROMPT
+
+    settings = {
+        (
+            str(r.get("prompt", DEFAULT_PROMPT)),
+            int(r.get("block_chars", DEFAULT_BLOCK_CHARS)),
+            bool(r.get("two_step")),
+            str(r.get("output_format", DEFAULT_FORMAT)),
+            bool(r.get("glossary")),
+        )
+        for r in rows
+    }
+    if len(settings) != 1:
+        raise ValueError(f"the dataset splits have different settings: {sorted(settings)}")
+    prompt, block_chars, two_step, output_format, glossary = settings.pop()
+    return {
+        "prompt": prompt,
+        "block_chars": block_chars,
+        "two_step": two_step,
+        "output_format": output_format,
+        "glossary": glossary,
+    }
+
+
+def dataset_prompt(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The prompt version of the dataset rows, and for the block model also the settings that the
+    inference needs (prompt_settings). bioparser_ft.json gets these keys at its top level."""
+    versions = {r.get("prompt_version") for r in rows}
+    if len(versions) != 1:
+        raise ValueError(f"the dataset splits have more prompt versions: {sorted(map(str, versions))}")
+    version = str(versions.pop())
+    if version == MAPPING_PROMPT_VERSION:
+        return {"prompt_version": version}
+    return {"prompt_version": version, **prompt_settings(rows)}
 
 
 def last_checkpoint(folder: Path) -> Path | None:
@@ -356,6 +405,8 @@ def run(cfg: TrainConfig) -> Path:
             "Use bioparser-train --num-gpus, which starts one process for each GPU."
         )
     train_raw, val_raw = read_split(cfg.dataset_dir, "train"), read_split(cfg.dataset_dir, "val")
+    if train_raw:
+        _info(f"prompt: {dataset_prompt(train_raw + val_raw)}")  # Stops here for mixed settings
     if not train_raw:
         raise SystemExit(f"no training data in {cfg.dataset_dir}: run bioparser-build-mapping first")
     if cfg.model_revision is None:
@@ -408,6 +459,7 @@ def run(cfg: TrainConfig) -> Path:
             dropped + val_dropped,
             stats.metrics,
             trainer.state,
+            dataset_prompt(train_raw + val_raw),
         )
     distributed.destroy_process_group()
     return adapter_dir
@@ -422,18 +474,21 @@ def save_artifacts(
     dropped: list[tuple[str, int]],
     metrics: dict[str, Any],
     trainer_state: Any = None,
+    prompt: Mapping[str, Any] | None = None,
 ) -> Path:
     """Save the adapter, the processor and the facts of the training in bioparser_ft.json. The facts
     are the prompt version, the hashes of the dataset, the example ids and the metrics.
 
-    trainer_state (trainer.state) adds the validation metrics of each epoch and the best checkpoint.
+    prompt: dataset_prompt of the dataset (the prompt version, and the block settings that
+    infer.prompt_settings reads). Without it: the mapping task. trainer_state (trainer.state) adds
+    the validation metrics of each epoch and the best checkpoint.
     """
     adapter_dir = cfg.output_dir / "lora_adapter"
     model.save_pretrained(str(adapter_dir))
     processor.save_pretrained(str(adapter_dir))
     meta = {
         "bioparser_ft": __version__,
-        "prompt_version": MAPPING_PROMPT_VERSION,
+        **(prompt or {"prompt_version": MAPPING_PROMPT_VERSION}),
         # The commit that the Hub gave. transformers sets config._commit_hash, also without a revision.
         "base_model_commit": getattr(getattr(model, "config", None), "_commit_hash", None),
         "packages": _package_versions(),

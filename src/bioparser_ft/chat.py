@@ -112,9 +112,14 @@ def check_prompt(processing_class: Any, messages: Sequence[Message]) -> list[str
 
 
 def check_label_masking(dataset: Any, processing_class: Any, n: int = 3) -> list[str]:
-    """After train_on_responses_only: the trained part must be the target only, a table mapping
-    (maptask.py: a JSON object with "table")."""
-    from .maptask import SYSTEM_PROMPT
+    """After train_on_responses_only: the trained part must be the target only.
+
+    The target is records of the block model in the keyed format (taxon=...) or the JSON format
+    ("taxon": ...), the list of step 1 of two steps (taxon=...), NO_RECORDS, or a table mapping of
+    the mapping task (maptask.py: a JSON object with "table").
+    """
+    from .maptask import SYSTEM_PROMPT as MAPPING_PROMPT
+    from .schema import NO_RECORDS, OUTPUT_KEYS, SYSTEM_PROMPT, TRAITS_PROMPT
 
     tok = text_tokenizer(processing_class)
     problems = []
@@ -123,8 +128,11 @@ def check_label_masking(dataset: Any, processing_class: Any, n: int = 3) -> list
         problems.append(f"{fully_masked} examples have no trained tokens (marker not found?)")
     for i in range(min(n, len(dataset))):
         decoded = tok.decode([t for t in dataset[i]["labels"] if t != -100])
-        if '"table":' not in decoded:
-            problems.append(f"example {i}: the trained part has no table mapping")
-        if SYSTEM_PROMPT[:60] in decoded or "\nr0 | " in decoded:
+        keys = OUTPUT_KEYS.values()
+        has_records = any(f"{k}=" in decoded or f'"{k}":' in decoded for k in keys) or '"table":' in decoded
+        if not has_records and NO_RECORDS not in decoded:
+            problems.append(f"example {i}: the trained part has no records and no table mapping")
+        prompts = (SYSTEM_PROMPT, TRAITS_PROMPT, MAPPING_PROMPT)
+        if any(p[:60] in decoded for p in prompts) or "<article" in decoded or "\nr0 | " in decoded:
             problems.append(f"example {i}: the prompt tokens are trained")
     return problems

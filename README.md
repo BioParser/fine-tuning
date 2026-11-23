@@ -1,19 +1,55 @@
 # fine-tuning
 
 This repository makes the trait extraction of [BioParser](https://github.com/BioParser/BioParser).
-It reads the tables of a scientific article about mammals and gives trait records in the ETS format
-of the client. The model is `Qwen/Qwen3.5-4B`, fine-tuned with Unsloth and LoRA.
+It reads a scientific article about mammals and gives trait records in the ETS format of the client.
+The model is `Qwen/Qwen3.5-4B` (or `Qwen/Qwen3.5-9B` in 4 bits), fine-tuned with Unsloth and LoRA.
 
-The model does not write the records. For each table, it writes a short JSON mapping: the lines
-with traits, the lines with groups (taxon, sex, locality) and the form of the value cells. Then code
-copies each value from its cell. So each record has its evidence (the page, the table and the
-cells), and a record cannot have a number that is not in the table.
+There are two pipelines:
+
+- **The block model** (the main pipeline, the higher scores). The model reads a block of the
+  article (up to 36,000 characters) and writes its records. More runs (seeds, models) give a
+  better result together: `bioparser-ensemble` keeps the values that more runs give.
+- **The table pipeline.** For each table, the model writes a short JSON mapping: the lines with
+  traits, the lines with groups (taxon, sex, locality) and the form of the value cells. Then code
+  copies each value from its cell, so each record has its evidence (the page, the table and the
+  cells).
 
 ```
-PDF --MinerU--> structured_content.json --document.py--> tables (grids of cells)
-    --Qwen3.5 + LoRA--> one JSON mapping for each table --tables.expand--> records with their cells
-    --maptask.derive_fields--> scientificName, traitName --postprocess.ets_dataset--> ETS JSON
+block model:     PDF --MinerU--> markdown --blocks--> Qwen3.5 + LoRA --> records of each block
+                     --postprocess.block_outputs_to_ets_records--> ETS JSON
+table pipeline:  PDF --MinerU--> structured_content.json --document.py--> tables (grids of cells)
+                     --Qwen3.5 + LoRA--> one JSON mapping for each table --tables.expand--> records
 ```
+
+Scores on the client rows of the 104 articles of the 5-fold cross-validation (numbers F1, the numbers
+with their taxon): one run of the block model 0.63 to 0.67, the vote of four runs 0.705. The table
+pipeline: 0.40 on the same articles without article 053.
+
+### The block model
+
+```bash
+# The dataset of one fold of the 5-fold cross-validation (the test articles of configs/cv_folds.json).
+uv run bioparser-build-dataset --folds 5 --fold 0 --val-fraction 0 --out-dir data/cv/v10_base_f0
+
+# Train on the fold (3 epochs, one GPU). Qwen3.5-9B: add --model-name Qwen/Qwen3.5-9B --load-in-4bit.
+uv run bioparser-train --config configs/rtx3090x2.toml --num-gpus 1 --epochs 3 --no-eval \
+    --dataset-dir data/cv/v10_base_f0 --output-dir outputs/cv/v10_base_f0
+
+# The records of the test blocks, and the scores against the dataset targets.
+uv run bioparser-predict --model outputs/cv/v10_base_f0/lora_adapter \
+    --dataset data/cv/v10_base_f0/test.jsonl --max-new-tokens 20000 --out outputs/cv/v10_base_f0/preds_test.jsonl
+uv run bioparser-evaluate --dataset data/cv/v10_base_f0/test.jsonl \
+    --predictions outputs/cv/v10_base_f0/preds_test.jsonl
+
+# The vote of more runs (predictions files: one line for each run, fold and article), and the
+# scores against the client rows with a paired bootstrap against one run.
+uv run bioparser-ensemble --predictions runs.jsonl --runs s1 s2 s3 --min-votes 2 --name vote3 --out vote3.jsonl
+uv run bioparser-map-score --predictions vote3.jsonl --name vote3 --baseline-file runs.jsonl --baseline s1
+```
+
+`bioparser-predict --markdown ARTICLE.md` gives the ETS JSON of one parsed article, with the
+prompt, the block size and the format of the training (`bioparser_ft.json` of the adapter).
+`--augment-factor 2.0` of `bioparser-build-dataset` adds simulated training examples (`augment.py`).
 
 The rules of the output are in `docs/annotation.md`. Section 6 has the decisions of the client.
 

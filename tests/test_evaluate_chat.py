@@ -1,16 +1,21 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 
 import pytest
 
 from bioparser_ft.chat import (
     NO_THINK_PREFIX,
+    check_prompt,
     prepare_training_texts,
     render_prompt,
+    render_training_text,
 )
-from bioparser_ft.evaluate import aggregate, score_document
-from bioparser_ft.schema import MODEL_COLUMNS
+from bioparser_ft.evaluate import METRICS, aggregate, evaluate_files, scalar_metrics, score_document
+from bioparser_ft.rowformat import to_model_text
+from bioparser_ft.schema import MODEL_COLUMNS, build_messages
 
 
 def _rec(**kw: str) -> dict[str, str]:
@@ -129,3 +134,105 @@ def test_render_prompt_keeps_the_earlier_answers() -> None:
     assert "example mapping" in text  # The answer of the example stays
     assert "target mapping" not in text  # The target of a training example does not
     assert text == render_prompt(proc, messages[:-1])
+
+
+def test_scalar_metrics() -> None:
+    flat = scalar_metrics(aggregate([score_document(GOLD, GOLD)]))
+    assert flat["cell_f1"] == flat["value_accuracy"] == flat["exact_match"] == 1.0
+    assert len(flat) == len(METRICS) * 3 + 2 and all(isinstance(v, float) for v in flat.values())
+    assert "exact_match" not in scalar_metrics(aggregate([]))
+
+
+def test_evaluate_files(tmp_path: Path) -> None:
+    tsv = to_model_text(GOLD)
+    ds = tmp_path / "test.jsonl"
+    ds.write_text(json.dumps({"id": "p1", "messages": build_messages("x", tsv)}) + "\n", encoding="utf-8")
+    preds = tmp_path / "preds.jsonl"
+    preds.write_text(json.dumps({"id": "p1", "output": tsv, "complete": True}) + "\n", encoding="utf-8")
+    report = evaluate_files(ds, preds)
+    assert report["summary"]["row"]["f1"] == 1.0 and not report["summary"]["missing_predictions"]
+
+
+def _gold_tsv() -> str:
+    return to_model_text(GOLD)
+
+
+def _write_jsonl(path: Path, rows: list[dict[str, object]]) -> Path:
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    return path
+
+
+def test_evaluate_files_counts_a_missing_prediction_as_an_empty_table(tmp_path: Path) -> None:
+    tsv = _gold_tsv()
+    ds = _write_jsonl(
+        tmp_path / "test.jsonl",
+        [{"id": i, "messages": build_messages("x", tsv)} for i in ("p1", "p2")],
+    )
+    preds = _write_jsonl(tmp_path / "preds.jsonl", [{"id": "p1", "output": tsv, "complete": True}])
+    summary = evaluate_files(ds, preds)["summary"]
+    assert summary["missing_predictions"] == ["p2"]
+    assert summary["documents"] == 2
+    assert summary["row"]["recall"] == 0.5 and summary["row"]["precision"] == 1.0
+
+
+def test_evaluate_files_refuses_predictions_of_another_split(tmp_path: Path) -> None:
+    ds = _write_jsonl(tmp_path / "test.jsonl", [{"id": "p1", "messages": build_messages("x", _gold_tsv())}])
+    preds = _write_jsonl(tmp_path / "preds.jsonl", [{"id": "other", "output": "", "complete": True}])
+    with pytest.raises(ValueError, match="no prediction id"):
+        evaluate_files(ds, preds)  # Before the fix: the score 1.0 for 0 documents
+
+
+def test_evaluate_files_uses_the_last_line_of_a_duplicate_id(tmp_path: Path) -> None:
+    tsv = _gold_tsv()
+    ds = _write_jsonl(tmp_path / "test.jsonl", [{"id": "p1", "messages": build_messages("x", tsv)}])
+    preds = _write_jsonl(
+        tmp_path / "preds.jsonl",
+        [{"id": "p1", "output": "", "complete": False}, {"id": "p1", "output": tsv, "complete": True}],
+    )
+    summary = evaluate_files(ds, preds)["summary"]
+    assert summary["duplicate_predictions"] == ["p1"]
+    assert summary["documents"] == 1 and summary["row"]["f1"] == 1.0
+
+
+@pytest.mark.parametrize("honours_flag", [True, False])
+def test_render_prompt_is_non_thinking(honours_flag: bool) -> None:
+    proc = StubProcessor(StubTokenizer(honours_flag))
+    msgs = build_messages("# Paper\nMus spretus 66.2 mm", "ANSWER_SENTINEL")
+    prompt = render_prompt(proc, msgs)
+    assert prompt.endswith("<|im_start|>assistant\n" + NO_THINK_PREFIX)
+    assert "ANSWER_SENTINEL" not in prompt  # assistant turn excluded
+    assert not check_prompt(proc, msgs[:2])
+    text = render_training_text(proc, msgs)
+    assert text == prompt + "ANSWER_SENTINEL<|im_end|>"  # ends exactly with EOS
+
+
+def test_prepare_training_texts_drops_not_truncates() -> None:
+    proc = StubProcessor(StubTokenizer())
+    rows = [
+        {"id": "short", "messages": build_messages("a", "T")},
+        {"id": "long", "messages": build_messages("word " * 5000, "T")},
+    ]
+    kept, dropped = prepare_training_texts(proc, rows, max_seq_length=2000)
+    assert [r["id"] for r in kept] == ["short"] and dropped[0][0] == "long"
+
+
+def test_render_with_real_transformers_template() -> None:
+    """Runs where transformers is installed (the training env): real apply_chat_template."""
+    pytest.importorskip("tokenizers")
+    transformers = pytest.importorskip("transformers")
+    from tokenizers import Tokenizer, models, pre_tokenizers
+
+    raw = Tokenizer(models.WordLevel({"<unk>": 0, "<|im_end|>": 1}, unk_token="<unk>"))
+    raw.pre_tokenizer = pre_tokenizers.Whitespace()
+    tok = transformers.PreTrainedTokenizerFast(
+        tokenizer_object=raw, eos_token="<|im_end|>", unk_token="<unk>"
+    )
+    tok.chat_template = (  # Qwen-style: empty think block only when enable_thinking is False
+        "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}"
+        "{% if add_generation_prompt %}<|im_start|>assistant\n"
+        "{% if enable_thinking is defined and enable_thinking is false %}<think>\n\n</think>\n\n"
+        "{% endif %}{% endif %}"
+    )
+    prompt = render_prompt(tok, build_messages("Mus spretus", None))
+    assert prompt.endswith("<|im_start|>assistant\n" + NO_THINK_PREFIX)
+    assert prompt.count(NO_THINK_PREFIX) == 1

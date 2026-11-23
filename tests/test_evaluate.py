@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 from bioparser_ft.analysis import (
     align_rows,
+    analyse,
     article_of,
     bootstrap,
+    compare_files,
     format_comparison,
     paired_bootstrap,
 )
@@ -20,7 +25,8 @@ from bioparser_ft.evaluate import (
     score_document,
     trait_keys,
 )
-from bioparser_ft.schema import MODEL_COLUMNS
+from bioparser_ft.rowformat import to_model_text
+from bioparser_ft.schema import MODEL_COLUMNS, NO_RECORDS
 
 
 def _rec(**kw: str) -> dict[str, str]:
@@ -171,3 +177,81 @@ def test_align_rows_pairs_the_rows_with_the_same_values() -> None:
     pred = [dict(GOLD[1], verbatimTraitName="HB"), dict(GOLD[0], verbatimScientificName="Mus musculus")]
     assert align_rows(pred, GOLD) == [(0, 1), (1, 0)]  # Each row with the gold row of its value
     assert align_rows([_rec(verbatimTraitValue="99.9")], GOLD) == []  # No shared value: no pair
+
+
+BLOCK = "Mus spretus, females: ZYW 12.4 mm, HB 81.7 mm."
+
+
+def test_invented_number_lowers_grounding() -> None:
+    pred = [GOLD[0], dict(GOLD[1], verbatimTraitValue="91.7")]
+    s = aggregate([score_document(pred, GOLD, block=BLOCK)])
+    assert s["grounded_share"] == 0.5
+    assert "grounded_share" not in aggregate([score_document(pred, GOLD)])  # No block, no grounding
+
+
+def test_abstention_on_blocks_without_gold_records() -> None:
+    s = aggregate(
+        [
+            score_document([], [], block=BLOCK),
+            score_document(GOLD, [], block=BLOCK),
+            score_document(GOLD, GOLD, block=BLOCK),
+        ]
+    )
+    assert s["empty_blocks"] == 2 and s["empty_blocks_with_records"] == 0.5
+
+
+def _write(path: Path, rows: list[dict[str, object]]) -> Path:
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    return path
+
+
+def _example(ex_id: str, user: str, records: list[dict[str, str]]) -> dict[str, object]:
+    target = to_model_text(records) if records else NO_RECORDS
+    messages = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": user},
+        {"role": "assistant", "content": target},
+    ]
+    return {"id": ex_id, "article_id": ex_id.split("#")[0], "value_coverage": 1.0, "messages": messages}
+
+
+def test_analyse_and_compare_files(tmp_path: Path) -> None:
+    table = "<table><tr><td>ZYW</td><td>12.4</td></tr><tr><td>HB</td><td>81.7</td></tr></table> Mus spretus"
+    dataset = _write(
+        tmp_path / "val.jsonl",
+        [_example("001#1", table, GOLD), _example("001#2", BLOCK, GOLD), _example("002", "no values", [])],
+    )
+    good = _write(
+        tmp_path / "a.jsonl",
+        [
+            {"id": "001#1", "output": to_model_text(GOLD), "complete": True},
+            {"id": "001#2", "output": to_model_text(GOLD), "complete": True},
+            {"id": "002", "output": NO_RECORDS, "complete": True},
+        ],
+    )
+    worse = _write(
+        tmp_path / "b.jsonl",
+        [
+            {"id": "001#1", "output": to_model_text(GOLD[:1]), "complete": True},
+            {
+                "id": "001#2",
+                "output": to_model_text([dict(GOLD[0], verbatimTraitName="ZYW")]),
+                "complete": True,
+            },
+            {"id": "002", "output": to_model_text(GOLD), "complete": True},
+        ],
+    )
+    report = analyse(dataset, good)
+    analysis = report["analysis"]
+    assert report["summary"]["value"]["f1"] == 1.0 and report["summary"]["grounded_share"] == 1.0
+    assert analysis["aligned_rows"] == 4 and analysis["aligned_share_of_gold"] == 1.0
+    assert set(analysis["slices"]["block_type"]) == {"table", "text"}
+    assert set(analysis["slices"]["article"]) == {"001", "002"}
+    assert analysis["columns"]["verbatimTraitName"]["agreement"] == 1.0
+
+    worse_report = analyse(dataset, worse)
+    assert worse_report["summary"]["empty_blocks_with_records"] == 1.0
+    assert worse_report["analysis"]["trait_pairs"] == [
+        {"generated": "ZYW", "gold": "zygomatic width (ZYW)", "rows": 1}
+    ]
+    assert compare_files(dataset, good, worse)["value"]["difference"] < 0

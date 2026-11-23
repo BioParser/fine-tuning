@@ -123,3 +123,16 @@ def label_coverage(markdown: str, records: Iterable[Mapping[str, str]], sample: 
         missing_values=by_magnitude(gold_numbers - found),
         missing_names=sorted(names - names_found)[:sample],
     )
+
+
+def invented_numbers(records: Iterable[Mapping[str, str]], text: str) -> tuple[int, int]:
+    """Return (invented, generated): the numbers in the VALUE_COLUMNS of the records, and how many of
+    them are not in text. A number that is not in the input is a value that the model invented.
+
+    All numbers count here (min_value=0), also small counts, because the check is on the output.
+    """
+    allowed = numbers_in(text, min_value=0)
+    generated = [
+        n for rec in records for col in VALUE_COLUMNS for n in numbers_in(rec.get(col, ""), min_value=0)
+    ]
+    return sum(n not in allowed for n in generated), len(generated)

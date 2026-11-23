@@ -9,6 +9,8 @@ from types import SimpleNamespace
 import pytest
 
 from bioparser_ft.infer import base_model_of_adapter, check_base_model, check_prompt_version
+from bioparser_ft.rowformat import to_model_text
+from bioparser_ft.schema import build_messages
 
 
 def test_check_prompt_version_without_metadata(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -48,3 +50,38 @@ def test_check_prompt_version(tmp_path: Path) -> None:
     (tmp_path / "bioparser_ft.json").write_text(json.dumps({"prompt_version": "map-v0"}))
     with pytest.raises(ValueError, match="map-v0"):
         check_prompt_version(tmp_path)
+
+
+def test_predict_dataset_shows_running_metrics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The GPU parts are stubs: the test examines the loop, the output file and the metrics."""
+    from bioparser_ft import infer
+
+    gold = to_model_text([{"verbatimTraitValue": "1.5"}])
+    ds = tmp_path / "test.jsonl"
+    rows = [
+        {"id": "right", "messages": build_messages("x", gold)},
+        {"id": "empty", "messages": build_messages("y", gold)},
+        {"id": "no-gold", "messages": build_messages("z")},  # Not scored: no assistant turn
+    ]
+    ds.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    outputs = iter([gold, "", gold])
+
+    def fake_generate(model: object, processor: object, messages: object, **kw: object) -> infer.Generation:
+        return infer.Generation(next(outputs), True, prompt_tokens=10, new_tokens=5, seconds=0.1)
+
+    monkeypatch.setattr(infer, "load_for_inference", lambda *a, **kw: (None, None))
+    monkeypatch.setattr(infer, "generate_from_messages", fake_generate)
+    out = tmp_path / "preds.jsonl"
+    infer.main(["--model", "m", "--dataset", str(ds), "--out", str(out)])
+
+    assert [json.loads(line)["id"] for line in out.read_text(encoding="utf-8").splitlines()] == [
+        "right",
+        "empty",
+        "no-gold",
+    ]
+    text = capsys.readouterr().out
+    assert "all articles: cell P 1.000 F1 1.000" in text  # After the first article
+    assert "all articles: cell P 1.000 F1 0.667" in text  # The empty table finds nothing
+    assert '"exact_match": 0.5' in text and '"documents": 2' in text  # The final summary
