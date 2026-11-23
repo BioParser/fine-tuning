@@ -439,5 +439,73 @@ def main(argv: Sequence[str] | None = None) -> None:
         print(json.dumps(aggregate(scores), indent=2))
 
 
+def article_markdown(path: Path) -> str:
+    """The clean markdown of a parsed article (a MinerU zip or a markdown file): the input of the
+    block model, as bioparser-build-dataset makes it."""
+    from .linking import MarkdownSource, _zip_markdown_member
+    from .markdown import clean_markdown
+
+    member = _zip_markdown_member(path) if path.suffix == ".zip" else None
+    if path.suffix == ".zip" and member is None:
+        raise ValueError(f"{path}: the zip has no single markdown file")
+    return clean_markdown(MarkdownSource(path, member).read_text())
+
+
+def extract_main(argv: Sequence[str] | None = None) -> None:
+    """bioparser-extract: the ETS JSON of one parsed article from more block-model adapters (a vote).
+
+    Each adapter writes the records of each block of the article (generate_article, with the
+    settings of its training). Then ensemble.extract_article keeps the values that --min-votes
+    adapters give, and the records with evidence in the article. The adapters load one after the
+    other, so one GPU is sufficient.
+    """
+    from .document import load_document
+    from .ensemble import extract_article
+    from .postprocess import block_outputs_to_ets_records
+
+    ap = argparse.ArgumentParser(description=extract_main.__doc__)
+    ap.add_argument("--article", type=Path, required=True, help="a parsed article: a MinerU zip")
+    ap.add_argument("--models", nargs="+", required=True, help="the lora_adapter folders of the block model")
+    ap.add_argument("--min-votes", type=int, default=2)
+    ap.add_argument(
+        "--citation", default="", help="the Harvard citation of the article (bibliographicCitation)"
+    )
+    ap.add_argument("--max-new-tokens", type=int, default=20000)
+    ap.add_argument("--max-seq-length", type=int, default=32768)
+    ap.add_argument("--out", type=Path, help="the ETS JSON file (default: stdout)")
+    args = ap.parse_args(argv)
+    if not 1 <= args.min_votes <= len(args.models):
+        ap.error(f"--min-votes must be 1 to {len(args.models)}")
+    markdown = article_markdown(args.article)
+    runs: list[list[dict[str, str]]] = []
+    for path in args.models:
+        import torch
+
+        model, processor = load_for_inference(
+            path, max_seq_length=args.max_seq_length, prompt_version=PROMPT_VERSION
+        )
+        gens = generate_article(
+            model,
+            processor,
+            markdown,
+            **prompt_settings(path),
+            max_new_tokens=args.max_new_tokens,
+            max_seq_length=args.max_seq_length,
+        )
+        result = block_outputs_to_ets_records([g.text for g in gens], [g.complete for g in gens])
+        runs.append([dict(r) for r in result.records])
+        print(f"{path}: {len(gens)} blocks, {len(result.records)} records", file=sys.stderr)
+        del model, processor
+        torch.cuda.empty_cache()
+    doc = load_document(args.article, key=args.article.stem)
+    payload = json.dumps(
+        extract_article(doc, runs, args.min_votes, args.citation), ensure_ascii=False, indent=1
+    )
+    if args.out:
+        args.out.write_text(payload + "\n", encoding="utf-8")
+    else:
+        sys.stdout.write(payload + "\n")
+
+
 if __name__ == "__main__":
     main()

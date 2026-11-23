@@ -26,9 +26,12 @@ from pathlib import Path
 from typing import Any
 
 from .coverage import VALUE_COLUMNS
-from .document import load_document
+from .document import Document, load_document
 from .evaluate import _field, _taxon
 from .evidence import index_document, linked_records
+from .maptask import article_text, derive_fields
+from .postprocess import ets_dataset
+from .validate import add_warnings
 
 Record = Mapping[str, str]
 Fact = tuple[str, str, str]  # (taxon, column, value), in the normalized form of evaluate
@@ -71,6 +74,29 @@ def vote_values(runs: Sequence[Sequence[Record]], min_votes: int) -> list[dict[s
             if values:
                 out.append({k: v for k, v in kept.items() if v})
     return out
+
+
+def extract_article(
+    doc: Document, runs: Sequence[Sequence[Record]], min_votes: int, citation: str = ""
+) -> dict[str, Any]:
+    """The ETS form of one article from the records of more runs of the block model.
+
+    1. vote_values: the values that min_votes runs give.
+    2. evidence.linked_records: only the records with a place in the article, with that place (the
+       page, and the table cells or the sentence).
+    3. maptask.derive_fields: scientificName and traitName from the text of the article.
+    4. validate.add_warnings: the warnings of the client decisions (docs/annotation.md section 6).
+    5. postprocess.ets_dataset: the ETS form with the evidence of each record.
+    """
+    records = vote_values(runs, min_votes)
+    items: list[dict[str, Any]] = [
+        {"record": dict(r), "page": e.page, "table": e.table, "cells": e.cells, "text": e.quote}
+        for r, e in linked_records(records, index_document(doc))
+    ]
+    text = article_text(doc)
+    derive_fields(items, text)
+    add_warnings(items, text)
+    return ets_dataset(items, citation)
 
 
 def read_runs(path: Path, names: Sequence[str]) -> dict[str, dict[tuple[int, str], list[dict[str, str]]]]:

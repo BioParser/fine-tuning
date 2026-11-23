@@ -47,8 +47,12 @@ uv run bioparser-ensemble --predictions runs.jsonl --runs s1 s2 s3 --min-votes 2
 uv run bioparser-map-score --predictions vote3.jsonl --name vote3 --baseline-file runs.jsonl --baseline s1
 ```
 
-`bioparser-predict --markdown ARTICLE.md` gives the ETS JSON of one parsed article, with the
-prompt, the block size and the format of the training (`bioparser_ft.json` of the adapter).
+The production path for one parsed article: `bioparser-extract --article PARSED.zip --models A B C
+--min-votes 2 --out ARTICLE.json`. Each adapter writes the records of each block (with the prompt,
+the block size and the format of its training, `bioparser_ft.json`). Then `ensemble.extract_article`
+keeps the values that two adapters give, keeps only the records with evidence in the article (the
+page, and the table cells or the sentence), adds `scientificName`, `traitName` and the warnings, and
+writes the ETS form. `bioparser-predict --markdown ARTICLE.md` gives the records of one adapter.
 `--augment-factor 2.0` of `bioparser-build-dataset` adds simulated training examples (`augment.py`).
 
 The rules of the output are in `docs/annotation.md`. Section 6 has the decisions of the client.

@@ -56,3 +56,67 @@ def test_the_command_writes_the_vote_of_the_runs(tmp_path: Path) -> None:
     [item] = [json.loads(line) for line in out.read_text().splitlines()]
     assert (item["run"], item["fold"], item["article"]) == ("vote", 0, "x1")
     assert item["records"] == [rec("M. ater", "40.1")]
+
+
+TABLE_HTML = (
+    "<table><tr><td>Species</td><td>FA (mm)</td></tr>"
+    "<tr><td>Myotis ater</td><td>40.1</td></tr><tr><td>Myotis nigra</td><td>41.5</td></tr></table>"
+)
+
+
+def parsed_article(tmp_path: Path) -> Path:
+    """A parsed article: a MinerU zip with the markdown and the structured content of one table."""
+    import zipfile
+
+    block = {"type": "table", "bbox": [0, 0, 1, 1], "content": TABLE_HTML, "captions": [], "footnotes": []}
+    path = tmp_path / "x1.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("markdown.md", "# Bats\n\n" + TABLE_HTML + "\n")
+        zf.writestr("structured_content.json", json.dumps({"pages": [{"page_idx": "0", "blocks": [block]}]}))
+    return path
+
+
+def fa(taxon: str, value: str) -> dict[str, str]:
+    return {"verbatimScientificName": taxon, "verbatimTraitName": "FA", "verbatimTraitValue": value}
+
+
+def test_extract_article_gives_the_ets_form_with_evidence(tmp_path: Path) -> None:
+    from bioparser_ft.document import load_document
+    from bioparser_ft.ensemble import extract_article
+
+    doc = load_document(parsed_article(tmp_path), key="x1")
+    a = [fa("Myotis ater", "40.1"), fa("Myotis nigra", "41.5"), fa("Myotis alba", "77.7")]
+    b = [fa("Myotis ater", "40.1"), fa("Myotis alba", "77.7")]
+    out = extract_article(doc, [a, b], min_votes=2, citation="Doe, J., 2020. Bats.")
+    assert out["bibliographicCitation"] == "Doe, J., 2020. Bats." and out["author"] == "BioParser"
+    # 41.5 has one vote; 77.7 has two votes, but no place in the article
+    [record] = out["records"]
+    assert (record["verbatimScientificName"], record["verbatimTraitValue"]) == ("Myotis ater", "40.1")
+    assert record["evidence"]["table"] == "T1" and record["evidence"]["cells"] == [[1, 1]]
+    assert record["taxonRank"] == "species"
+
+
+def test_the_extract_command_votes_over_the_adapters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from bioparser_ft import infer
+    from bioparser_ft.rowformat import to_model_text
+
+    outputs = {
+        "m1": [fa("Myotis ater", "40.1"), fa("Myotis nigra", "41.5")],
+        "m2": [fa("Myotis ater", "40.1")],
+    }
+    monkeypatch.setattr(infer, "load_for_inference", lambda path, **kw: (path, None))
+    monkeypatch.setattr(infer, "prompt_settings", lambda path: {})
+
+    def generate(model: str, processor: object, markdown: str, **kw: object) -> list[infer.Generation]:
+        assert "Myotis ater" in markdown
+        return [infer.Generation(to_model_text(outputs[model]), True, 10, 5, 0.1)]
+
+    monkeypatch.setattr(infer, "generate_article", generate)
+    out = tmp_path / "x1.json"
+    infer.extract_main(
+        ["--article", str(parsed_article(tmp_path)), "--models", "m1", "m2", "--out", str(out)]
+    )
+    records = json.loads(out.read_text())["records"]
+    assert [(r["verbatimScientificName"], r["verbatimTraitValue"]) for r in records] == [
+        ("Myotis ater", "40.1")
+    ]
