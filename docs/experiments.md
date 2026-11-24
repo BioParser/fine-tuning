@@ -88,6 +88,10 @@ Silver ETS (v10 CV, 57 non-gold articles), names of the article, one v10 run: ve
 With the label fix of commit `2fa2004` (other range marks are values; "kg min" is not a label):
 verbatimTraitName 0.935, traitName 0.942, value F1 0.743, cell F1 0.705 (B1 + this fix = B2; the gold
 set was not scored again).
+Keyed vote (commit `0877fac`, the accepted name as the taxon key of the vote): CV vote of 6 in the
+delivered form numbers 0.763 -> 0.764 (no clear difference); kept, it allows members with other
+target forms. Rejected: the full name of the model as scientificName when the article gives only the
+genus (client rows +0.001; silver scientificName 0.909 -> 0.887, numbers 0.793 -> 0.773).
 
 ## Plan v4 (protocol CV5-nogold)
 
