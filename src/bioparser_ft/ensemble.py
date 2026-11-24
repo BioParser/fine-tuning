@@ -29,7 +29,7 @@ from .coverage import VALUE_COLUMNS
 from .document import Document, load_document
 from .evaluate import _field, _taxon
 from .evidence import index_document, linked_records
-from .maptask import article_text, derive_fields
+from .maptask import accepted_name, article_text, derive_fields
 from .postprocess import ets_dataset
 from .taxonnames import article_taxon_names
 from .traitnames import article_trait_names
@@ -78,11 +78,49 @@ def vote_values(runs: Sequence[Sequence[Record]], min_votes: int) -> list[dict[s
     return out
 
 
+TAXON_KEY = "_taxon_key"  # A record whose scientificName is only the key of the vote
+
+
+def drop_taxon_keys(records: Sequence[Record]) -> list[dict[str, str]]:
+    """The records without the keys of with_taxon_keys: maptask.derive_fields later gives
+    scientificName and taxonRank from the name that the record has at the end."""
+    out = []
+    for record in records:
+        kept = dict(record)
+        if kept.pop(TAXON_KEY, None):
+            kept.pop("scientificName", None)
+        out.append(kept)
+    return out
+
+
+def with_taxon_keys(runs: Sequence[Sequence[Record]], text: str) -> list[list[Record]]:
+    """The records of the runs with the accepted name of their taxon (maptask.accepted_name) as
+    scientificName, if the text of the article gives it. Then the vote counts one taxon in all its
+    forms: "S. uralensis" (a model that learned the names of the article) and "Sylvaemus uralensis"
+    (a model that learned the names of the delivered labels). A record with such a key also gets
+    TAXON_KEY, so drop_taxon_keys can remove the key after the vote."""
+    names: dict[str, str] = {}
+    out: list[list[Record]] = []
+    for run in runs:
+        records: list[Record] = []
+        for record in run:
+            verbatim = record.get("verbatimScientificName", "")
+            if verbatim and not record.get("scientificName"):
+                if verbatim not in names:
+                    names[verbatim] = accepted_name(verbatim, text)
+                if names[verbatim]:
+                    record = {**record, "scientificName": names[verbatim], TAXON_KEY: "1"}
+            records.append(record)
+        out.append(records)
+    return out
+
+
 def article_items(doc: Document, runs: Sequence[Sequence[Record]], min_votes: int) -> list[dict[str, Any]]:
     """The records of one article from the records of more runs of the block model, with their
     evidence ({"record", "page", "table", "cells", "text"}, as maptask.result_records):
 
-    1. vote_values: the values that min_votes runs give.
+    1. vote_values: the values that min_votes runs give, with the accepted names of the taxa
+       (with_taxon_keys), so that the forms of one name count together.
     2. evidence.linked_records: only the records with a place in the article, with that place (the
        page, and the table cells or the sentence).
     3. traitnames.article_trait_names and taxonnames.article_taxon_names: verbatimTraitName and
@@ -90,12 +128,12 @@ def article_items(doc: Document, runs: Sequence[Sequence[Record]], min_votes: in
     4. maptask.derive_fields: scientificName and traitName from the text of the article.
     5. validate.add_warnings: the warnings of the client decisions (docs/annotation.md section 6).
     """
-    records = vote_values(runs, min_votes)
+    text = article_text(doc)
+    records = drop_taxon_keys(vote_values(with_taxon_keys(runs, text), min_votes))
     items: list[dict[str, Any]] = [
         {"record": dict(r), "page": e.page, "table": e.table, "cells": e.cells, "text": e.quote}
         for r, e in linked_records(records, index_document(doc))
     ]
-    text = article_text(doc)
     article_trait_names(items, doc, text)
     article_taxon_names(items, doc)
     derive_fields(items, text)

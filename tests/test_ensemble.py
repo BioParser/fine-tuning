@@ -214,3 +214,16 @@ def test_the_command_writes_the_extract_form(tmp_path: Path) -> None:
         "FA",
         "Myotis ater",
     )
+
+
+def test_the_vote_counts_the_forms_of_one_taxon_together() -> None:
+    from bioparser_ft.ensemble import drop_taxon_keys, with_taxon_keys
+
+    text = "Sylvaemus uralensis was common. Table 1: S. uralensis 40.1."
+    article_form = [rec("S. uralensis", "40.1")]
+    label_form = [rec("Sylvaemus uralensis", "40.1")]
+    keyed = with_taxon_keys([article_form, label_form], text)
+    assert [r[0]["scientificName"] for r in keyed] == ["Sylvaemus uralensis", "Sylvaemus uralensis"]
+    [voted] = drop_taxon_keys(vote_values(keyed, 2))  # Without the keys, no value has two votes
+    assert voted == rec("S. uralensis", "40.1")  # The key is gone after the vote
+    assert vote_values([article_form, label_form], 2) == []
