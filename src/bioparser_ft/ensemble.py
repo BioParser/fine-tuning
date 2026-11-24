@@ -31,6 +31,7 @@ from .evaluate import _field, _taxon
 from .evidence import index_document, linked_records
 from .maptask import article_text, derive_fields
 from .postprocess import ets_dataset
+from .taxonnames import article_taxon_names
 from .traitnames import article_trait_names
 from .validate import add_warnings
 
@@ -84,7 +85,8 @@ def article_items(doc: Document, runs: Sequence[Sequence[Record]], min_votes: in
     1. vote_values: the values that min_votes runs give.
     2. evidence.linked_records: only the records with a place in the article, with that place (the
        page, and the table cells or the sentence).
-    3. traitnames.article_trait_names: verbatimTraitName as the article writes it at that place.
+    3. traitnames.article_trait_names and taxonnames.article_taxon_names: verbatimTraitName and
+       verbatimScientificName as the article writes them at that place.
     4. maptask.derive_fields: scientificName and traitName from the text of the article.
     5. validate.add_warnings: the warnings of the client decisions (docs/annotation.md section 6).
     """
@@ -95,6 +97,7 @@ def article_items(doc: Document, runs: Sequence[Sequence[Record]], min_votes: in
     ]
     text = article_text(doc)
     article_trait_names(items, doc, text)
+    article_taxon_names(items, doc)
     derive_fields(items, text)
     add_warnings(items, text)
     return items

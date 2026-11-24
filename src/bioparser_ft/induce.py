@@ -47,7 +47,7 @@ from .coverage import _NUMBER, _canonical_numbers, _name_key
 from .document import Document, Table, load_document
 from .evaluate import SCORED_COLUMNS
 from .evidence import Evidence, trait_in
-from .maptask import _NEW_NAME, article_text, defined_trait_name, table_message
+from .maptask import NEW_NAME, article_text, defined_trait_name, table_message
 from .schema import CANONICAL_VALUES, ORIGINAL_STUDY
 from .tables import (
     CELL_CODES,
@@ -445,7 +445,7 @@ def _forms(key: str, value: str) -> list[tuple[str, str]]:
                 out.append(("text", word))
         return out
     if key == "taxon":
-        name = _NEW_NAME.sub("", value).strip()
+        name = NEW_NAME.sub("", value).strip()
         parts = name.split()
         forms = [("text", name)]
         if len(parts) >= 2 and len(parts[0]) > 2 and not parts[0].endswith("."):

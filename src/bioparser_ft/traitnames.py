@@ -107,6 +107,16 @@ def cell_lines(table: Table, row: int, col: int) -> tuple[list[str], list[str]]:
     return _labels([*header, *reversed(section)]), _labels(table.text_at(row, c) for c in range(col))
 
 
+def value_cells(
+    record: Mapping[str, str], table: Table, cells: Sequence[tuple[int, int]]
+) -> list[tuple[int, int]]:
+    """The cells of the evidence that have a number of the values of the record, not only its n (the
+    evidence of a value can also have the cell of its n). Else the first cell."""
+    wanted = row_numbers(record)
+    found = [(r, c) for r, c in cells if numbers_in(table.text_at(r, c), min_value=0) & wanted]
+    return found or list(cells[:1])
+
+
 def _line_label(labels: Sequence[str]) -> str:
     """The label of a trait line (tables.trait_label): the last label that does not tell a group or a
     statistic ("♀♀", "Mean ± SD"), else the last label."""
@@ -132,10 +142,8 @@ def table_trait_name(
     3. The line of the trait by the place of the taxon: the column if the row has the taxon, else the
        row. The labels with the taxon or a citation ("Pacheco and Patton 2005") do not count.
     """
-    wanted = row_numbers(record)
-    value_cells = [(r, c) for r, c in cells if numbers_in(table.text_at(r, c), min_value=0) & wanted]
     lines: list[Line] = []
-    for r, c in value_cells or cells[:1]:
+    for r, c in value_cells(record, table, cells):
         column, row = cell_lines(table, r, c)
         lines += [("column", column), ("row", row)]
     lines = [(kind, labels) for kind, labels in lines if labels]

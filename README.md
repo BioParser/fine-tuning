@@ -52,12 +52,13 @@ The production path for parsed articles: `bioparser-extract --articles A.zip B.z
 records for `bioparser-map-score --predictions`). Each adapter writes the records of each block (with the prompt,
 the block size and the format of its training, `bioparser_ft.json`). Then `ensemble.extract_article`
 keeps the values that two adapters give, keeps only the records with evidence in the article (the
-page, and the table cells or the sentence), gives `verbatimTraitName` the label of the article at that
-place (`traitnames.py`), adds `scientificName`, `traitName` and the warnings, and writes the ETS
-form. The block model learned the trait names of the delivered labels ("HB - head and body
-length"), but the ETS form needs the label as the article writes it ("HB") and the name that the
-article defines for it ("head and body length"). The name of the model only selects the column or
-the row of the label; a definition that the model adds is not used. `bioparser-predict --markdown ARTICLE.md` gives the records of one adapter.
+page, and the table cells or the sentence), gives `verbatimTraitName` and `verbatimScientificName`
+the forms of the article at that place (`traitnames.py`, `taxonnames.py`), adds `scientificName`,
+`traitName` and the warnings, and writes the ETS form. The block model learned the names of the
+delivered labels ("HB - head and body length", "Sylvaemus uralensis"), but the ETS form needs the
+names as the article writes them ("HB", "S. uralensis"), and the full names that the article gives
+for them ("head and body length", "Sylvaemus uralensis"). The name of the model only selects the
+label of the article; a definition that the model adds is not used. `bioparser-predict --markdown ARTICLE.md` gives the records of one adapter.
 `--augment-factor 2.0` of `bioparser-build-dataset` adds simulated training examples (`augment.py`).
 
 The rules of the output are in `docs/annotation.md`. Section 6 has the decisions of the client.
@@ -269,8 +270,9 @@ over the articles tells if the difference is larger than the noise.
 - `--silver outputs/mappings/mappings.jsonl` scores against the targets of `bioparser-induce` (the
   words of the article), only on the tables with a target, with all the levels. With `--predictions`
   of the block model, the records first get the ETS form of `bioparser-extract` (the evidence, the
-  trait names and the derived fields), the gold articles are not used, and the output also gives the
-  part of the aligned records with the same `verbatimTraitName` and `traitName` as the target.
+  names and the derived fields), the gold articles are not used, and the output also gives the part
+  of the aligned records with the same names as the target (`verbatimScientificName`,
+  `scientificName`, `verbatimTraitName` and `traitName`).
 
 ### The output
 

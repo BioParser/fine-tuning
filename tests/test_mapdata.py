@@ -126,6 +126,8 @@ def test_the_block_model_against_the_silver_targets(tmp_path: Path) -> None:
     predictions = tmp_path / "predictions.jsonl"
     predictions.write_text(json.dumps({"run": "r", "fold": 0, "article": "x1", "records": run}) + "\n")
     scores, same = silver_scores_of_predictions(predictions, "r", mappings, links_path=links)
-    assert same == {"verbatimTraitName": 1.0, "traitName": 1.0}
+    assert same == dict.fromkeys(
+        ("verbatimScientificName", "scientificName", "verbatimTraitName", "traitName"), 1.0
+    )
     tp, n_pred, n_gold = scores["x1"]["value"]
     assert tp == n_pred > 0 and n_gold > n_pred  # All the values of the run are correct; two are missing

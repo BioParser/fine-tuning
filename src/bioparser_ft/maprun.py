@@ -219,20 +219,22 @@ def silver_scores_of_predictions(
 ) -> tuple[dict[str, dict[str, Any]], dict[str, float]]:
     """The scores of a run of the block model (a predictions file) against the silver targets, in the
     ETS form of bioparser-extract: the records with their evidence in a table with a target, with
-    the trait names of the article (traitnames.article_trait_names) and the derived fields. The gold
-    articles are not used. Also gives the part of the aligned records with the same verbatimTraitName
-    and traitName as the target."""
+    the names of the article (traitnames.article_trait_names, taxonnames.article_taxon_names) and the
+    derived fields. The gold articles are not used. Also gives the part of the aligned records with
+    the same names as the target (verbatimScientificName, scientificName, verbatimTraitName and
+    traitName)."""
     from .analysis import align_rows
     from .evaluate import ETS_SCORED_COLUMNS, _field, score_document
     from .evidence import index_document, link_records
     from .maptask import article_text, derive_fields
+    from .taxonnames import article_taxon_names
     from .traitnames import article_trait_names
 
     runs = {a: r for a, r in baseline_records(predictions, name).items() if a not in GOLD_ARTICLES}
     silver, tables = silver_set(mappings, runs, links_path=links_path)
     paths = article_paths(links_path)
     scores: dict[str, dict[str, Any]] = {}
-    same = dict.fromkeys(("verbatimTraitName", "traitName"), 0)
+    same = dict.fromkeys(("verbatimScientificName", "scientificName", "verbatimTraitName", "traitName"), 0)
     pairs = 0
     for article, want in sorted(silver.items()):
         doc = load_document(paths[article], key=article)
@@ -244,6 +246,7 @@ def silver_scores_of_predictions(
         ]
         text = article_text(doc)
         article_trait_names(items, doc, text)
+        article_taxon_names(items, doc)
         derive_fields(items, text)
         got = [item["record"] for item in items]
         scores[article] = score_document(got, want, ETS_SCORED_COLUMNS)

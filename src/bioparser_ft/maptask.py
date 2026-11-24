@@ -424,7 +424,9 @@ def result_records(mapping: TableMapping, table: Table) -> list[dict[str, Any]]:
 # Words of open nomenclature: they stay in a name, and the search for the full name skips them
 _QUALIFIERS = frozenset({"cf.", "aff.", "sp.", "spp.", "ssp.", "nov.", "nr."})
 _ABBREVIATED_WORD = re.compile(r"[A-Z][a-z]?\.|[a-z]\.")  # "M." "Ch." (a genus), "p." (a species)
-_NEW_NAME = re.compile(r"\s+(?:sp\.?\s*nov\.?|n\.\s*sp\.?|sp\.\s*n\.)$", re.IGNORECASE)
+NEW_NAME = re.compile(
+    r"\s+(?:sp\.?\s*nov\.?|n\.\s*sp\.?|sp\.\s*n\.)$", re.IGNORECASE
+)  # "sp. nov." after a new name
 
 
 def accepted_name(verbatim: str, text: str) -> str:
@@ -455,7 +457,7 @@ def accepted_name(verbatim: str, text: str) -> str:
         if len(found) != 1:
             return ""
         out[i] = found.pop()
-    return _NEW_NAME.sub("", " ".join(out))
+    return NEW_NAME.sub("", " ".join(out))
 
 
 # Words before a name that are not part of it: "we measured the forearm length (FA)", "by subtracting
@@ -572,7 +574,7 @@ def derive_fields(items: Sequence[dict[str, Any]], text: str) -> None:
         record = item["record"]
         verbatim = record.get("verbatimScientificName", "")
         if verbatim and not record.get("scientificName") and names.get(verbatim):
-            record["scientificName"] = _NEW_NAME.sub("", names[verbatim])
+            record["scientificName"] = NEW_NAME.sub("", names[verbatim])
             record["taxonRank"] = infer_taxon_rank(record["scientificName"])
         label = record.get("verbatimTraitName", "")
         if label and not record.get("traitName"):
