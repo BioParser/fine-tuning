@@ -85,6 +85,9 @@ sex 0.76, life stage 0.75.
 
 Silver ETS (v10 CV, 57 non-gold articles), names of the article, one v10 run: verbatimTraitName
 0.27 -> 0.91, traitName 0.33 -> 0.92, verbatimScientificName 0.46 -> 0.90; value F1 0.07 -> 0.72.
+With the label fix of commit `2fa2004` (other range marks are values; "kg min" is not a label):
+verbatimTraitName 0.935, traitName 0.942, value F1 0.743, cell F1 0.705 (B1 + this fix = B2; the gold
+set was not scored again).
 
 ## Plan v4 (protocol CV5-nogold)
 
