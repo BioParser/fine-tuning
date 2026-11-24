@@ -7,8 +7,9 @@ numbers F1 and the value_lenient F1 of its rows against the target rows, minus t
 numbers that are not in the block; -1 for an output that is not records and not NO_RECORDS).
 
 * The advantage of an output is its reward minus the mean reward of its group (the outputs of one
-  block), divided by the standard deviation of the group (GRPO). A group with the same reward for
-  all its outputs gives no signal: it is skipped (dynamic sampling, as in DAPO).
+  block), as in Dr. GRPO; with --scale-advantages also divided by the standard deviation of the
+  group (GRPO). A group with the same reward for all its outputs gives no signal: it is skipped
+  (dynamic sampling, as in DAPO).
 * An output that the length limit cut has no end, so it is not trained (it is masked).
 * The loss is the policy gradient of one update on fresh samples: the importance ratio is 1, so the
   clip of PPO has no effect. It is -sum_i A_i * log p(output_i) / (the tokens of the trained outputs
@@ -34,6 +35,7 @@ import shutil
 import time
 import urllib.request
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -123,13 +125,42 @@ def response_tokens(sample: Sample, tok: Any) -> list[int]:
     return ids if ids and ids[-1] == eos else [*ids, eos]
 
 
-def group_advantages(rewards: Sequence[float], eps: float = 1e-6) -> list[float] | None:
-    """(r - mean) / std of the rewards of one group, or None if all the rewards are the same."""
+def group_advantages(
+    rewards: Sequence[float], *, scale: bool = False, eps: float = 1e-6
+) -> list[float] | None:
+    """r - mean of the rewards of one group (as in Dr. GRPO), or (r - mean) / std with scale=True (as
+    in GRPO). None if all the rewards are the same. The reward is continuous, so a division by the
+    std makes a very small difference (0.70 against 0.69) as large as a large one."""
     mean = sum(rewards) / len(rewards)
     std = math.sqrt(sum((r - mean) ** 2 for r in rewards) / len(rewards))
     if std < eps:
         return None
-    return [(r - mean) / std for r in rewards]
+    return [(r - mean) / std if scale else r - mean for r in rewards]
+
+
+def sample_groups(
+    server: VllmServer,
+    adapter: str,
+    batch: Sequence[Mapping[str, Any]],
+    *,
+    samples: int,
+    temperature: float,
+    max_seq_length: int,
+    seed: int,
+) -> list[list[Sample]]:
+    """The outputs of each block of a step. The requests go to the server at the same time, so that
+    the server batches all the outputs of the step. The token limit of an output is 1.5 times its
+    target and 256 tokens, within the sequence length."""
+
+    def one(i: int) -> list[Sample]:
+        row = batch[i]
+        max_tokens = min(max_seq_length - len(row["prompt"]), int(row["n_target"] * 1.5) + 256)
+        return server.sample(
+            adapter, row["prompt"], samples, temperature=temperature, max_tokens=max_tokens, seed=seed + i
+        )
+
+    with ThreadPoolExecutor(max(1, len(batch))) as pool:
+        return list(pool.map(one, range(len(batch))))
 
 
 def eligible_rows(
@@ -156,6 +187,17 @@ def eligible_rows(
     return out
 
 
+def save_adapter(model: Any, sft_adapter: Path, out: Path, meta: Mapping[str, Any]) -> None:
+    """A complete adapter folder for bioparser-predict: the files of the SFT adapter (tokenizer,
+    adapter_config.json), the trained LoRA weights, and bioparser_ft.json with the GRPO settings."""
+    if out.exists():
+        shutil.rmtree(out)
+    shutil.copytree(sft_adapter, out)
+    model.save_pretrained(str(out))
+    shutil.copy2(sft_adapter / "adapter_config.json", out / "adapter_config.json")
+    (out / "bioparser_ft.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="bioparser-grpo-vllm", description="GRPO with a vLLM server.")
     ap.add_argument("--adapter", type=Path, required=True, help="the SFT lora_adapter")
@@ -165,8 +207,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--samples", type=int, default=8, help="the outputs of each block (the group)")
     ap.add_argument("--prompts", type=int, default=4, help="the blocks of each step")
     ap.add_argument("--steps", type=int, default=0, help="0: one pass over the blocks")
+    ap.add_argument(
+        "--save-every",
+        type=int,
+        default=0,
+        help="also keep the adapter after each N steps (lora_adapter_stepN)",
+    )
     ap.add_argument("--temperature", type=float, default=0.8)
-    ap.add_argument("--learning-rate", type=float, default=2e-6)
+    ap.add_argument("--learning-rate", type=float, default=5e-6)
+    ap.add_argument(
+        "--scale-advantages", action="store_true", help="divide the advantages by the std of the group"
+    )
     ap.add_argument("--max-prompt-tokens", type=int, default=16384)
     ap.add_argument("--max-target-tokens", type=int, default=6144)
     ap.add_argument("--max-seq-length", type=int, default=32768)
@@ -204,23 +255,32 @@ def main(argv: Sequence[str] | None = None) -> None:
     log = (args.output_dir / "grpo_log.jsonl").open("w", encoding="utf-8")
     current = "sft"
     server.load_adapter(current, args.adapter)
+    grpo_info = {
+        "sft_adapter": str(args.adapter),
+        "dataset_dir": str(args.dataset_dir),
+        "blocks": len(rows),
+        **{
+            k: getattr(args, k)
+            for k in ("samples", "prompts", "temperature", "learning_rate", "scale_advantages", "seed")
+        },
+    }
     for step in range(steps):
         batch = [rows[(step * args.prompts + i) % len(rows)] for i in range(args.prompts)]
         model.eval()
-        groups = []
         sample_seconds = time.perf_counter()
-        for i, row in enumerate(batch):
-            max_tokens = min(args.max_seq_length - len(row["prompt"]), int(row["n_target"] * 1.5) + 256)
-            samples = server.sample(
-                current,
-                row["prompt"],
-                args.samples,
-                temperature=args.temperature,
-                max_tokens=max_tokens,
-                seed=args.seed + 1000 * step + i,
-            )
+        drawn = sample_groups(
+            server,
+            current,
+            batch,
+            samples=args.samples,
+            temperature=args.temperature,
+            max_seq_length=args.max_seq_length,
+            seed=args.seed + 1000 * step,
+        )
+        groups = []
+        for row, samples in zip(batch, drawn, strict=True):
             rewards = [verify(s.text, row["target"], row["block"]) for s in samples]
-            groups.append((row, samples, rewards, group_advantages(rewards)))
+            groups.append((row, samples, rewards, group_advantages(rewards, scale=args.scale_advantages)))
         sample_seconds = time.perf_counter() - sample_seconds
         model.train()
         trained = [
@@ -266,20 +326,10 @@ def main(argv: Sequence[str] | None = None) -> None:
             if current != "sft":
                 shutil.rmtree(work / current, ignore_errors=True)
             current = new
+        if args.save_every and (step + 1) % args.save_every == 0 and step + 1 < steps:
+            keep = args.output_dir / f"lora_adapter_step{step + 1}"
+            save_adapter(model, args.adapter, keep, {**meta, "grpo": {**grpo_info, "steps": step + 1}})
     log.close()
     out = args.output_dir / "lora_adapter"
-    if out.exists():
-        shutil.rmtree(out)
-    shutil.copytree(args.adapter, out)  # The tokenizer files and bioparser_ft.json of the SFT
-    model.save_pretrained(str(out))
-    shutil.copy2(args.adapter / "adapter_config.json", out / "adapter_config.json")
-    meta = dict(meta)
-    meta["grpo"] = {
-        "sft_adapter": str(args.adapter),
-        "dataset_dir": str(args.dataset_dir),
-        "blocks": len(rows),
-        **{k: getattr(args, k) for k in ("samples", "prompts", "temperature", "learning_rate", "seed")},
-        "steps": steps,
-    }
-    (out / "bioparser_ft.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    save_adapter(model, args.adapter, out, {**meta, "grpo": {**grpo_info, "steps": steps}})
     print(f"saved {out}")

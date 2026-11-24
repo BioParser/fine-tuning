@@ -10,14 +10,23 @@ from typing import Any
 
 import pytest
 
-from bioparser_ft.grpo_server import HOST_ROOT, Sample, VllmServer, group_advantages, response_tokens
+from bioparser_ft.grpo_server import (
+    HOST_ROOT,
+    Sample,
+    VllmServer,
+    group_advantages,
+    response_tokens,
+    sample_groups,
+)
 
 
 def test_the_advantages_of_a_group() -> None:
     advantages = group_advantages([1.0, 0.0, 0.5, 0.5])
-    assert advantages is not None
-    assert sum(advantages) == pytest.approx(0.0)
-    assert advantages[0] > 0 > advantages[1] and advantages[2] == pytest.approx(0.0)
+    assert advantages == pytest.approx([0.5, -0.5, 0.0, 0.0])  # r - mean
+    scaled = group_advantages([1.0, 0.0, 0.5, 0.5], scale=True)
+    assert scaled is not None and scaled[0] == pytest.approx(0.5 / (0.125**0.5))  # (r - mean) / std
+    small = group_advantages([0.70, 0.69], scale=False)
+    assert small == pytest.approx([0.005, -0.005])  # A small difference stays small
     assert group_advantages([0.7, 0.7, 0.7]) is None  # No signal: the group is skipped
 
 
@@ -82,3 +91,44 @@ def test_the_client_of_the_server() -> None:
 def test_a_path_outside_the_project_is_an_error(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         VllmServer("http://127.0.0.1:1").container_path(tmp_path / "x")
+
+
+class _FakeServer:
+    """Records the requests of sample_groups; each output gives its block and seed."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.lock = threading.Lock()
+
+    def sample(
+        self, model: str, prompt: list[int], n: int, *, temperature: float, max_tokens: int, seed: int
+    ) -> list[Sample]:
+        with self.lock:
+            self.calls.append(
+                {"model": model, "prompt": prompt, "n": n, "max_tokens": max_tokens, "seed": seed}
+            )
+        return [Sample(f"{prompt[0]}:{seed}:{k}", [k], cut=False) for k in range(n)]
+
+
+def test_the_groups_of_a_step_keep_the_order_of_the_blocks() -> None:
+    server = _FakeServer()
+    batch = [
+        {"prompt": [1] * 100, "n_target": 40},  # limit: 1.5 x 40 + 256 = 316
+        {"prompt": [2] * 900, "n_target": 4000},  # limit: the sequence length 1,000 - 900 = 100
+    ]
+    groups = sample_groups(
+        server,  # type: ignore[arg-type]
+        "step3",
+        batch,
+        samples=3,
+        temperature=0.8,
+        max_seq_length=1000,
+        seed=50,
+    )
+    assert [[s.text for s in g] for g in groups] == [
+        ["1:50:0", "1:50:1", "1:50:2"],
+        ["2:51:0", "2:51:1", "2:51:2"],
+    ]
+    by_block = {c["prompt"][0]: c for c in server.calls}
+    assert by_block[1]["max_tokens"] == 316 and by_block[2]["max_tokens"] == 100
+    assert {c["model"] for c in server.calls} == {"step3"} and {c["n"] for c in server.calls} == {3}
