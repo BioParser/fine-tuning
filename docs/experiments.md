@@ -99,5 +99,28 @@ Rows are added when the runs end.
 
 | Id | Method | numbers | value_lenient | silver value | Result |
 |---|---|---|---|---|---|
-| E0-4B | 4B LoRA, v10 recipe, seeds 3407 and 3408 | | | | running |
-| E0-9B | 9B QLoRA, v10 recipe, seeds 3407 and 3408 | | | | running |
+| E0-4B | 4B LoRA, v10 recipe, seeds 3407 / 3408 (89 articles) | 0.436 / 0.592 | 0.294 / 0.455 | | NO_RECORDS collapse in folds 3 and 4 (see below) |
+| E0-9B | 9B QLoRA, v10 recipe, seeds 3407 / 3408 (89 articles) | 0.427 / 0.512 | 0.304 / 0.314 | | NO_RECORDS collapse in folds 3 and 4 |
+| E0, folds 0-2 only | 4B (mean of 2 seeds) against 9B (mean of 2 seeds), 46 articles | 0.702 / 0.691 | 0.474 / 0.443 | 0.793 / 0.734 | 9B not better: numbers -0.011 [-0.062, +0.045], value_lenient -0.031 [-0.082, +0.012]; silver value -0.060 [-0.119, -0.016] (31 articles, sign test 12:12) |
+
+**The NO_RECORDS collapse (found 2026-11-24 in E0).** The blocks with target rows that a run calls
+NO_RECORDS ("no records"), for each fold (of 19, 20, 19, 32 and 38 such test blocks):
+
+| Run | f0 | f1 | f2 | f3 | f4 |
+|---|---|---|---|---|---|
+| 4B s3407 | 4 | 1 | 1 | 32 | 38 |
+| 4B s3408 | 4 | 1 | 1 | 32 | 0 |
+| 9B s3407 | 2 | 0 | 1 | 32 | 38 |
+| 9B s3408 | 4 | 1 | 1 | 32 | 27 |
+
+Cause (measured with the first-token probability of "no" through the vLLM server): the first answer
+token is the decision ("ref" for records, "no" for NO_RECORDS). The SFT loss is the mean over all
+the target tokens of a step (about 16,000), so the decision of each example is one of these tokens
+and is barely trained. It drifts with small changes of the data. In fold 3 the mean P("no") on the
+training blocks with records goes from 0.11 (the base model with the prompt) to 0.33 (epoch 2) and
+0.93 (epoch 3): the adapter calls all its own training blocks NO_RECORDS. The v10 adapter of the same
+fold gives 0.09. Not the cause: the parse (the v10 adapter on the new text: 5 of 32), the label masking
+(all examples train "<think>...</think>ref=" or "...no records"), the loss normalization (the trainer
+passes num_items_in_batch), the packages (installed 2026-11-19, before both). Even the final v2
+members (trained on these blocks) have a mean P("no") of 0.12 to 0.38 on their own training blocks
+with records. Fix: the decision loss (`decision.py`, `bioparser-train --decision-weight`).

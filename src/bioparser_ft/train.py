@@ -45,6 +45,7 @@ from .chat import (
     check_label_masking,
     check_prompt,
     prepare_training_texts,
+    text_tokenizer,
 )
 from .infer import use_memory_efficient_attention
 from .maptask import MAPPING_PROMPT_VERSION
@@ -107,6 +108,9 @@ class TrainConfig:
     warmup_fraction: float = 0.05
     weight_decay: float = 0.01
     seed: int = 3407
+    # The weight of the loss on the first answer token, the decision between records and NO_RECORDS
+    # (decision.py). 0: only the SFT loss (the runs before 2026-11-25).
+    decision_weight: float = 0.0
     tiled_mlp: bool = True  # Less memory for long sequences, but slower
     eval: bool = True
     # Stop when the validation loss did not decrease by more than early_stopping_threshold in this
@@ -128,6 +132,8 @@ class TrainConfig:
             self.model_revision = MODEL_REVISIONS.get(self.model_name)
         if self.early_stopping_patience < 0 or self.early_stopping_threshold < 0:
             raise ValueError("early_stopping_patience and early_stopping_threshold must be 0 or more")
+        if self.decision_weight < 0:
+            raise ValueError(f"decision_weight must be 0 or more, not {self.decision_weight}")
 
 
 # A profile value has the type of the default of its TrainConfig field. These fields have the
@@ -367,6 +373,11 @@ def build_trainer(
     # The loss is only on the target (the mapping). Without this, the prompt tokens (the table) give
     # most of the loss.
     trainer = train_on_responses_only(trainer, instruction_part=INSTRUCTION_PART, response_part=RESPONSE_PART)
+    if cfg.decision_weight > 0:
+        from .decision import add_decision_loss
+
+        add_decision_loss(trainer, text_tokenizer(processor), cfg.decision_weight)
+        _info(f"decision loss on the first answer token, weight {cfg.decision_weight}")
     if has_eval and cfg.early_stopping_patience:
         from transformers import EarlyStoppingCallback
 
@@ -562,6 +573,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--epochs", type=float, default=d.epochs)
     ap.add_argument("--learning-rate", type=float, default=d.learning_rate)
     ap.add_argument(
+        "--decision-weight",
+        type=float,
+        default=d.decision_weight,
+        help="the weight of the loss on the first answer token (records or NO_RECORDS; decision.py). "
+        "0: only the SFT loss (default: %(default)s)",
+    )
+    ap.add_argument(
         "--grad-accum",
         type=int,
         default=d.grad_accum,
@@ -644,6 +662,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             learning_rate=a.learning_rate,
             grad_accum=a.grad_accum,
             seed=a.seed,
+            decision_weight=a.decision_weight,
             tiled_mlp=a.tiled_mlp,
             eval=not a.no_eval,
             early_stopping_patience=a.early_stopping_patience,
