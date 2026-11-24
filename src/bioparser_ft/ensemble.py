@@ -138,10 +138,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="after the vote, keep only the records with evidence in the article (evidence.linked_records)",
     )
     ap.add_argument(
+        "--extract-form",
+        action="store_true",
+        help="the records of bioparser-extract (article_items): the vote, the evidence, the names of the"
+        " article, scientificName and traitName, and the warnings. The scores of bioparser-map-score then"
+        " measure the delivered output",
+    )
+    ap.add_argument(
         "--links",
         type=Path,
         default=Path("outputs/evidence/links.jsonl"),
-        help="the parsed article of each article id (--evidence)",
+        help="the parsed article of each article id (--evidence, --extract-form)",
     )
     args = ap.parse_args(argv)
     runs: dict[str, dict[tuple[int, str], list[dict[str, str]]]] = {}
@@ -155,7 +162,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise SystemExit(f"runs not in the files: {missing}")
     keys = sorted(set().union(*(set(r) for r in runs.values())))
     paths: dict[str, Path] = {}
-    if args.evidence:
+    if args.evidence or args.extract_form:
         with args.links.open(encoding="utf-8") as fh:
             for line in fh:
                 link = json.loads(line)
@@ -164,10 +171,16 @@ def main(argv: Sequence[str] | None = None) -> None:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("w", encoding="utf-8") as fh:
         for fold, article in keys:
-            records = vote_values([runs[n].get((fold, article), []) for n in args.runs], args.min_votes)
-            if args.evidence:
-                if article not in paths:
-                    raise SystemExit(f"{args.links}: no parsed file of the article {article}")
+            if (args.evidence or args.extract_form) and article not in paths:
+                raise SystemExit(f"{args.links}: no parsed file of the article {article}")
+            member_records = [runs[n].get((fold, article), []) for n in args.runs]
+            if args.extract_form:
+                doc = load_document(paths[article], key=article)
+                records = [item["record"] for item in article_items(doc, member_records, args.min_votes)]
+                written["votes"] += len(vote_values(member_records, args.min_votes))
+            else:
+                records = vote_values(member_records, args.min_votes)
+            if args.evidence and not args.extract_form:
                 index = index_document(load_document(paths[article], key=article))
                 linked = linked_records(records, index)
                 written["records without evidence"] += len(records) - len(linked)
@@ -177,6 +190,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             written["articles"] += 1
             written["records"] += len(records)
     dropped = f", {written['records without evidence']} without evidence dropped" if args.evidence else ""
+    if args.extract_form:
+        dropped = f", {written['votes'] - written['records']} without evidence dropped (the extract form)"
     print(f"{args.out}: {written['articles']} articles, {written['records']} records ({args.name}){dropped}")
 
 

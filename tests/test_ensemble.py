@@ -169,3 +169,48 @@ def test_the_extract_cache_follows_the_article_text(tmp_path: Path, monkeypatch:
     infer.extract_main([*args, "--cache-dir", str(cache)])
     assert loads == ["m1", "m1"]  # The old outputs are not for this text
     assert len(list(cache.rglob("*.json"))) == 2 and not list(cache.rglob("*.tmp"))
+
+
+def test_the_command_writes_the_extract_form(tmp_path: Path) -> None:
+    zip_path = parsed_article(tmp_path)
+    links = tmp_path / "links.jsonl"
+    links.write_text(json.dumps({"article": "x1", "path": str(zip_path)}) + "\n")
+
+    def curator(taxon: str, value: str) -> dict[str, str]:  # The form of the delivered labels
+        return {
+            "verbatimScientificName": taxon,
+            "verbatimTraitName": "FA - forearm length",
+            "verbatimTraitValue": value,
+        }
+
+    lines = [
+        {
+            "run": "s1",
+            "fold": 0,
+            "article": "x1",
+            "records": [curator("Myotis ater", "40.1"), curator("Myotis alba", "77.7")],
+        }
+    ]
+    predictions = tmp_path / "p.jsonl"
+    predictions.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    out = tmp_path / "extract.jsonl"
+    args = [
+        "--predictions",
+        str(predictions),
+        "--runs",
+        "s1",
+        "--min-votes",
+        "1",
+        "--name",
+        "x",
+        "--out",
+        str(out),
+    ]
+    main([*args, "--extract-form", "--links", str(links)])
+    [item] = [json.loads(line) for line in out.read_text().splitlines()]
+    [record] = item["records"]  # 77.7 has no place in the article
+    assert (record["verbatimScientificName"], record["verbatimTraitName"], record["scientificName"]) == (
+        "Myotis ater",
+        "FA",
+        "Myotis ater",
+    )
