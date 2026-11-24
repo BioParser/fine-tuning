@@ -1,0 +1,79 @@
+"""Collect the test predictions of cross-validation runs (scripts/cv_fold.sh) into one predictions file.
+
+    uv run python scripts/collect_cv.py b4_s3407 b9_s3407 [--out outputs/cv5/predictions.jsonl]
+
+The file has one line for each run, fold and article (also an article without records):
+{"run", "fold", "article", "records"}, as bioparser-map-score --predictions and bioparser-ensemble
+read it. The records are the rows of the model output (rowformat.parse_model_text) in the columns
+of schema.MODEL_COLUMNS. Only the runs with the predictions of all the test blocks of all 5 folds are
+written; the lines of the other runs in the file stay.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from collections import defaultdict
+from pathlib import Path
+
+from bioparser_ft.rowformat import parse_model_text
+from bioparser_ft.schema import MODEL_COLUMNS
+
+FOLDS = 5
+
+
+def run_lines(run: str, data: str, runs_dir: Path, data_dir: Path) -> list[dict[str, object]] | None:
+    """The lines of one run, or None if a fold is not complete."""
+    lines: list[dict[str, object]] = []
+    for k in range(FOLDS):
+        test = data_dir / f"{data}_f{k}" / "test.jsonl"
+        preds = runs_dir / f"{run}_f{k}" / "preds_test.jsonl"
+        block_article = {}
+        with test.open(encoding="utf-8") as fh:
+            for line in fh:
+                item = json.loads(line)
+                block_article[item["id"]] = item["article_id"]
+        if not preds.is_file():
+            print(f"{run} f{k}: no predictions")
+            return None
+        with preds.open(encoding="utf-8") as fh:
+            done = [json.loads(line) for line in fh]
+        if {p["id"] for p in done} != set(block_article):
+            print(f"{run} f{k}: {len(done)} of {len(block_article)} blocks")
+            return None
+        per_article: dict[str, list[dict[str, str]]] = defaultdict(list)
+        for p in done:
+            records = parse_model_text(p["output"], complete=p.get("complete", True)).records
+            per_article[block_article[p["id"]]] += [
+                {c: r[c] for c in MODEL_COLUMNS if r.get(c)} for r in records
+            ]
+        for article in sorted(set(block_article.values())):
+            lines.append({"run": run, "fold": k, "article": article, "records": per_article.get(article, [])})
+    return lines
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("runs", nargs="+", help="the RUN names of scripts/cv_fold.sh")
+    ap.add_argument("--out", type=Path, default=Path("outputs/cv5/predictions.jsonl"))
+    ap.add_argument("--runs-dir", type=Path, default=Path("outputs/cv5"))
+    ap.add_argument("--data-dir", type=Path, default=Path("data/cv5"))
+    ap.add_argument(
+        "--data", default="base", help="the dataset of the test blocks (all have the same test split)"
+    )
+    args = ap.parse_args()
+    new = {run: run_lines(run, args.data, args.runs_dir, args.data_dir) for run in args.runs}
+    kept = []
+    if args.out.is_file():
+        with args.out.open(encoding="utf-8") as fh:
+            kept = [line for line in fh if json.loads(line)["run"] not in {r for r, v in new.items() if v}]
+    with args.out.open("w", encoding="utf-8") as fh:
+        fh.writelines(kept)
+        for run, lines in new.items():
+            if lines:
+                fh.writelines(json.dumps(x, ensure_ascii=False) + "\n" for x in lines)
+                print(f"{run}: {len(lines)} article lines, {sum(len(x['records']) for x in lines)} records")  # type: ignore[arg-type]
+
+
+if __name__ == "__main__":
+    main()
