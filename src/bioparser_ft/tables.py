@@ -540,7 +540,7 @@ def is_value_text(text: str) -> bool:
 
 # The words of the name of a statistic in a label ("Mean ± SD", "x̄ (min-max)", "n"): such a label
 # tells the form of the values, not the trait
-_STATISTIC_WORDS = frozenset(
+STATISTIC_WORDS = frozenset(
     {"mean", "x", "average", "sd", "se", "sem", "std", "range", "min", "max", "minimum", "maximum"}
     | {"n", "cv", "median", "standard", "deviation", "error", "of", "the"}
 )
@@ -553,7 +553,7 @@ def qualifies_values(label: str) -> bool:
     if any(word in CANONICAL_VALUES[c] or word in CELL_CODES[c] for c in ("sex", "lifeStage")):
         return True
     tokens = re.findall(r"[^\W\d_]+", word.replace(".", ""))
-    return bool(tokens) and all(t in _STATISTIC_WORDS for t in tokens)
+    return bool(tokens) and all(t in STATISTIC_WORDS for t in tokens)
 
 
 def trait_label(mapping: TableMapping, table: Table, trait: TraitLine) -> str:

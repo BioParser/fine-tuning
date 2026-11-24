@@ -150,3 +150,23 @@ def test_extract_takes_the_definition_of_the_article_not_of_the_model() -> None:
     )
     [item] = article_items(doc, [[rec("FA - facial length", "40.1")]], min_votes=1)
     assert (item["record"]["verbatimTraitName"], item["record"]["traitName"]) == ("FA", "forearm length")
+
+
+def test_units_and_other_range_marks_are_not_labels() -> None:
+    units = table(
+        '<table><tr><td rowspan="2">Species</td><td>Body mass</td></tr><tr><td>kg min</td></tr>'
+        "<tr><td>A. latidens</td><td>0.12</td></tr></table>"
+    )
+    assert (
+        table_trait_name(rec("Body mass", "0.12", "A. latidens"), units, [(2, 1)], no_definitions)
+        == "Body mass"
+    )
+    ranges = table(
+        "<table><tr><td>Index</td><td>Item</td><td>C. tanakae</td><td>C. dong</td></tr>"
+        "<tr><td>PW1</td><td>Mean ± SD</td><td>6.10 ± 0.20</td><td>6.30 ± 0.20</td></tr>"
+        "<tr><td></td><td>Range</td><td>5.76~6.70</td><td>5.90~6.80</td></tr></table>"
+    )
+    pw1 = rec(
+        "PW1: breadth of palate", "6.30", "C. dong", measurementValue_min="5.90", measurementValue_max="6.80"
+    )
+    assert table_trait_name(pw1, ranges, [(1, 3), (2, 3)], no_definitions) == "PW1"

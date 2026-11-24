@@ -31,10 +31,16 @@ from .coverage import numbers_in
 from .document import Document, Table
 from .evidence import row_numbers
 from .maptask import defined_trait_name
-from .tables import is_value_text, plain_label, qualifies_values
+from .tables import STATISTIC_WORDS, is_value_text, plain_label, qualifies_values
 
 _SCRIPT_DIGITS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉", "01234567890123456789")
 _FOOTNOTE_MARK = re.compile(r"\^\S*")
+# A cell of numbers and their marks: "40.1", "1.63±0.06", "5.76~6.70", "12/15", "<0.05", "45 %"
+_NUMBERS_ONLY = re.compile(r"[\d\s.,;:±()\[\]–—−\-~～/<>=%+*]*\d[\d\s.,;:±()\[\]–—−\-~～/<>=%+*]*")
+# Units: a label of units and statistics ("kg min", "mm (mean)") tells the form of the values
+_UNIT_WORDS = frozenset(
+    {"mm", "cm", "m", "km", "g", "kg", "mg", "ml", "l", "hz", "khz", "ms", "s", "sec", "min"}
+)
 _CITATION = re.compile(r"\b(?:1[89]|20)\d\d\b|\bet al\b")
 # The forms of the delivered labels that add a definition to a label of the article
 _NAME_FORMS = (
@@ -69,8 +75,18 @@ def name_parts(name: str) -> list[str]:
 
 
 def _is_value(text: str) -> bool:
-    """A value cell, also with footnote marks ("1.63±0.06^A")."""
-    return is_value_text(_FOOTNOTE_MARK.sub("", text).strip())
+    """A value cell, also with footnote marks ("1.63±0.06^A") and other range marks ("5.76~6.70")."""
+    text = _FOOTNOTE_MARK.sub("", text).strip()
+    return is_value_text(text) or bool(_NUMBERS_ONLY.fullmatch(text))
+
+
+def _qualifies(label: str) -> bool:
+    """A label that tells the group or the form of the values, not the trait: a sex, a life stage, a
+    statistic (tables.qualifies_values), or units and statistics only ("kg min")."""
+    if qualifies_values(label):
+        return True
+    tokens = re.findall(r"[^\W\d_]+", label.casefold().replace(".", ""))
+    return bool(tokens) and all(t in _UNIT_WORDS or t in STATISTIC_WORDS for t in tokens)
 
 
 def _labels(texts: Iterable[str]) -> list[str]:
@@ -120,7 +136,7 @@ def value_cells(
 def _line_label(labels: Sequence[str]) -> str:
     """The label of a trait line (tables.trait_label): the last label that does not tell a group or a
     statistic ("♀♀", "Mean ± SD"), else the last label."""
-    names = [label for label in labels if not qualifies_values(label)]
+    names = [label for label in labels if not _qualifies(label)]
     return names[-1] if names else (labels[-1] if labels else "")
 
 
@@ -158,7 +174,7 @@ def table_trait_name(
         return (
             any(_key(label) in keys for label in labels),
             max(len(_words(label) & words) for label in labels),
-            any(not qualifies_values(label) for label in labels),
+            any(not _qualifies(label) for label in labels),
         )
 
     best = max(lines, key=fit)
@@ -175,7 +191,7 @@ def table_trait_name(
     taxon_in_row = any(_words(label) & taxon for labels in rows for label in labels)
     for labels in columns if columns and (taxon_in_row or not rows) else rows:
         plain = [label for label in labels if not _words(label) & taxon and not _CITATION.search(label)]
-        if any(not qualifies_values(label) for label in plain):
+        if any(not _qualifies(label) for label in plain):
             return _line_label(plain)
     return ""
 
