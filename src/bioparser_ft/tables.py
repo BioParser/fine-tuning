@@ -533,7 +533,7 @@ def check_mapping(mapping: TableMapping, table: Table) -> None:
 _VALUE_CHARS = frozenset("0123456789.,±()[]–—−-")
 
 
-def _is_value_text(text: str) -> bool:
+def is_value_text(text: str) -> bool:
     """True for the text of a value cell ("12.5", "40 ± 2 (38-42)"): digits and value marks only."""
     return any(c.isdigit() for c in text) and all(c in _VALUE_CHARS or c.isspace() for c in text)
 
@@ -575,7 +575,7 @@ def trait_label(mapping: TableMapping, table: Table, trait: TraitLine) -> str:
             texts = [table.text_at(r, index) for r in range(min(first, table.n_rows))]
         labels: list[str] = []
         for text in texts:
-            if _is_value_text(text.strip()):
+            if is_value_text(text.strip()):
                 if not labels and text.strip().isdigit():
                     continue
                 break  # A value: the header of the line ends before it

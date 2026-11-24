@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from bioparser_ft.mapdata import build_examples, main
-from bioparser_ft.maprun import silver_set
+from bioparser_ft.maprun import silver_scores_of_predictions, silver_set
 
 HTML = (
     "<table><tr><td></td><td>M. ater</td><td>M. nigra</td></tr>"
@@ -105,3 +105,27 @@ def test_the_silver_records_of_the_tables_with_a_target(tmp_path: Path) -> None:
         ("M. nigra", "GLS", "15.9"),
     ]
     assert silver_set(mappings, ["x1"], min_reproduced=1.1, links_path=links) == ({}, {})
+
+
+def test_the_block_model_against_the_silver_targets(tmp_path: Path) -> None:
+    links, _, mappings = write_inputs(tmp_path, MAPPING)
+
+    def rec(taxon: str, trait: str, value: str) -> dict[str, str]:
+        return {
+            "verbatimScientificName": taxon,
+            "verbatimTraitName": trait,
+            "verbatimTraitValue": value,
+            "verbatimTraitUnit": "mm",
+        }
+
+    # The form of the delivered labels: the abbreviation of the table with a definition
+    run = [
+        rec("M. ater", "FA - forearm length", "40.1"),
+        rec("M. nigra", "GLS - greatest length of skull", "15.9"),
+    ]
+    predictions = tmp_path / "predictions.jsonl"
+    predictions.write_text(json.dumps({"run": "r", "fold": 0, "article": "x1", "records": run}) + "\n")
+    scores, same = silver_scores_of_predictions(predictions, "r", mappings, links_path=links)
+    assert same == {"verbatimTraitName": 1.0, "traitName": 1.0}
+    tp, n_pred, n_gold = scores["x1"]["value"]
+    assert tp == n_pred > 0 and n_gold > n_pred  # All the values of the run are correct; two are missing

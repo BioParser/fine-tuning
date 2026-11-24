@@ -52,8 +52,12 @@ The production path for parsed articles: `bioparser-extract --articles A.zip B.z
 records for `bioparser-map-score --predictions`). Each adapter writes the records of each block (with the prompt,
 the block size and the format of its training, `bioparser_ft.json`). Then `ensemble.extract_article`
 keeps the values that two adapters give, keeps only the records with evidence in the article (the
-page, and the table cells or the sentence), adds `scientificName`, `traitName` and the warnings, and
-writes the ETS form. `bioparser-predict --markdown ARTICLE.md` gives the records of one adapter.
+page, and the table cells or the sentence), gives `verbatimTraitName` the label of the article at that
+place (`traitnames.py`), adds `scientificName`, `traitName` and the warnings, and writes the ETS
+form. The block model learned the trait names of the delivered labels ("HB - head and body
+length"), but the ETS form needs the label as the article writes it ("HB") and the name that the
+article defines for it ("head and body length"). The name of the model only selects the column or
+the row of the label; a definition that the model adds is not used. `bioparser-predict --markdown ARTICLE.md` gives the records of one adapter.
 `--augment-factor 2.0` of `bioparser-build-dataset` adds simulated training examples (`augment.py`).
 
 The rules of the output are in `docs/annotation.md`. Section 6 has the decisions of the client.
@@ -263,7 +267,10 @@ over the articles tells if the difference is larger than the noise.
   ranks and sources of the client rows do not have the form of the output (`docs/annotation.md`
   section 6), but their numbers, taxa and traits are correct.
 - `--silver outputs/mappings/mappings.jsonl` scores against the targets of `bioparser-induce` (the
-  words of the article), only on the tables with a target, with all the levels.
+  words of the article), only on the tables with a target, with all the levels. With `--predictions`
+  of the block model, the records first get the ETS form of `bioparser-extract` (the evidence, the
+  trait names and the derived fields), the gold articles are not used, and the output also gives the
+  part of the aligned records with the same `verbatimTraitName` and `traitName` as the target.
 
 ### The output
 

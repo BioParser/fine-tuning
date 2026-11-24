@@ -13,7 +13,13 @@ predictions of the v10 block model of plan v1 on the same articles
 Against the gold set (the ETS form), all the levels count, also for scientificName and traitName.
 The v10 block model does not write these two columns. Against the client rows, only the levels of
 evaluate.CLIENT_METRICS count: the numbers with their taxa and traits. --silver scores against the
-targets of bioparser-induce (the words of the article), only on the tables with a target.
+targets of bioparser-induce (the words of the article), only on the tables with a target. With
+--predictions of the block model, the records first get the ETS form of bioparser-extract (their
+evidence, traitnames.article_trait_names and maptask.derive_fields), and the gold articles are not
+used:
+
+    uv run bioparser-map-score --predictions outputs/baseline/v10_predictions.jsonl --name base \\
+        --silver outputs/mappings/mappings.jsonl
 """
 
 from __future__ import annotations
@@ -208,6 +214,46 @@ def silver_set(
     return records, tables
 
 
+def silver_scores_of_predictions(
+    predictions: Path, name: str, mappings: Path, links_path: Path = Path("outputs/evidence/links.jsonl")
+) -> tuple[dict[str, dict[str, Any]], dict[str, float]]:
+    """The scores of a run of the block model (a predictions file) against the silver targets, in the
+    ETS form of bioparser-extract: the records with their evidence in a table with a target, with
+    the trait names of the article (traitnames.article_trait_names) and the derived fields. The gold
+    articles are not used. Also gives the part of the aligned records with the same verbatimTraitName
+    and traitName as the target."""
+    from .analysis import align_rows
+    from .evaluate import ETS_SCORED_COLUMNS, _field, score_document
+    from .evidence import index_document, link_records
+    from .maptask import article_text, derive_fields
+    from .traitnames import article_trait_names
+
+    runs = {a: r for a, r in baseline_records(predictions, name).items() if a not in GOLD_ARTICLES}
+    silver, tables = silver_set(mappings, runs, links_path=links_path)
+    paths = article_paths(links_path)
+    scores: dict[str, dict[str, Any]] = {}
+    same = dict.fromkeys(("verbatimTraitName", "traitName"), 0)
+    pairs = 0
+    for article, want in sorted(silver.items()):
+        doc = load_document(paths[article], key=article)
+        records = runs[article]
+        items: list[dict[str, Any]] = [
+            {"record": dict(r), "table": e.table, "cells": e.cells, "text": e.quote}
+            for r, e in zip(records, link_records(records, index_document(doc)), strict=True)
+            if e.kind == "table" and e.table in tables[article]
+        ]
+        text = article_text(doc)
+        article_trait_names(items, doc, text)
+        derive_fields(items, text)
+        got = [item["record"] for item in items]
+        scores[article] = score_document(got, want, ETS_SCORED_COLUMNS)
+        for i, j in align_rows(got, want):
+            pairs += 1
+            for column in same:
+                same[column] += _field(got[i], column) == _field(want[j], column)
+    return scores, {column: n / pairs if pairs else 0.0 for column, n in same.items()}
+
+
 def score_main(argv: Sequence[str] | None = None) -> None:
     from .analysis import INTERVAL_METRICS, format_comparison, paired_bootstrap
     from .evaluate import (
@@ -246,11 +292,26 @@ def score_main(argv: Sequence[str] | None = None) -> None:
         type=Path,
         default=None,
         help="score against the targets of bioparser-induce (for example outputs/mappings/mappings.jsonl),"
-        " only on the tables with a target, without the block model",
+        " only on the tables with a target, without the baseline; with --predictions, in the ETS form of"
+        " bioparser-extract and without the gold articles",
     )
     args = ap.parse_args(argv)
-    if args.predictions is not None and (not args.name or args.silver is not None):
-        ap.error("--predictions needs --name, and it has no tables for --silver")
+    if args.predictions is not None and not args.name:
+        ap.error("--predictions needs --name")
+    if args.silver is not None and args.predictions is not None:
+        scores, same = silver_scores_of_predictions(args.predictions, args.name, args.silver)
+        if not scores:
+            raise SystemExit("no article of the run has a table with a target")
+        summary = aggregate(list(scores.values()))
+        print(
+            f"{len(scores)} articles (without the gold articles) of the run {args.name!r} against the targets"
+        )
+        print(format_summary(summary))
+        print(format_summary(summary, INTERVAL_METRICS))
+        print(
+            "aligned records, the same as the target: " + ", ".join(f"{c} {v:.3f}" for c, v in same.items())
+        )
+        return
     if args.silver is not None:
         run_articles = [p.stem for p in args.run.glob("*.json") if p.stem != "run"]
         silver, silver_tables = silver_set(args.silver, run_articles)
