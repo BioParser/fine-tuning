@@ -15,6 +15,9 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 run=$1 data=${2:-base} folds=${3:-0 1 2 3 4}
+for k in $folds; do
+  [ -f "data/cv5/${data}_f$k/test.jsonl" ] || { echo "no data/cv5/${data}_f$k/test.jsonl (DATA is the second argument)" >&2; exit 2; }
+done
 note() { echo "$(date -Is) $* (GPU ${CUDA_VISIBLE_DEVICES:-all})" >> outputs/cv5/progress.txt; }
 for k in $folds; do
   src=outputs/cv5/${run}_f$k

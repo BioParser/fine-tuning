@@ -227,3 +227,56 @@ The differences are inside the vLLM noise (the same E0 adapter: 0.483 and 0.508)
 decision toward NO_RECORDS (the fitted threshold 0.36 -> 0.69 -> 0.88; the training set has the empty
 blocks and the blocks with records; the cause is not measured). The calibrated decision corrects it.
 **Not continued**: no gain on the client rows, and one fold costs 2.2 hours of both GPUs.
+
+**The decision threshold: a logistic fit (commit `4e31c15`).** The first rule (the threshold with the
+most right decisions on the training blocks, the middle one of the ties) is not stable: on E0 4B fold 0
+two separate ranges, (0.345, 0.373) and (0.615, 0.644), have about the same accuracy, so a small change
+of the probabilities (vLLM noise) moves the threshold from 0.36 (two runs) to 0.63 (a third run). Block
+171#2 (101 target lines, P("no") 0.617) changes side with it: greedy fold 0 numbers 0.508 against 0.544.
+`decision.platt_threshold` fits P(no records) on logit P("no") with all the training blocks (Platt
+scaling, with Platt's targets). On the probes of E0 4B s3407: fold 0 0.43 (floor: 0.5), fold 1 0.43
+(0.5), fold 3 0.979 (first rule 0.970), fold 4 0.990 (0.987). On the test blocks it keeps more blocks
+with records (fold 3: 27 of 32 against 25; fold 4: 38 of 38 against 37) and as many empty blocks (23 of
+23; 12 of 14). bioparser-calibrate keeps the probe in the adapter ("probe"), so a later rule needs no
+GPU. The runs before 2026-11-25 06:20 used the first rule.
+
+**Selection from several outputs (MBR; commit `3f0c0e2`).** For each block with records, the greedy
+output and 8 samples (vLLM); `selection.mbr_index` selects the output with the highest summed agreement
+with the others (agreement = the GRPO reward with the other output as the target); the vote keeps the
+values that k of the 9 outputs give. All variants of a row come from one samples file (the same engine
+state). E0 4B s3407, fold 0 (15 articles), numbers / value_lenient against the greedy output of the file:
+
+| Fold 0 | T 0.7 | T 1.0, min_p 0.2 |
+|---|---|---|
+| greedy | 0.544 / 0.408 | 0.549 / 0.412 |
+| one sample | -0.194 / -0.157 | -0.077 / -0.063 |
+| MBR (greedy and 8 samples) | +0.020 / +0.014 | **+0.058 [+0.008, +0.116] / +0.042 [-0.001, +0.085]**, articles 5:0 |
+| MBR (8 samples) | +0.053 / -0.036 | +0.052 / +0.031 |
+| vote, 2 of 9 | +0.016 / -0.008 | -0.004 / -0.017 |
+| vote, 3 of 9 | +0.045 / +0.013 | +0.054 / +0.023 |
+| vote, 5 of 9 | -0.013 / -0.011 | +0.005 / -0.009 |
+
+Without min_p a sample stops early (660 records against 915 of greedy): a small P(end) at each line end
+is never the greedy choice, but over 100 lines a sample takes it once. min_p 0.2 (no token under 0.2
+times the most probable token) removes these tails and keeps the real near ties.
+
+The same settings again with the Platt threshold (run `sq`; fold 0 threshold 0.5, so 3 blocks fewer
+with records than in the run above): fold 0 MBR -0.010 / -0.030, vote 3 of 9 +0.028 / -0.001. MBR is
+not stable on fold 0: it loses where most candidates have the ditto collapse (below; 012#2: 5 of 9
+candidates with one taxon, F1 0.00-0.08 against the block target; the others 0.28-0.48). Fold 4 (17
+articles): MBR +0.087 [-0.007, +0.245] / +0.081 [+0.007, +0.202] (articles 8:1); vote 3 of 9 +0.100
+[+0.030, +0.257] (articles 14:2) / +0.058 [+0.010, +0.197]. Folds 0 and 4 (32 articles), vote 3 of 9
+against greedy: **numbers 0.573 -> 0.656, +0.083 [+0.032, +0.172], articles 20:5 (p 0.004);
+value_lenient 0.498 -> 0.543, +0.045 [+0.008, +0.121]**; silver value +0.121 [+0.019, +0.289]. k = 3 was
+chosen on fold 0 before fold 4; folds 1-3 are the check (running). The cost: 8 samples for each block
+with records (fold 4: 55 minutes on the server against about 10 for greedy).
+
+**The ditto collapse.** In 25 of 174 test blocks with two or more taxa (both seeds), the output has one
+taxon for all its rows: after the first line the model writes the ditto `taxon="` (the value of the
+line above) on each line. Examples: 053 (blocks with 150-200 taxa and separate Genus and Species
+columns; the values are right, the taxon is the first one for all rows; 053 has 25% of all the client
+rows), 012 seed 3407 (239 rows of "Uropsilus fansipanensis"), 145, 088, 013, 026. Without the taxon key
+the numbers F1 is about 0.10 higher (0.575 -> 0.687 and 0.604 -> 0.703 as the mean of the articles), so
+the taxon is a large part of the errors. Test (running): the ditto token (`="`, one token) forbidden at
+the decoding (`vllm_predict.py --no-ditto`, logit bias -100); if it helps, targets without the taxon
+ditto are the training fix.
