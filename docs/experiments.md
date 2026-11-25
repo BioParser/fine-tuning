@@ -423,10 +423,27 @@ value_lenient 0.625. The 4B union of plan v4: 0.728 / 0.558 (-0.047 [-0.086, +0.
 gains, so the next step (approved by the user) is the 6 models of B1, each with the sample vote, on
 CV5-nogold (`outputs/cv5/overnight_gpu.sh`, `outputs/cv5/eval_b1s.sh`; the rules are in its header).
 
-**No untrained score yet.** The block model was never scored without fine-tuning (the zero-shot test of
-plan v2 was the mapping task, and it had a prompt fault). The untrained 4B and 9B run on CV with the
-prompts of the trained runs (`vllm_predict.py --no-adapter`, commit `baf5550`; greedy, no decision
-threshold).
+**The untrained baseline (2026-11-25).** The block model was never scored without fine-tuning before (the
+zero-shot test of plan v2 was the mapping task, and it had a prompt fault). The untrained models run on CV
+with the prompts of the trained runs (`vllm_predict.py --no-adapter`, commit `baf5550`; greedy, no
+decision threshold; `outputs/cv5/untrained<size>_f<k>`). The untrained 9B does not write the layout of the
+prompt ("One line per record ... separate the fields with one TAB"): it writes one field on each line
+(106,003 field lines, no TAB in 202 blocks; 51 blocks "no records", 34 blocks stop at the token limit).
+The parser reads each line as one record, so all its scores are 0. For the record, a copy with the field
+lines of each record put on one line (`outputs/cv5/untrained_repair.py`; `untrained9bfix`) measures the
+content apart from the layout. Raw names, 89 articles (silver: 57):
+
+| System | numbers | value_lenient | silver value | silver cell | silver record_lenient |
+|---|---|---|---|---|---|
+| untrained 9B, as delivered | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 |
+| untrained 9B, layout repaired | 0.246 | 0.184 | 0.206 | 0.248 | 0.019 |
+| E0 9B s3407, greedy | 0.640 | 0.464 | 0.684 | 0.665 | 0.114 |
+| E0 9B s3407, vote 4 of 9 | 0.694 | 0.499 | 0.736 | 0.714 | 0.122 |
+
+Fine-tuning against the repaired untrained 9B: numbers +0.393 [+0.297, +0.512] (articles 71:7),
+value_lenient +0.280 [+0.193, +0.364] (64:6), silver cell +0.417 [+0.296, +0.537] (greedy); with the
+sample vote +0.448 [+0.361, +0.549] / +0.315 [+0.222, +0.396] (`outputs/cv5/cmp_untrained/`). The
+untrained 4B runs overnight (eval_b1s.sh).
 
 **The final vote in the delivered form (2026-11-25 22:47; `outputs/cv5/eval_final_x.sh`, the rules were
 fixed before the run).** All the systems in `--extract-form` (the records of bioparser-extract: the vote,
