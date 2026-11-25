@@ -8,20 +8,69 @@ of the numbers F1 and the value_lenient F1 of their rows. MBR needs no labels, s
 inference.
 
 The vote of the outputs (ensemble.vote_values) is the other selection: it keeps only the values that
-a minimum number of outputs give.
+a minimum number of outputs give. The kept record has the other fields of the first output with the
+value; with context=True each context field (CONTEXT_COLUMNS) is the value of most of the records of
+the outputs with the same taxon, trait and value (vote_context). The outputs agree much less on the
+context than on the values (E0 4B, the facts with 4 or more votes: locality different in 82%, life
+stage 65%, sex 43%).
 """
 
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from itertools import combinations
 
 from .ensemble import vote_values
-from .evaluate import aggregate, score_document
+from .evaluate import TRAIT, _field, _norm, _taxon, aggregate, score_document
 from .rowformat import parse_model_text, to_model_text
 from .schema import NO_RECORDS
 
 Records = Sequence[Mapping[str, str]]
+
+# The fields of a record that vote_context votes on (not the taxon, the trait and the values: they
+# define the record)
+CONTEXT_COLUMNS = (
+    "verbatimTraitUnit",
+    "statisticalMethod",
+    "sex",
+    "lifeStage",
+    "verbatimLocality",
+    "associatedReferences",
+)
+_MAIN_VALUES = ("verbatimTraitValue", "measurementValue_min", "measurementValue_max")
+
+
+def _signature(record: Mapping[str, str]) -> tuple[str, str, str]:
+    """The taxon, the trait and the first main value of a record."""
+    value = next((v for c in _MAIN_VALUES if (v := _field(record, c))), "")
+    return _taxon(record), _norm(record.get(TRAIT, "")), value
+
+
+def vote_context(kept: Sequence[Mapping[str, str]], outputs: Sequence[Records]) -> list[dict[str, str]]:
+    """The kept records, each context field (CONTEXT_COLUMNS) set to the value of most of the records
+    of the outputs with the same taxon, trait and first main value (a tie keeps the value of the
+    record; an empty field counts as a value)."""
+    pool: dict[tuple[str, str, str], list[Mapping[str, str]]] = defaultdict(list)
+    for output in outputs:
+        for record in output:
+            pool[_signature(record)].append(record)
+    result = []
+    for record in kept:
+        new = dict(record)
+        same = pool.get(_signature(record), [])
+        for column in CONTEXT_COLUMNS:
+            counts = Counter(r.get(column, "") for r in same)
+            if not counts:
+                continue
+            best, n = counts.most_common(1)[0]
+            if n > counts[record.get(column, "")]:
+                if best:
+                    new[column] = best
+                else:
+                    new.pop(column, None)
+        result.append(new)
+    return result
 
 
 def agreement(a: Records, b: Records) -> float:
@@ -52,17 +101,21 @@ def mbr_index(candidates: Sequence[Records], complete: Sequence[bool] | None = N
     return max(allowed or range(len(candidates)), key=lambda i: (totals[i], -i))
 
 
-def select_text(texts: Sequence[str], complete: Sequence[bool], method: str, min_votes: int = 0) -> str:
+def select_text(
+    texts: Sequence[str], complete: Sequence[bool], method: str, min_votes: int = 0, *, context: bool = False
+) -> str:
     """The output text that a selection method gives for the outputs of one block.
 
     method "mbr": the text of mbr_index. method "vote": the rows with the values that min_votes of
     the outputs give (ensemble.vote_values), written again with rowformat.to_model_text; NO_RECORDS
-    if no value has the votes.
+    if no value has the votes. context: also the vote of the context fields (vote_context).
     """
     parsed = [parse_model_text(t, complete=c).records for t, c in zip(texts, complete, strict=True)]
     if method == "mbr":
         return texts[mbr_index(parsed, complete)]
     if method == "vote":
         kept = vote_values(parsed, min_votes)
+        if context:
+            kept = vote_context(kept, parsed)
         return to_model_text(kept) if kept else NO_RECORDS
     raise ValueError(f"unknown method {method!r}")

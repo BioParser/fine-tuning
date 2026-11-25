@@ -341,3 +341,11 @@ block with records, about 5 times the server time of greedy.
 
 E0 9B s3407 greedy on all 5 folds (same settings): numbers 0.641 against 0.636 of the 4B (+0.004
 [-0.049, +0.087], 36:31), value_lenient 0.463 against 0.481 (-0.017 [-0.078, +0.036]).
+
+**The vote of the context fields (`selection.vote_context`, `select_samples.py --context`).** In the
+facts with 4 or more of 9 votes, the outputs often have other context fields (E0 4B s3407: locality
+82%, life stage 65%, reference 46%, sex 43% of the facts). With context, each kept record takes the
+field of most records of the outputs with the same taxon, trait and value. All folds, against vote 4
+of 9: client record_lenient +0.004 [+0.000, +0.011] (6:1), cell -0.000; silver record_lenient +0.005
+[+0.000, +0.015], cell +0.003 [+0.000, +0.006] (15:6, p 0.078); the value levels do not change. Below
+the bar of the protocol: **not accepted** (an option, off by default).

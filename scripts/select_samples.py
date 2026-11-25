@@ -42,6 +42,11 @@ def main() -> None:
     )
     ap.add_argument("--min-share", type=float, help="method vote: the votes as a part of the outputs")
     ap.add_argument(
+        "--context",
+        action="store_true",
+        help="method vote: also the vote of the context fields (vote_context)",
+    )
+    ap.add_argument(
         "--without-greedy", action="store_true", help="select only from the outputs with a temperature"
     )
     ap.add_argument(
@@ -75,7 +80,7 @@ def main() -> None:
             votes = 0
             if args.method == "vote":
                 votes = args.min_votes or max(1, round(args.min_share * len(texts)))
-            text = select_text(texts, complete, args.method, votes)
+            text = select_text(texts, complete, args.method, votes, context=args.context)
             index = texts.index(text) if text in texts else -1
         lines.append(
             {

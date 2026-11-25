@@ -57,3 +57,21 @@ def test_select_text() -> None:
     assert select_text([to_model_text(A), to_model_text(C)], [True, True], "vote", min_votes=2) == NO_RECORDS
     with pytest.raises(ValueError):
         select_text(texts, [True] * 3, "best")
+
+
+def test_vote_context_takes_the_field_of_most_outputs() -> None:
+    from bioparser_ft.selection import vote_context
+
+    def r(sex: str) -> dict[str, str]:
+        return {**rec("Myotis alpha", "FA", "40.1"), "sex": sex}
+
+    kept = [r("Male")]
+    outputs = [[r("Male")], [r("Female")], [r("Female")]]
+    assert vote_context(kept, outputs)[0]["sex"] == "Female"
+    # A tie keeps the value of the record; other taxa do not count
+    assert vote_context(kept, [[r("Male")], [r("Female")]])[0]["sex"] == "Male"
+    other = [{**rec("Myotis beta", "FA", "40.1"), "sex": "Female"}]
+    assert vote_context(kept, [[r("Male")], other, other])[0]["sex"] == "Male"
+    # An empty field counts as a value
+    plain = rec("Myotis alpha", "FA", "40.1")
+    assert "sex" not in vote_context(kept, [[r("Male")], [plain], [plain]])[0]
