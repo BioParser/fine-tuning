@@ -349,3 +349,20 @@ field of most records of the outputs with the same taxon, trait and value. All f
 of 9: client record_lenient +0.004 [+0.000, +0.011] (6:1), cell -0.000; silver record_lenient +0.005
 [+0.000, +0.015], cell +0.003 [+0.000, +0.006] (15:6, p 0.078); the value levels do not change. Below
 the bar of the protocol: **not accepted** (an option, off by default).
+
+**Two members with the sample vote (E0 4B s3407 and s3408, all folds; `outputs/cv5/eval_members.sh`).**
+s3408: greedy 0.626 / 0.482 -> vote 4 of 9 0.680 / 0.515 (+0.054 [+0.022, +0.079] / +0.034 [-0.001,
++0.060]). The vote of the two members (each with its sample vote), numbers / value_lenient:
+
+| System | numbers | value_lenient |
+|---|---|---|
+| one member (mean of s3407 and s3408) | 0.694 | 0.524 |
+| **1 of 2, with evidence (the union)** | **0.711** (+0.017 [-0.002, +0.035], 44:31) | **0.530** (+0.006 [-0.004, +0.018]) |
+| 2 of 2, with evidence | 0.695 | 0.524 |
+| pooled block vote, 8 of 18 outputs | 0.693 | 0.518 |
+| one member, greedy (mean of the seeds) | 0.631 | 0.481 |
+
+The union against greedy: +0.080 [+0.045, +0.106] (54:19) / +0.049 [+0.020, +0.069] (45:21); silver
+levels as one member (cell -0.008 [-0.022, +0.004]). A second member adds little to the sample vote, but
+the union is not worse than the better seed (+0.003 / -0.003), so it is the choice for the finals: two
+members, each with the vote of 9 outputs, then `bioparser-extract --min-votes 1` (evidence, names).
