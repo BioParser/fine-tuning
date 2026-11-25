@@ -54,7 +54,8 @@ def test_the_client_of_the_server() -> None:
             self.send_response(200)
             self.end_headers()
             if self.path == "/v1/models":
-                self.wfile.write(json.dumps({"data": [{"id": "base"}, {"id": "old"}]}).encode())
+                models = [{"id": "base", "parent": None}, {"id": "old", "parent": "base"}]
+                self.wfile.write(json.dumps({"data": models}).encode())
 
         def do_POST(self) -> None:
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -80,8 +81,10 @@ def test_the_client_of_the_server() -> None:
         samples = server.sample("step1", [5, 6], 2, temperature=0.8, max_tokens=100, seed=1)
         server.unload_adapter("sft")
         server.load_adapter("old", HOST_ROOT / "outputs" / "x" / "old")  # Loaded before: unload, load
+        base = server.base_model()
     finally:
         httpd.shutdown()
+    assert base == "base"
     assert samples == [Sample("no records", [1, 2], cut=False), Sample("cut", [3], cut=True)]
     assert calls[0] == (
         "/v1/load_lora_adapter",

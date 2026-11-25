@@ -11,7 +11,9 @@
 # on one GPU with 3 epochs; the options change it (the last value of an option counts).
 # After the training, bioparser-calibrate writes the decision threshold into the adapter (CALIBRATE=0
 # skips it). Outputs: outputs/cv5/<RUN>_f<FOLD>/ (lora_adapter, preds_test.jsonl), the log
-# outputs/cv5/<RUN>_f<FOLD>.log, and a line in outputs/cv5/progress.txt.
+# outputs/cv5/<RUN>_f<FOLD>.log, and a line in outputs/cv5/progress.txt. PREDICT=0 skips the
+# predictions (for the runs that get their outputs from the vLLM server: scripts/vllm_predict.py
+# --calibrate-on, which also calibrates, so use it with CALIBRATE=0).
 set -u
 cd "$(dirname "$0")/.." || exit 1
 run=$1 data=$2 fold=$3
@@ -38,7 +40,8 @@ if [ "${CALIBRATE:-1}" = 1 ] && ! grep -q '"method": "platt"' "$out/lora_adapter
     exit 1
   fi
 fi
-if [ ! -s "$out/preds_test.jsonl" ] || [ "$(wc -l < "$out/preds_test.jsonl")" -lt "$(wc -l < "$d/test.jsonl")" ]; then
+if [ "${PREDICT:-1}" = 1 ] && { [ ! -s "$out/preds_test.jsonl" ] ||
+    [ "$(wc -l < "$out/preds_test.jsonl")" -lt "$(wc -l < "$d/test.jsonl")" ]; }; then
   if ! HF_HUB_OFFLINE=1 uv run --offline bioparser-predict --model "$out/lora_adapter" --dataset "$d/test.jsonl" \
       --max-new-tokens 20000 --out "$out/preds_test.jsonl" >> "$log" 2>&1; then
     note "FAILED predict $run f$fold"

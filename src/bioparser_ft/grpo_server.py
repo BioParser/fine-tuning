@@ -84,10 +84,21 @@ class VllmServer:
         """The path of a file of the project in the container of the server."""
         return f"{self.container_root}/{path.resolve().relative_to(HOST_ROOT)}"
 
+    def _model_list(self) -> list[dict[str, Any]]:
+        with urllib.request.urlopen(self.url + "/v1/models", timeout=60) as response:
+            return list(json.loads(response.read())["data"])
+
     def models(self) -> list[str]:
         """The names of the models on the server: the base model and the loaded adapters."""
-        with urllib.request.urlopen(self.url + "/v1/models", timeout=60) as response:
-            return [m["id"] for m in json.loads(response.read())["data"]]
+        return [m["id"] for m in self._model_list()]
+
+    def base_model(self) -> str:
+        """The name of the base model of the server: the model without a parent (an adapter has the
+        base model as its parent). For the outputs of the model without fine-tuning."""
+        bases = [str(m["id"]) for m in self._model_list() if not m.get("parent")]
+        if len(bases) != 1:
+            raise RuntimeError(f"{self.url}: not one base model: {bases}")
+        return bases[0]
 
     def load_adapter(self, name: str, path: Path) -> None:
         """Load an adapter under a name. A name that is already loaded (for example by a client that

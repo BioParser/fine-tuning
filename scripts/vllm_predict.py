@@ -12,6 +12,10 @@ for most blocks (scripts/vllm_check.py: 21 of 28 blocks; the others go apart aft
 server has no loop stop, so the script cuts an output at the first line where infer.is_looping is
 True (the loop stop of the Hugging Face inference) and marks it as not complete. Use the same engine
 for the runs of a comparison.
+
+--no-adapter sends the requests to the base model of the server (the model without fine-tuning, as a
+baseline); --adapter then gives only the processor (the tokenizer and the chat template of the
+training), so the prompts are those of the adapters.
 """
 
 from __future__ import annotations
@@ -40,6 +44,11 @@ def main() -> None:
     ap.add_argument("--server", default="http://127.0.0.1:8001")
     ap.add_argument("--adapter", type=Path, required=True)
     ap.add_argument("--name", help="the adapter name on the server (default: the run folder)")
+    ap.add_argument(
+        "--no-adapter",
+        action="store_true",
+        help="the base model of the server without an adapter; --adapter gives only the processor",
+    )
     ap.add_argument("--dataset", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--max-tokens", type=int, default=20000)
@@ -86,8 +95,11 @@ def main() -> None:
     tok = text_tokenizer(processor)
     server = VllmServer(args.server, timeout=args.timeout)
     server.wait()
-    name = args.name or args.adapter.resolve().parent.name
-    server.load_adapter(name, args.adapter)
+    if args.no_adapter:
+        name = server.base_model()
+    else:
+        name = args.name or args.adapter.resolve().parent.name
+        server.load_adapter(name, args.adapter)
     with args.dataset.open(encoding="utf-8") as fh:
         rows = [json.loads(line) for line in fh]
     prompts = [
@@ -216,7 +228,8 @@ def main() -> None:
             for future in as_completed(futures):
                 write(futures[future], *future.result())
     finally:
-        server.unload_adapter(name)
+        if not args.no_adapter:
+            server.unload_adapter(name)
     with args.out.open(encoding="utf-8") as fh:
         lines = [json.loads(line) for line in fh if line.strip()]
     empty = sum(x["output"].strip() == NO_RECORDS for x in lines)
