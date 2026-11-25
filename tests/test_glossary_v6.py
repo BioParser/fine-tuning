@@ -138,3 +138,31 @@ def test_ditto_only_for_long_text_but_read_in_all_text_columns() -> None:
     old = f"taxon=Myotis ater\tunit=mm\tvalue=37.4\ntaxon={DITTO}\tunit={DITTO}\tvalue=38.1"
     assert [r["verbatimTraitUnit"] for r in parse_model_text(old).records] == ["mm", "mm"]
     assert parse_model_text(to_model_text(rows)).records[1]["sex"] == "Male"
+
+
+def test_keyed_taxon_writes_the_taxon_on_each_line() -> None:
+    import pytest
+
+    from bioparser_ft.schema import ditto_columns, system_prompt
+
+    rows = [
+        {"verbatimScientificName": "Trichosurus caninus", "taxonRank": "Species", "verbatimTraitName": "Body mass",
+         "verbatimTraitUnit": "kg", "measurementValue_min": "2.5"},
+        {"verbatimScientificName": "Trichosurus caninus", "taxonRank": "Species", "verbatimTraitName": "Body mass",
+         "verbatimTraitUnit": "kg", "measurementValue_min": "1.2"},
+    ]  # fmt: skip
+    second = to_model_text(rows, "keyed_taxon").split("\n")[1]
+    assert "taxon=Trichosurus caninus" in second and f"trait={DITTO}" in second
+    assert (
+        parse_model_text(to_model_text(rows, "keyed_taxon")).records
+        == parse_model_text(to_model_text(rows)).records
+    )
+    assert ditto_columns("keyed_taxon") == tuple(c for c in DITTO_COLUMNS if c != "verbatimScientificName")
+    assert ditto_columns("json") == ()
+    with pytest.raises(ValueError):
+        ditto_columns("tsv")
+    # The prompt of keyed stays the same; keyed_taxon leaves taxon out of the DITTO rule
+    assert "When taxon, trait, by, locality, source has the same value" in system_prompt(
+        output_format="keyed"
+    )
+    assert "When trait, by, locality, source has the same value" in system_prompt(output_format="keyed_taxon")

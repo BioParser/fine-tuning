@@ -28,6 +28,7 @@ from bioparser_ft.chat import render_prompt, text_tokenizer
 from bioparser_ft.decision import calibrated_threshold
 from bioparser_ft.grpo_server import Sample, VllmServer
 from bioparser_ft.infer import LOOP_WINDOW, is_looping
+from bioparser_ft.rowformat import DITTO
 from bioparser_ft.schema import NO_RECORDS
 
 
@@ -67,6 +68,11 @@ def main() -> None:
         "--prefix",
         default="",
         help='the start of each answer (for example "ref="); the model writes the rest',
+    )
+    ap.add_argument(
+        "--no-ditto",
+        action="store_true",
+        help='forbid the ditto token ("="": the value of the line above), so each line has all its values',
     )
     ap.add_argument("--samples", type=int, default=0, help="the outputs with a temperature for each block")
     ap.add_argument("--temperature", type=float, default=0.7)
@@ -108,6 +114,12 @@ def main() -> None:
     threshold: float | None = None
     p_no: list[float | None] = [None] * len(rows)
     ref = tok("ref=", add_special_tokens=False)["input_ids"]
+    bias: dict[int, float] | None = None
+    if args.no_ditto:
+        ditto = tok(f"taxon={DITTO}", add_special_tokens=False)["input_ids"][-1]
+        if tok.decode([ditto]) != f"={DITTO}":
+            raise SystemExit(f"the ditto is not one token: {tok.decode([ditto])!r}")
+        bias = {ditto: -100.0}
 
     def greedy(i: int) -> tuple[Sample, float, list[Sample]]:
         """The greedy output of block i, its time, and the outputs of --samples (none for a block
@@ -120,7 +132,9 @@ def main() -> None:
                 return Sample(NO_RECORDS, [], cut=False), time.perf_counter() - start, []
             prompt, prefix = prompt + ref, "ref="
         budget = min(args.max_tokens, args.max_seq_length - len(prompt))
-        sample = server.sample(name, prompt, 1, temperature=0.0, max_tokens=budget, seed=0)[0]
+        sample = server.sample(name, prompt, 1, temperature=0.0, max_tokens=budget, seed=0, logit_bias=bias)[
+            0
+        ]
         seconds = time.perf_counter() - start
         others: list[Sample] = []
         if args.samples and (threshold is not None or sample.text.strip() != NO_RECORDS):
@@ -134,6 +148,7 @@ def main() -> None:
                     max_tokens=budget,
                     seed=1 + i,
                     min_p=args.min_p,
+                    logit_bias=bias,
                 )
             ]
         return Sample(prefix + sample.text, sample.tokens, sample.cut), seconds, others

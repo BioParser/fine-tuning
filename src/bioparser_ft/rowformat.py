@@ -15,6 +15,7 @@ Rules (schema.OUTPUT_KEYS gives the keys, in the order of MODEL_COLUMNS):
 
 * A field that is not written is empty.
 * In the long text columns (schema.DITTO_COLUMNS), the value DITTO means "the value of the line above".
+  The format keyed_taxon writes the taxon in full on each line (schema.ditto_columns).
   The parser also reads DITTO in the other text columns (schema.DITTO_READ_COLUMNS), for old models.
 * The citation (ref) is written on the first line only. The parser copies it to the other lines.
 * A block without measurements is the line NO_RECORDS.
@@ -36,13 +37,13 @@ from collections.abc import Mapping, Sequence
 from .schema import (
     DEFAULT_FORMAT,
     DITTO,
-    DITTO_COLUMNS,
     DITTO_READ_COLUMNS,
     DOCUMENT_COLUMNS,
     MODEL_COLUMNS,
     NO_RECORDS,
     OUTPUT_FORMATS,
     OUTPUT_KEYS,
+    ditto_columns,
 )
 from .tsv import MAX_WARNINGS, REPETITION_WARN_RUN, ParsedTsv, Record, normalize_cell
 
@@ -59,6 +60,7 @@ def to_model_text(records: Sequence[Mapping[str, str]], output_format: str = DEF
         return NO_RECORDS
     if output_format == "json":
         return _to_json_lines(records)
+    ditto = ditto_columns(output_format)
     lines: list[str] = []
     last: dict[str, str] = {}  # The last value of each document column
     above: dict[str, str] = {}  # The values of the line above
@@ -72,7 +74,7 @@ def to_model_text(records: Sequence[Mapping[str, str]], output_format: str = DEF
                     cell = ""  # The parser copies it from the line above
                 elif value:
                     last[col] = value
-            elif col in DITTO_COLUMNS and value and value == above.get(col):
+            elif col in ditto and value and value == above.get(col):
                 cell = DITTO
             above[col] = value
             if cell:

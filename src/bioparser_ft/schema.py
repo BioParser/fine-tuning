@@ -330,16 +330,29 @@ _TRAITS_RULE = (
 
 # The output formats that bioparser-build-dataset --format can use (rowformat.py). The training
 # records the format, and inference uses the format of the training.
-#   keyed: key=value fields with TABs between them, and DITTO for a text field that repeats
-#   json:  JSON Lines, one object for each record, all values in full (about 1.9 times the tokens)
-OUTPUT_FORMATS: tuple[str, ...] = ("keyed", "json")
+#   keyed:       key=value fields with TABs between them, and DITTO for a text field that repeats
+#   keyed_taxon: keyed, but the taxon in full on each line. With keyed, the model sometimes writes
+#                taxon=DITTO on all the lines of a table with a new taxon on each row (E0 4B,
+#                2026-11-25: 25 of 174 test blocks with two or more taxa got one taxon for all rows)
+#   json:        JSON Lines, one object for each record, all values in full (about 1.9 times the tokens)
+OUTPUT_FORMATS: tuple[str, ...] = ("keyed", "keyed_taxon", "json")
 
 
 DEFAULT_FORMAT = "keyed"
 
 
+def ditto_columns(output_format: str = DEFAULT_FORMAT) -> tuple[str, ...]:
+    """The columns that a format writes as DITTO when the value is the value of the line above."""
+    if output_format == "keyed":
+        return DITTO_COLUMNS
+    if output_format == "keyed_taxon":
+        return tuple(c for c in DITTO_COLUMNS if c != "verbatimScientificName")
+    if output_format == "json":
+        return ()
+    raise ValueError(f"unknown output format {output_format!r}; use one of {OUTPUT_FORMATS}")
+
+
 def _output_rules(output_format: str = DEFAULT_FORMAT) -> str:
-    ditto_keys = ", ".join(OUTPUT_KEYS[c] for c in DITTO_COLUMNS)
     keys = " ".join(OUTPUT_KEYS.values())
     if output_format == "json":
         fields = (
@@ -349,7 +362,8 @@ def _output_rules(output_format: str = DEFAULT_FORMAT) -> str:
             f"{keys}\n"
             "- Write ref in the first record only. Write all the other values in full in each record.\n"
         )
-    elif output_format == "keyed":
+    elif output_format in ("keyed", "keyed_taxon"):
+        ditto_keys = ", ".join(OUTPUT_KEYS[c] for c in ditto_columns(output_format))
         fields = (
             "- Write each field that has a value as key=value, and separate the fields with one TAB. "
             "Leave out a field when the article does not state it. Use the keys in this order:\n"

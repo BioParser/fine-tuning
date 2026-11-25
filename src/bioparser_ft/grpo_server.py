@@ -100,9 +100,11 @@ class VllmServer:
         max_tokens: int,
         seed: int,
         min_p: float = 0.0,
+        logit_bias: Mapping[int, float] | None = None,
     ) -> list[Sample]:
         """n outputs for the token ids of a prompt. min_p: a token with a probability under min_p times
-        the probability of the most probable token is not sampled (0: no limit)."""
+        the probability of the most probable token is not sampled (0: no limit). logit_bias: a value
+        added to the logits of these tokens at each step (-100 forbids a token)."""
         body = {
             "model": model,
             "prompt": prompt,
@@ -116,6 +118,8 @@ class VllmServer:
         }
         if min_p > 0:
             body["min_p"] = min_p
+        if logit_bias:
+            body["logit_bias"] = {str(token): bias for token, bias in logit_bias.items()}
         reply = self._post("/v1/completions", body)
         out = []
         for choice in sorted(reply["choices"], key=lambda c: c["index"]):
