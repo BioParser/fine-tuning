@@ -72,7 +72,9 @@ def main() -> None:
             index = 0 if args.without_greedy else 1
             text = texts[index]
         else:
-            votes = args.min_votes or max(1, round(args.min_share * len(texts)))
+            votes = 0
+            if args.method == "vote":
+                votes = args.min_votes or max(1, round(args.min_share * len(texts)))
             text = select_text(texts, complete, args.method, votes)
             index = texts.index(text) if text in texts else -1
         lines.append(
