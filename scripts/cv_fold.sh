@@ -9,7 +9,8 @@
 # The datasets come from bioparser-build-dataset --folds 5 --fold K --val-fraction 0
 # --exclude-articles gold (the gold articles are in no split). The recipe is configs/rtx3090x2.toml
 # on one GPU with 3 epochs; the options change it (the last value of an option counts).
-# Outputs: outputs/cv5/<RUN>_f<FOLD>/ (lora_adapter, preds_test.jsonl), the log
+# After the training, bioparser-calibrate writes the decision threshold into the adapter (CALIBRATE=0
+# skips it). Outputs: outputs/cv5/<RUN>_f<FOLD>/ (lora_adapter, preds_test.jsonl), the log
 # outputs/cv5/<RUN>_f<FOLD>.log, and a line in outputs/cv5/progress.txt.
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -25,6 +26,15 @@ if [ ! -f "$out/lora_adapter/adapter_model.safetensors" ]; then
   if ! HF_HUB_OFFLINE=1 uv run --offline bioparser-train --config configs/rtx3090x2.toml --dataset-dir "$d" \
       --output-dir "$out" --num-gpus 1 --epochs 3 --no-eval "$@" > "$log" 2>&1; then
     note "FAILED train $run f$fold"
+    exit 1
+  fi
+fi
+# The decision threshold of the adapter (bioparser-calibrate, from its training blocks); bioparser-predict
+# uses it. CALIBRATE=0 skips this step (the most probable first token, as before 2026-11-25).
+if [ "${CALIBRATE:-1}" = 1 ] && ! grep -q '"decision"' "$out/lora_adapter/bioparser_ft.json"; then
+  if ! HF_HUB_OFFLINE=1 uv run --offline bioparser-calibrate --adapter "$out/lora_adapter" --dataset-dir "$d" \
+      >> "$log" 2>&1; then
+    note "FAILED calibrate $run f$fold"
     exit 1
   fi
 fi

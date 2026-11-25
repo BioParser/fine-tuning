@@ -101,6 +101,7 @@ Rows are added when the runs end.
 |---|---|---|---|---|---|
 | E0-4B | 4B LoRA, v10 recipe, seeds 3407 / 3408 (89 articles) | 0.436 / 0.592 | 0.294 / 0.455 | | NO_RECORDS collapse in folds 3 and 4 (see below) |
 | E0-9B | 9B QLoRA, v10 recipe, seeds 3407 / 3408 (89 articles) | 0.427 / 0.512 | 0.304 / 0.314 | | NO_RECORDS collapse in folds 3 and 4 |
+| E0-4B-cal | E0-4B with the calibrated decision (vLLM), seeds 3407 / 3408 | 0.611 / 0.624 | 0.448 / 0.481 | 0.720 | **accepted**: +0.123 [+0.047, +0.196] numbers against greedy on vLLM (0.430 / 0.560); see "The calibrated decision" |
 | E0, folds 0-2 only | 4B (mean of 2 seeds) against 9B (mean of 2 seeds), 46 articles | 0.702 / 0.691 | 0.474 / 0.443 | 0.793 / 0.734 | 9B not better: numbers -0.011 [-0.062, +0.045], value_lenient -0.031 [-0.082, +0.012]; silver value -0.060 [-0.119, -0.016] (31 articles, sign test 12:12) |
 
 **The NO_RECORDS collapse (found 2026-11-24 in E0).** The blocks with target rows that a run calls
@@ -155,11 +156,51 @@ of the training 0.05-0.20) but dominates the gradient early (first third 0.46-0.
 0.34-0.36 against 0.11-0.29 without it). Two possible causes: the decision "records or not" at the
 first token is like the decision "more records or stop" at each line end, so its weight makes the
 model stop sooner; or the larger gradients (the second moment of AdamW) slow the content learning.
-Test: weight 0.003 on folds 1 and 3.
+
+Weight 0.003: fold 3 numbers 0.502 / value_lenient 0.323 (weight 0.01: 0.391 / 0.261); fold 1 0.633 /
+0.432 (E0 0.723 / 0.501; weight 0.01 0.626 / 0.364), output 0.91 times the target lines (weight 0.01:
+0.90). The cost does not fall with the weight: rejected as the fix.
+
+**The calibrated decision (commit `a2eb65c`).** An adapter with the drift still ranks the blocks:
+P("no") of E0 4B s3407 fold 3, test blocks with rows median 0.941, without rows 0.993 (training blocks
+0.937 and 0.992). So each adapter gets a threshold from its own training blocks
+(`bioparser-calibrate`, `decision.calibrated_threshold`: the most right decisions, not under 0.5,
+because a missed block with records costs more than records of an empty block). Test blocks, E0 4B
+s3407: fold 3 threshold 0.967: 25 of 32 blocks with records kept (0 at 0.5), 23 of 23 empty; fold 4
+threshold 0.986: 36 of 38 and 13 of 14 (0 of 38 at 0.5); fold 1: as at 0.5. Without the floor, fold 0
+gets 0.345 and two more blocks with records become NO_RECORDS. Forcing "ref=" for all blocks (no
+threshold): fold 3 numbers 0.510 (better than the decision loss, +0.120 [+0.040, +0.201]), but fold 1
+0.644 against 0.726 (records for 13 of 14 empty blocks): the threshold is needed.
 
 The empty test blocks stay NO_RECORDS (23 of 23). The v10 runs on the same 26 articles: numbers 0.616
 and 0.580 (other parse, gold articles in the training data, HF inference): fold 3 still has content
 errors in a few articles (121: an output with a loop in one line; 041: another group of the table).
+
+All 5 folds, E0 4B, both seeds, vLLM (`vllm_predict.py --calibrate-on`; thresholds s3407: 0.5, 0.5,
+0.5, 0.970, 0.988; s3408: 0.5, 0.614, 0.5, 0.992, 0.581):
+
+| E0 4B, 89 articles (vLLM) | numbers | value_lenient | silver value (57 articles) |
+|---|---|---|---|
+| greedy (seeds 3407 / 3408) | 0.430 / 0.560 (mean 0.495) | 0.294 / 0.446 (0.370) | 0.594 |
+| calibrated decision (seeds 3407 / 3408) | 0.611 / 0.624 (mean 0.618) | 0.448 / 0.481 (0.465) | 0.720 |
+| difference | +0.123 [+0.047, +0.196], articles 48:15 | +0.094 [+0.027, +0.158], 40:11 | +0.126 [+0.030, +0.243] |
+
+For each fold (numbers): f0 -0.031, f1 -0.038, f2 +0.000, f3 +0.539 (23:0 articles), f4 +0.329 (16:0).
+On folds 0-2 the threshold is 0.5 (one is 0.614) and no decision changes; the small differences are
+vLLM noise: the greedy text of the same adapter changes with the other requests on the server (here
+the GRPO samples), for example the author order of the reference ("Benda, P., Uvizl, M." against
+"Uvizl, M., Benda, P."); 15-20 of 28-34 blocks keep the same text. The same adapter and rule on a
+server without other load: fold 0 numbers 0.483 and 0.508. **Accepted: the calibrated decision is the
+default of all the runs from now on** (`scripts/cv_fold.sh` runs `bioparser-calibrate` after the
+training).
+
+Where the calibrated E0 4B loses (pooled numbers facts): precision 0.58-0.60, recall 0.64-0.66. The
+training targets as the output (the "oracle") get numbers 0.974 and value_lenient 0.974 on the client
+rows, so the errors are model errors. Fold 0 examples: a block with 101 target lines called NO_RECORDS
+by both seeds (171, P("no") 0.62 and 0.69: above the threshold of a healthy fold); early stops with the
+same line count in both seeds (132: 54 of 106 lines; 081: 20 of 59); one taxon for all 239 rows of 012
+(seed 3407 keeps the ditto `taxon="`; seed 3408 gets the taxa); the provisional names of the table
+("Soriculus sp. 1") where the client rows have the species names (033, both seeds).
 
 **The inference engine.** The vLLM server (`scripts/vllm_predict.py`) and the HF inference
 (`bioparser-predict`) give the same text for most blocks, but the scores of the same adapters differ:
@@ -168,3 +209,21 @@ value_lenient 0.470 against 0.474. A few articles change much (a greedy path goe
 -0.508 for s3408). The two engines use other kernels (for example the fused gated norm of the linear
 attention in vLLM), so a near tie can go the other way; the cause of the small mean difference is not
 measured. Rule: the runs of a comparison use the same engine.
+
+**E4: GRPO with 8 samples (vLLM server, `bioparser-grpo-vllm`, commit `a6b1d76`).** From E0 4B s3407
+fold 0: 38 steps of 4 training blocks, 8 samples each, temperature 0.8, lr 5e-6, mean-only advantages,
+DAPO token loss, no KL; 2 h 12 min on both GPUs (the server on one, the trainer on the other). The
+mean reward of the samples does not go up (steps 1-10 0.62, 11-19 0.68, 20-29 0.58, 30-38 0.60; best
+of 8: 0.81, 0.83, 0.74, 0.75). Fold 0 test, vLLM, calibrated decision, against the E0 adapter on the
+same server without other load (numbers 0.508, value_lenient 0.381):
+
+| Fold 0 (15 articles) | numbers | value_lenient | silver value | fitted threshold |
+|---|---|---|---|---|
+| E0 4B s3407 | 0.508 | 0.381 | 0.545 | 0.360 |
+| GRPO step 19 | 0.520 (+0.012 [-0.014, +0.050]) | 0.372 (-0.010) | 0.577 (+0.032) | 0.686 |
+| GRPO step 38 | 0.504 (-0.004 [-0.049, +0.044]) | 0.363 (-0.018) | 0.579 (+0.034) | 0.876 |
+
+The differences are inside the vLLM noise (the same E0 adapter: 0.483 and 0.508). GRPO moves the
+decision toward NO_RECORDS (the fitted threshold 0.36 -> 0.69 -> 0.88; the training set has the empty
+blocks and the blocks with records; the cause is not measured). The calibrated decision corrects it.
+**Not continued**: no gain on the client rows, and one fold costs 2.2 hours of both GPUs.
