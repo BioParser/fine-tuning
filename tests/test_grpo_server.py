@@ -53,6 +53,8 @@ def test_the_client_of_the_server() -> None:
         def do_GET(self) -> None:
             self.send_response(200)
             self.end_headers()
+            if self.path == "/v1/models":
+                self.wfile.write(json.dumps({"data": [{"id": "base"}, {"id": "old"}]}).encode())
 
         def do_POST(self) -> None:
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -77,6 +79,7 @@ def test_the_client_of_the_server() -> None:
         server.load_adapter("step1", HOST_ROOT / "outputs" / "x" / "step1")
         samples = server.sample("step1", [5, 6], 2, temperature=0.8, max_tokens=100, seed=1)
         server.unload_adapter("sft")
+        server.load_adapter("old", HOST_ROOT / "outputs" / "x" / "old")  # Loaded before: unload, load
     finally:
         httpd.shutdown()
     assert samples == [Sample("no records", [1, 2], cut=False), Sample("cut", [3], cut=True)]
@@ -86,6 +89,7 @@ def test_the_client_of_the_server() -> None:
     )
     assert calls[1][1]["n"] == 2 and calls[1][1]["prompt"] == [5, 6] and calls[1][1]["model"] == "step1"
     assert calls[2] == ("/v1/unload_lora_adapter", {"lora_name": "sft"})
+    assert [c[0] for c in calls[3:]] == ["/v1/unload_lora_adapter", "/v1/load_lora_adapter"]
 
 
 def test_a_path_outside_the_project_is_an_error(tmp_path: Path) -> None:

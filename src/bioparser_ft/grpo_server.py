@@ -84,7 +84,16 @@ class VllmServer:
         """The path of a file of the project in the container of the server."""
         return f"{self.container_root}/{path.resolve().relative_to(HOST_ROOT)}"
 
+    def models(self) -> list[str]:
+        """The names of the models on the server: the base model and the loaded adapters."""
+        with urllib.request.urlopen(self.url + "/v1/models", timeout=60) as response:
+            return [m["id"] for m in json.loads(response.read())["data"]]
+
     def load_adapter(self, name: str, path: Path) -> None:
+        """Load an adapter under a name. A name that is already loaded (for example by a client that
+        stopped before it unloaded it) is unloaded first, so the name has this adapter."""
+        if name in self.models():
+            self.unload_adapter(name)
         self._post("/v1/load_lora_adapter", {"lora_name": name, "lora_path": self.container_path(path)})
 
     def unload_adapter(self, name: str) -> None:
