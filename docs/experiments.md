@@ -103,6 +103,7 @@ Rows are added when the runs end.
 | E0-9B | 9B QLoRA, v10 recipe, seeds 3407 / 3408 (89 articles) | 0.427 / 0.512 | 0.304 / 0.314 | | NO_RECORDS collapse in folds 3 and 4 |
 | E0-4B-cal | E0-4B with the calibrated decision (vLLM), seeds 3407 / 3408 | 0.611 / 0.624 | 0.448 / 0.481 | 0.720 | **accepted**: +0.123 [+0.047, +0.196] numbers against greedy on vLLM (0.430 / 0.560); see "The calibrated decision" |
 | E0-4B-vote | E0-4B s3407, calibrated (Platt), greedy + 8 samples (T 1.0, min_p 0.2), vote 4 of 9 (vLLM) | 0.708 (greedy 0.636) | 0.533 (greedy 0.481) | | **accepted**: +0.071 [+0.043, +0.106] (50:17) / +0.052 [+0.026, +0.079] (40:18); see "Selection from several outputs" |
+| E2d | keyed_taxon (the taxon in full on each line), 4B s3407, vote 4 of 9 (vLLM) | 0.702 (base 0.708) | 0.494 (base 0.533) | | rejected: -0.006 / -0.039 [-0.067, -0.003] |
 | E0, folds 0-2 only | 4B (mean of 2 seeds) against 9B (mean of 2 seeds), 46 articles | 0.702 / 0.691 | 0.474 / 0.443 | 0.793 / 0.734 | 9B not better: numbers -0.011 [-0.062, +0.045], value_lenient -0.031 [-0.082, +0.012]; silver value -0.060 [-0.119, -0.016] (31 articles, sign test 12:12) |
 
 **The NO_RECORDS collapse (found 2026-11-24 in E0).** The blocks with target rows that a run calls
@@ -294,8 +295,11 @@ Partial results (numbers / value_lenient):
 
 The format removes the target error: 012 (783 client facts) 0.082 -> 0.804 (base: one taxon for all
 rows). The losses on fold 1 are other choices of the run: 146#1 "Oecomys jamari" without the "sp.
-nov." of the client rows (30 rows), 067#3 fewer rows (176 against 220 target rows). Folds 2-4 are
-running. The decoding test (the ditto token forbidden, E0 adapter): in 012#2 and 063#2 all 9 outputs
+nov." of the client rows (30 rows), 067#3 fewer rows (176 against 220 target rows). All 5 folds (89 articles), keyed_taxon against base: greedy numbers -0.016 [-0.060, +0.031] /
+value_lenient -0.039 [-0.077, +0.010]; vote 4 of 9 -0.006 [-0.041, +0.023] / -0.039 [-0.067, -0.003]
+(f2 -0.024 / -0.045, f3 -0.046 / -0.064, f4 +0.034 / -0.049). **Rejected: the base format (keyed)
+stays.** The fold-3 adapter of keyed_taxon also drifts toward NO_RECORDS (threshold 0.982): the drift
+comes from the fold-3 data, not from the format. The decoding test (the ditto token forbidden, E0 adapter): in 012#2 and 063#2 all 9 outputs
 have the right taxa (before: 7 of 9 and 2 of 9 with one taxon), but fold 0 greedy +0.002 / -0.036
 (the ban also forces trait, locality and source in full); stopped after fold 0.
 
