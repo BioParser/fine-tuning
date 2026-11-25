@@ -115,3 +115,56 @@ def test_the_trainer_loss_gets_the_weighted_decision_loss_and_the_logs() -> None
     assert set(trainer.logged[-1]) == {"loss", "decision_loss", "decision_accuracy"}
     model.eval()  # No decision term outside the training
     assert float(trainer.compute_loss(model, dict(inputs)).detach()) == pytest.approx(base, rel=1e-5)
+
+
+def test_the_threshold_separates_a_drifted_adapter() -> None:
+    from bioparser_ft.decision import choose_threshold
+
+    # A drifted adapter: all values near 1, but the blocks without records are higher
+    p_no = [0.88, 0.91, 0.94, 0.95, 0.985, 0.99, 0.995]
+    empty = [False, False, False, False, True, True, True]
+    threshold, accuracy = choose_threshold(p_no, empty)
+    assert 0.95 < threshold < 0.985 and accuracy == 1.0
+    # A healthy adapter keeps a threshold that separates as well as 0.5
+    threshold, accuracy = choose_threshold([0.01, 0.02, 0.9, 0.97], [False, False, True, True])
+    assert 0.02 < threshold < 0.9 and accuracy == 1.0
+    with pytest.raises(ValueError):
+        choose_threshold([], [])
+
+
+def test_the_decision_processor_acts_on_the_first_token_only() -> None:
+    from bioparser_ft.decision import DecisionProcessor
+
+    scores = torch.tensor([[2.0, 0.0, 1.0]])  # Token 0 is "no" here: P(no) = 0.67
+    prompt = torch.zeros((1, 5), dtype=torch.long)
+    high = DecisionProcessor(no_id=0, threshold=0.9, prompt_tokens=5)
+    out = high(prompt, scores)
+    assert out[0, 0] == float("-inf") and torch.isfinite(out[0, 1:]).all()  # "no" not allowed
+    assert high.p_no == pytest.approx(float(torch.softmax(scores[0], -1)[0]))
+    low = DecisionProcessor(no_id=0, threshold=0.5, prompt_tokens=5)
+    out = low(prompt, scores)
+    assert out[0, 0] == 2.0 and (out[0, 1:] == float("-inf")).all()  # Only "no"
+    later = torch.zeros((1, 6), dtype=torch.long)
+    assert torch.equal(low(later, scores), scores)  # Not the first generated token
+
+
+def test_the_threshold_option_of_an_adapter(tmp_path: Any) -> None:
+    import json
+
+    from bioparser_ft.infer import decision_threshold_of
+
+    (tmp_path / "bioparser_ft.json").write_text(json.dumps({"decision": {"threshold": 0.97}}))
+    assert decision_threshold_of(tmp_path) == 0.97
+    assert decision_threshold_of(tmp_path, "none") is None
+    assert decision_threshold_of(tmp_path, "0.3") == 0.3
+    (tmp_path / "bioparser_ft.json").write_text(json.dumps({}))
+    assert decision_threshold_of(tmp_path) is None  # Not calibrated: the most probable token
+
+
+def test_the_calibrated_threshold_only_corrects_a_drift_toward_no_records() -> None:
+    from bioparser_ft.decision import DECISION_FLOOR, calibrated_threshold
+
+    drifted = calibrated_threshold([0.9, 0.93, 0.99, 0.995], [False, False, True, True])
+    assert drifted[0] == drifted[1] and drifted[0] > 0.93  # Raised above the drift
+    healthy = calibrated_threshold([0.01, 0.2, 0.3, 0.9], [False, False, True, True])
+    assert healthy[1] < DECISION_FLOOR and healthy[0] == DECISION_FLOOR  # Never under the floor

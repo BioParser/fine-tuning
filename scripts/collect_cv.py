@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 from collections import defaultdict
+from collections.abc import Sequence
 from pathlib import Path
 
 from bioparser_ft.rowformat import parse_model_text
@@ -22,10 +23,12 @@ from bioparser_ft.schema import MODEL_COLUMNS
 FOLDS = 5
 
 
-def run_lines(run: str, data: str, runs_dir: Path, data_dir: Path) -> list[dict[str, object]] | None:
+def run_lines(
+    run: str, data: str, runs_dir: Path, data_dir: Path, folds: Sequence[int] = range(FOLDS)
+) -> list[dict[str, object]] | None:
     """The lines of one run, or None if a fold is not complete."""
     lines: list[dict[str, object]] = []
-    for k in range(FOLDS):
+    for k in folds:
         test = data_dir / f"{data}_f{k}" / "test.jsonl"
         preds = runs_dir / f"{run}_f{k}" / "preds_test.jsonl"
         block_article = {}
@@ -61,8 +64,11 @@ def main() -> None:
     ap.add_argument(
         "--data", default="base", help="the dataset of the test blocks (all have the same test split)"
     )
+    ap.add_argument(
+        "--folds", type=int, nargs="+", default=list(range(FOLDS)), help="only these folds (default: all)"
+    )
     args = ap.parse_args()
-    new = {run: run_lines(run, args.data, args.runs_dir, args.data_dir) for run in args.runs}
+    new = {run: run_lines(run, args.data, args.runs_dir, args.data_dir, args.folds) for run in args.runs}
     kept = []
     if args.out.is_file():
         with args.out.open(encoding="utf-8") as fh:

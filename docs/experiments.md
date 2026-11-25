@@ -124,3 +124,47 @@ fold gives 0.09. Not the cause: the parse (the v10 adapter on the new text: 5 of
 passes num_items_in_batch), the packages (installed 2026-11-19, before both). Even the final v2
 members (trained on these blocks) have a mean P("no") of 0.12 to 0.38 on their own training blocks
 with records. Fix: the decision loss (`decision.py`, `bioparser-train --decision-weight`).
+
+Decision loss, weight 0.01 (W=1 gives a gradient norm of 32 against about 0.1 of the SFT, so the clip
+and AdamW would slow the content learning): the decision loss of fold 3 falls from 2.2 to about 0.003,
+the gradient norm stays 0.05-0.7. Fold 3 (vLLM predictions for both runs):
+
+| Fold 3 (26 articles) | row blocks called empty (test) | own training row blocks called empty | numbers | value_lenient | silver value |
+|---|---|---|---|---|---|
+| E0 4B s3407 | 32 of 32 | 96 of 96 | 0.000 | 0.000 | 0.000 |
+| decision weight 0.01, s3407 | 4 of 32 | 0 of 96 | 0.391 | 0.261 | 0.534 |
+
+Other folds (vLLM; A = the mean of the E0 seeds where E0 is healthy):
+
+| Fold | E0 | decision weight 0.01 | Result |
+|---|---|---|---|
+| f4 (17 articles) | s3407 0.000 / 0.000; s3408 0.583 / 0.524 | 0.486 / 0.255 | rescued against s3407 (16:0); against s3408 -0.098 numbers, articles 7:9. 053 (25% of all client rows): the first trait name "kg min" in all 17 blocks, value_lenient 0 (the delivered form does not repair it) |
+| f0 (15 articles) | 0.533 / 0.408 | 0.500 / 0.371 | -0.033 [-0.098, +0.029], articles 4:7 |
+| f1 (16 articles) | 0.723 / 0.501 (seeds 0.726, 0.721) | 0.626 / 0.364 | -0.097 [-0.185, -0.020], articles 3:11: a content cost (070#3 stops after 30 of 202 lines; 139: more wrong values and groups) |
+
+(numbers / value_lenient.) All folds, decision weight 0.01 against the mean of the E0 seeds (vLLM):
+f2 +0.008 / -0.058; folds 0-2 (46 articles) numbers -0.047 [-0.108, +0.010] (articles 11:27, p 0.014),
+value_lenient -0.082 [-0.154, -0.014]; all 89 articles numbers +0.030 [-0.030, +0.119] (articles 49:28,
+p 0.022), value_lenient -0.059 [-0.152, +0.069].
+
+The cost is recall: on the 49 test blocks where all three runs write rows, the output has 0.83 times
+the target lines with the decision loss, 1.18 times without it (both E0 seeds); 9 blocks with less than
+half of the target lines against 3 and 4 (070#3: 30 of 202 lines). The first trait name is not worse
+(right in 0.71 of the blocks against 0.65 and 0.63). The decision loss falls in all folds (last third
+of the training 0.05-0.20) but dominates the gradient early (first third 0.46-0.57; RMS gradient norm
+0.34-0.36 against 0.11-0.29 without it). Two possible causes: the decision "records or not" at the
+first token is like the decision "more records or stop" at each line end, so its weight makes the
+model stop sooner; or the larger gradients (the second moment of AdamW) slow the content learning.
+Test: weight 0.003 on folds 1 and 3.
+
+The empty test blocks stay NO_RECORDS (23 of 23). The v10 runs on the same 26 articles: numbers 0.616
+and 0.580 (other parse, gold articles in the training data, HF inference): fold 3 still has content
+errors in a few articles (121: an output with a loop in one line; 041: another group of the table).
+
+**The inference engine.** The vLLM server (`scripts/vllm_predict.py`) and the HF inference
+(`bioparser-predict`) give the same text for most blocks, but the scores of the same adapters differ:
+E0 4B, folds 0-2, numbers 0.671 (vLLM) against 0.702 (HF), [-0.073, +0.005], articles 7:20;
+value_lenient 0.470 against 0.474. A few articles change much (a greedy path goes apart early: 016
+-0.508 for s3408). The two engines use other kernels (for example the fused gated norm of the linear
+attention in vLLM), so a near tie can go the other way; the cause of the small mean difference is not
+measured. Rule: the runs of a comparison use the same engine.

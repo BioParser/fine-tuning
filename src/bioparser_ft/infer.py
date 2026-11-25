@@ -42,6 +42,20 @@ class Generation:
     prompt_tokens: int
     new_tokens: int
     seconds: float
+    p_no: float | None = None  # P("no") of the first token, with a decision threshold (decision.py)
+
+
+def decision_threshold_of(model_path: str | Path, option: str = "auto") -> float | None:
+    """The decision threshold for an adapter: "auto" is the threshold of bioparser-calibrate in its
+    bioparser_ft.json (None if it has none), "none" is None (the most probable first token), else the
+    number."""
+    if option == "none":
+        return None
+    if option == "auto":
+        decision = (read_training_metadata(model_path) or {}).get("decision") or {}
+        threshold = decision.get("threshold")
+        return float(threshold) if threshold is not None else None
+    return float(option)
 
 
 def read_training_metadata(model_path: str | Path) -> dict[str, Any] | None:
@@ -220,6 +234,7 @@ def generate_from_messages(
     max_seq_length: int | None = None,
     streamer: Any = None,
     inference_mode: bool = True,
+    decision_threshold: float | None = None,
 ) -> Generation:
     """The answer to the messages, with greedy decoding (the same output each time).
 
@@ -230,9 +245,14 @@ def generate_from_messages(
     inference_mode=False uses torch.no_grad() in place of torch.inference_mode(). Use it during
     training: a tensor that inference mode makes, for example a longer rotary cache, cannot go
     into autograd in the next training step.
+
+    decision_threshold: the first token is "no" (NO_RECORDS) only if P("no") is above it, else the
+    model may not write "no" (decision.DecisionProcessor; bioparser-calibrate gives the threshold).
     """
     import torch
-    from transformers import StoppingCriteriaList
+    from transformers import LogitsProcessorList, StoppingCriteriaList
+
+    from .decision import DecisionProcessor, no_token_id
 
     tok = text_tokenizer(processor)
     prompt = render_prompt(processor, messages)
@@ -243,6 +263,11 @@ def generate_from_messages(
         return Generation("", False, n_prompt, 0, 0.0)
     stop = _stop_token_ids(tok)
     loop_stop = _LoopStop(tok, n_prompt)
+    decision = (
+        DecisionProcessor(no_token_id(tok), decision_threshold, n_prompt)
+        if decision_threshold is not None
+        else None
+    )
     start = time.perf_counter()
     with torch.inference_mode() if inference_mode else torch.no_grad():
         out = model.generate(
@@ -254,6 +279,7 @@ def generate_from_messages(
             pad_token_id=tok.pad_token_id if tok.pad_token_id is not None else stop[0],
             streamer=streamer,
             stopping_criteria=StoppingCriteriaList([loop_stop]),
+            logits_processor=LogitsProcessorList([decision]) if decision is not None else None,
         )
     new = out[0, n_prompt:].tolist()
     if loop_stop.stopped:
@@ -264,6 +290,7 @@ def generate_from_messages(
         prompt_tokens=n_prompt,
         new_tokens=len(new),
         seconds=time.perf_counter() - start,
+        p_no=decision.p_no if decision is not None else None,
     )
 
 
@@ -338,7 +365,8 @@ def generate_two_steps(
     step 2, the time and the new tokens of both steps, and complete is False if one step was cut:
     a cut list gives fewer records.
     """
-    step1 = generate_from_messages(model, processor, step1_messages(messages), **kwargs)
+    step1_kwargs = {k: v for k, v in kwargs.items() if k != "decision_threshold"}  # A list, not records
+    step1 = generate_from_messages(model, processor, step1_messages(messages), **step1_kwargs)
     if not step1.complete:
         log.warning("step 1 (the list of traits) hit the token budget; step 2 gets a partial list")
     gen = generate_from_messages(model, processor, with_traits(messages, step1.text), **kwargs)
@@ -372,14 +400,26 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--max-new-tokens", type=int, default=8192)
     ap.add_argument("--max-seq-length", type=int, default=32768, help="prompt + output token cap")
     ap.add_argument("--out", type=Path, help="output file (default: stdout for --markdown)")
+    ap.add_argument(
+        "--decision-threshold",
+        default="auto",
+        help="the threshold of P(no) for NO_RECORDS: auto (the threshold of bioparser-calibrate in the "
+        "adapter, else none), none (the most probable first token), or a number",
+    )
     args = ap.parse_args(argv)
 
     from .postprocess import block_outputs_to_ets_records
 
+    threshold = decision_threshold_of(args.model, args.decision_threshold)
+    print(f"decision threshold: {threshold}", file=sys.stderr)
     model, processor = load_for_inference(
         args.model, max_seq_length=args.max_seq_length, prompt_version=PROMPT_VERSION
     )
-    kw = {"max_new_tokens": args.max_new_tokens, "max_seq_length": args.max_seq_length}
+    kw = {
+        "max_new_tokens": args.max_new_tokens,
+        "max_seq_length": args.max_seq_length,
+        "decision_threshold": threshold,
+    }
     if args.markdown:
         gens = generate_article(
             model, processor, args.markdown.read_text(encoding="utf-8"), **prompt_settings(args.model), **kw
@@ -477,6 +517,11 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--articles", type=Path, nargs="+", required=True, help="parsed articles: MinerU zips")
     ap.add_argument("--models", nargs="+", required=True, help="the lora_adapter folders of the block model")
     ap.add_argument("--min-votes", type=int, default=2)
+    ap.add_argument(
+        "--decision-threshold",
+        default="auto",
+        help="auto: the threshold of bioparser-calibrate of each adapter (else none); none; or a number",
+    )
     ap.add_argument("--max-new-tokens", type=int, default=20000)
     ap.add_argument("--max-seq-length", type=int, default=32768)
     ap.add_argument(
@@ -502,11 +547,13 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
     runs: dict[Path, list[list[dict[str, str]]]] = {path: [] for path in args.articles}
     for model_path in args.models:
         settings = prompt_settings(model_path)
+        threshold = decision_threshold_of(model_path, args.decision_threshold)
         key = {
             "prompt_version": PROMPT_VERSION,
             **settings,
             "max_new_tokens": args.max_new_tokens,
             "max_seq_length": args.max_seq_length,
+            **({"decision_threshold": threshold} if threshold is not None else {}),
         }
         caches = {
             path: _cache_path(args.cache_dir, model_path, path, markdown, key)
@@ -532,6 +579,7 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
                     **settings,
                     max_new_tokens=args.max_new_tokens,
                     max_seq_length=args.max_seq_length,
+                    decision_threshold=threshold,
                 )
                 outputs[path] = [[g.text, g.complete] for g in gens]
                 if path in caches:

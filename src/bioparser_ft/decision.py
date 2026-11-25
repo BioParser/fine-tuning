@@ -14,15 +14,34 @@ times --decision-weight to the SFT loss: with weight 1, the mean decision loss o
 much as the mean token loss of the step. The hidden state before the decision token comes from a
 forward hook on the text decoder, and the output layer gives its logits (the fused loss of Unsloth
 does not give logits).
+
+The decision loss rescues the folds with the drift, but costs recall on the other folds: the adapters
+stop sooner (0.83 times the target lines against 1.18 without it; weights 0.01 and 0.003 alike).
+
+The calibrated decision (bioparser-calibrate) changes no weights. A drifted adapter still ranks the
+blocks: its P("no") is higher for the blocks without records than for the blocks with records, but
+all values are near 1 (fold 3: medians 0.94 and 0.99). So each adapter gets its own threshold, from
+its training blocks (the labels are known there): choose_threshold. At inference, the first answer
+token is "no" (NO_RECORDS) if P("no") is above the threshold, else "no" is not allowed and the model
+writes the records (DecisionProcessor, infer.generate_from_messages). The threshold is never under
+DECISION_FLOOR (0.5): a missed block with records loses all its records, but the records of a block
+without records are partly removed by the evidence filter and the vote. So the calibration only
+corrects a drift toward NO_RECORDS. (Fold 0 without the floor: 0.345, two more blocks with records
+called NO_RECORDS.)
 """
 
 from __future__ import annotations
 
+import argparse
+import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from itertools import pairwise
+from pathlib import Path
 from typing import Any
 
 IGNORE = -100  # The label of a token without loss
+DECISION_FLOOR = 0.5  # The lowest decision threshold (see the module text)
 
 
 def answer_start(labels: Sequence[int], skip: frozenset[int]) -> int | None:
@@ -142,3 +161,130 @@ def add_decision_loss(trainer: Any, tok: Any, weight: float) -> DecisionState:
 
     trainer.log = log
     return state
+
+
+def no_token_id(tok: Any) -> int:
+    """The id of the first token of NO_RECORDS ("no")."""
+    from .schema import NO_RECORDS
+
+    return int(tok(NO_RECORDS, add_special_tokens=False)["input_ids"][0])
+
+
+def choose_threshold(p_no: Sequence[float], empty: Sequence[bool]) -> tuple[float, float]:
+    """The threshold on P("no") with the most right decisions on labeled blocks (NO_RECORDS when
+    P("no") is above it), and the part of the right decisions. The candidates are 0.5 and the
+    midpoints between neighbouring probabilities; of the best ones, the middle one (a margin on both
+    sides)."""
+    if not p_no or len(p_no) != len(empty):
+        raise ValueError("choose_threshold needs one label for each probability")
+    values = sorted(set(p_no))
+    candidates = sorted(
+        {0.5, values[0] / 2, (values[-1] + 1) / 2, *((a + b) / 2 for a, b in pairwise(values))}
+    )
+
+    def accuracy(t: float) -> float:
+        return sum((p > t) == e for p, e in zip(p_no, empty, strict=True)) / len(p_no)
+
+    scores = [accuracy(t) for t in candidates]
+    best = max(scores)
+    tied = [t for t, a in zip(candidates, scores, strict=True) if a == best]
+    return tied[len(tied) // 2], best
+
+
+def calibrated_threshold(p_no: Sequence[float], empty: Sequence[bool]) -> tuple[float, float, float]:
+    """The decision threshold (the threshold of choose_threshold, not under DECISION_FLOOR), the
+    fitted threshold and the part of the right decisions of the fitted threshold."""
+    fitted, accuracy = choose_threshold(p_no, empty)
+    return max(DECISION_FLOOR, fitted), fitted, accuracy
+
+
+class DecisionProcessor:
+    """A transformers logits processor for the first generated token: only "no" if P("no") is above
+    the threshold, else everything but "no". Keeps P("no") of the first token in p_no."""
+
+    def __init__(self, no_id: int, threshold: float, prompt_tokens: int) -> None:
+        self.no_id, self.threshold, self.prompt_tokens = no_id, threshold, prompt_tokens
+        self.p_no: float | None = None
+
+    def __call__(self, input_ids: Any, scores: Any) -> Any:
+        import torch
+
+        if input_ids.shape[1] != self.prompt_tokens:  # Not the first generated token
+            return scores
+        self.p_no = float(torch.softmax(scores[0].float(), dim=-1)[self.no_id])
+        out = scores.clone()
+        if self.p_no > self.threshold:
+            out[:] = float("-inf")
+            out[:, self.no_id] = scores[:, self.no_id]
+        else:
+            out[:, self.no_id] = float("-inf")
+        return out
+
+
+def first_token_p_no(model: Any, processor: Any, messages: Sequence[dict[str, str]]) -> float:
+    """P("no") of the first answer token of a chat (the prompt of chat.render_prompt)."""
+    import torch
+
+    from .chat import render_prompt, text_tokenizer
+
+    tok = text_tokenizer(processor)
+    enc = tok(render_prompt(processor, messages), return_tensors="pt", add_special_tokens=False).to(
+        model.device
+    )
+    with torch.inference_mode():
+        out = model.generate(
+            **enc,
+            max_new_tokens=1,
+            do_sample=False,
+            output_scores=True,
+            return_dict_in_generate=True,
+            pad_token_id=tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id,
+        )
+    return float(torch.softmax(out.scores[0][0].float(), dim=-1)[no_token_id(tok)])
+
+
+def calibrate_main(argv: Sequence[str] | None = None) -> None:
+    """bioparser-calibrate: the decision threshold of an adapter, from its training blocks.
+
+    The command writes "decision" into the bioparser_ft.json of the adapter: the threshold, the part
+    of the right decisions on the training blocks, and the numbers of blocks. bioparser-predict and
+    bioparser-extract then use the threshold (--decision-threshold auto).
+    """
+    from .infer import load_for_inference, read_training_metadata
+    from .schema import NO_RECORDS, PROMPT_VERSION
+
+    ap = argparse.ArgumentParser(prog="bioparser-calibrate", description=calibrate_main.__doc__)
+    ap.add_argument("--adapter", type=Path, required=True, help="the lora_adapter of bioparser-train")
+    ap.add_argument("--dataset-dir", type=Path, required=True, help="the training data (its train.jsonl)")
+    ap.add_argument("--max-seq-length", type=int, default=32768)
+    args = ap.parse_args(argv)
+    meta = read_training_metadata(args.adapter)
+    if meta is None:
+        raise SystemExit(f"{args.adapter} has no bioparser_ft.json")
+    with (args.dataset_dir / "train.jsonl").open(encoding="utf-8") as fh:
+        rows = [json.loads(line) for line in fh]
+    rows = [r for r in rows if not r.get("augment") and r.get("task", "records") == "records"]
+    model, processor = load_for_inference(
+        args.adapter, max_seq_length=args.max_seq_length, prompt_version=PROMPT_VERSION
+    )
+    p_no = [first_token_p_no(model, processor, r["messages"]) for r in rows]
+    empty = [r["messages"][-1]["content"].strip() == NO_RECORDS for r in rows]
+    threshold, fitted, accuracy = calibrated_threshold(p_no, empty)
+    argmax = sum((p > 0.5) == e for p, e in zip(p_no, empty, strict=True)) / len(rows)
+    meta["decision"] = {
+        "threshold": threshold,
+        "fitted_threshold": fitted,
+        "accuracy": round(accuracy, 4),
+        "accuracy_at_0.5": round(argmax, 4),
+        "blocks": len(rows),
+        "empty_blocks": sum(empty),
+        "dataset_dir": str(args.dataset_dir),
+        "engine": "transformers",
+    }
+    (args.adapter / "bioparser_ft.json").write_text(
+        json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    print(
+        f"{args.adapter}: threshold {threshold:.4f}; right decisions on {len(rows)} training blocks "
+        f"{accuracy:.3f} (at 0.5: {argmax:.3f})"
+    )
