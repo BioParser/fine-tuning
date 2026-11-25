@@ -104,6 +104,8 @@ Rows are added when the runs end.
 | E0-4B-cal | E0-4B with the calibrated decision (vLLM), seeds 3407 / 3408 | 0.611 / 0.624 | 0.448 / 0.481 | 0.720 | **accepted**: +0.123 [+0.047, +0.196] numbers against greedy on vLLM (0.430 / 0.560); see "The calibrated decision" |
 | E0-4B-vote | E0-4B s3407, calibrated (Platt), greedy + 8 samples (T 1.0, min_p 0.2), vote 4 of 9 (vLLM) | 0.708 (greedy 0.636) | 0.533 (greedy 0.481) | | **accepted**: +0.071 [+0.043, +0.106] (50:17) / +0.052 [+0.026, +0.079] (40:18); see "Selection from several outputs" |
 | E2d | keyed_taxon (the taxon in full on each line), 4B s3407, vote 4 of 9 (vLLM) | 0.702 (base 0.708) | 0.494 (base 0.533) | | rejected: -0.006 / -0.039 [-0.067, -0.003] |
+| E0-9B-vote | E0 9B s3407, calibrated (Platt), greedy + 8 samples, vote 4 of 9 (vLLM bf16) | 0.694 (greedy 0.640) | 0.499 (greedy 0.464) | 0.736 (greedy 0.684) | the vote helps the 9B too: +0.054 [+0.016, +0.084] / +0.035 [+0.012, +0.056]; against the 4B s3407 vote (0.708 / 0.533 / 0.779): -0.014 [-0.062, +0.046] / -0.033 [-0.096, +0.021] / -0.043 [-0.097, +0.004]: the 9B is not better alone |
+| E0-9B-vote s3408 | the same, seed 3408 | 0.671 (greedy 0.597) | 0.465 (greedy 0.413) | | the vote: +0.075 [+0.016, +0.120] / +0.052 [-0.001, +0.091]; the 9B pair: see "Two 9B members" |
 | E0, folds 0-2 only | 4B (mean of 2 seeds) against 9B (mean of 2 seeds), 46 articles | 0.702 / 0.691 | 0.474 / 0.443 | 0.793 / 0.734 | 9B not better: numbers -0.011 [-0.062, +0.045], value_lenient -0.031 [-0.082, +0.012]; silver value -0.060 [-0.119, -0.016] (31 articles, sign test 12:12) |
 
 **The NO_RECORDS collapse (found 2026-11-24 in E0).** The blocks with target rows that a run calls
@@ -366,3 +368,102 @@ The union against greedy: +0.080 [+0.045, +0.106] (54:19) / +0.049 [+0.020, +0.0
 levels as one member (cell -0.008 [-0.022, +0.004]). A second member adds little to the sample vote, but
 the union is not worse than the better seed (+0.003 / -0.003), so it is the choice for the finals: two
 members, each with the vote of 9 outputs, then `bioparser-extract --min-votes 1` (evidence, names).
+
+**Two 9B members with the sample vote (E0 9B s3407 and s3408, all folds; `eval_members.sh m9b`).**
+s3408: greedy 0.597 / 0.413 -> vote 4 of 9 0.671 / 0.465 (+0.075 [+0.016, +0.120] / +0.052 [-0.001,
++0.091]); s3407: 0.640 / 0.464 -> 0.694 / 0.499. The vote of the two 9B members (raw names, with
+evidence), against the s3407 vote:
+
+| System | numbers | value_lenient |
+|---|---|---|
+| one member, vote 4 of 9 (s3407 / s3408) | 0.694 / 0.671 | 0.499 / 0.465 |
+| 1 of 2, with evidence (the union) | 0.697 (+0.003 [-0.016, +0.032], 27:31) | 0.489 (-0.010 [-0.020, +0.002]) |
+| 2 of 2, with evidence | 0.667 (-0.027 [-0.078, +0.008]) | 0.481 (-0.018 [-0.071, +0.019]) |
+| pooled block vote, 8 of 18 outputs | 0.697 | 0.503 |
+
+The 9B pair is below the 4B pair in the same form (union 0.697 / 0.489 against 0.711 / 0.530).
+
+**The 9B as a third vote member (pilot, 2026-11-25; raw names, `bioparser-ensemble --evidence`).** The 4B
+pair (s3407, s3408) and the 9B s3407, each with the vote of its 9 outputs, then the vote of the 3
+models with evidence. Against the 4B union (1 of 2: numbers 0.711, value_lenient 0.530):
+
+| System (89 articles) | numbers | value_lenient | silver value | silver cell |
+|---|---|---|---|---|
+| 4B union (1 of 2) | 0.711 | 0.530 | 0.773 | 0.717 |
+| 3 models, 1 of 3 | 0.711 | 0.534 | 0.769 | 0.713 |
+| **3 models, 2 of 3** | **0.734** (+0.024 [+0.010, +0.034], 41:18) | **0.550** (+0.020 [+0.009, +0.030], 37:14) | 0.787 (+0.013 [+0.002, +0.027]) | 0.732 |
+
+The 9B is not better alone, but it makes other errors than the 4B, so a value that a 4B and the 9B
+both give is more often right. The member order matters: vote_values takes each kept value from the
+first run that gives it, with the other fields of that record (taxon and trait name, unit, sex, life
+stage, locality). The 9B first (2 of 3): client value_lenient -0.032 [-0.084, +0.002] (articles 30:27;
+three articles lose most: 168, 114, 116), silver cell +0.022 [+0.006, +0.042] (32:9), client
+record_lenient 0.055 -> 0.103 (10:2). The loss is the raw trait names: the 9B writes "FA (forearm
+length)", and evaluate.trait_keys reads this form as the name "fa", not as the abbreviation FA (a gap of
+the diagnostic metric; the delivered output replaces the name with the label of the article, so only 7
+of 7,440 delivered records of the 4B union have this form). The choices for the gold look therefore use
+the delivered form (`--extract-form`, the same article_items as bioparser-extract): see "The final
+vote" below.
+
+In the delivered form (`bioparser-ensemble --extract-form`, the records of bioparser-extract), 3 models,
+2 of 3, against the 4B union: client numbers 0.718 against 0.703 (+0.015 [-0.008, +0.030], articles
+36:20), silver value +0.012 [+0.002, +0.024], silver numbers +0.028 [+0.003, +0.072]. 9B first against
+4B first: client numbers -0.002, client value_lenient -0.030 [-0.082, +0.010] (26:23), client
+record_lenient +0.048 (10:2), silver cell +0.022 [+0.006, +0.040] (32:9). The delivered form writes the
+trait labels of the article and the client rows have the names of the curator, so the client
+value_lenient of the delivered form is lower by design (4B union 0.471 against 0.530 with the raw
+names); the silver levels measure the names of the delivered form.
+
+**Plan v3 against plan v4 on the same articles (2026-11-25).** The vote of 6 of plan v3 (`vote6e3`: 3 of
+6, evidence, raw names; the v10 CV runs, which had the gold articles of the other folds in their
+training data and used the HF inference) on the 47 non-gold articles of folds 0, 2, 4: numbers 0.776,
+value_lenient 0.625. The 4B union of plan v4: 0.728 / 0.558 (-0.047 [-0.086, +0.009] / -0.067
+[-0.115, -0.003]); 2 x 4B + 9B, 2 of 3: 0.754 / 0.580 (-0.021 [-0.056, +0.028] / -0.045 [-0.086,
++0.011]). The vote of more and different models (plan v3) and the sample vote (plan v4) are separate
+gains, so the next step (approved by the user) is the 6 models of B1, each with the sample vote, on
+CV5-nogold (`outputs/cv5/overnight_gpu.sh`, `outputs/cv5/eval_b1s.sh`; the rules are in its header).
+
+**No untrained score yet.** The block model was never scored without fine-tuning (the zero-shot test of
+plan v2 was the mapping task, and it had a prompt fault). The untrained 4B and 9B run on CV with the
+prompts of the trained runs (`vllm_predict.py --no-adapter`, commit `baf5550`; greedy, no decision
+threshold).
+
+**The final vote in the delivered form (2026-11-25 22:47; `outputs/cv5/eval_final_x.sh`, the rules were
+fixed before the run).** All the systems in `--extract-form` (the records of bioparser-extract: the vote,
+the evidence, the trait and taxon names of the article); client rows on the 89 articles, silver on the 57
+articles with a target table:
+
+| System | client numbers | client value_lenient | silver value | silver cell | silver record_lenient | records |
+|---|---|---|---|---|---|---|
+| 4B pair, 1 of 2 (the union) | 0.703 | 0.471 | 0.781 | 0.725 | 0.052 | 12,682 |
+| 4B pair, 2 of 2 | 0.683 | 0.460 | 0.780 | 0.731 | 0.057 | 9,910 |
+| 9B pair, 1 of 2 (the union) | 0.683 | 0.432 | 0.753 | 0.729 | 0.119 | 12,279 |
+| 9B pair, 2 of 2 | 0.663 | 0.426 | 0.689 | 0.671 | 0.094 | 8,762 |
+| 4 models, 4B first, 1 of 4 | 0.691 | 0.466 | 0.776 | 0.719 | 0.055 | 14,858 |
+| 4 models, 4B first, 2 of 4 | 0.721 | 0.483 | 0.791 | 0.734 | 0.055 | 12,080 |
+| 4 models, 4B first, 3 of 4 | 0.704 | 0.477 | 0.759 | 0.702 | 0.057 | 9,712 |
+| 4 models, 9B first, 1 of 4 | 0.686 | 0.431 | 0.777 | 0.734 | 0.108 | 15,536 |
+| **4 models, 9B first, 2 of 4** | **0.716** | **0.447** | **0.789** | **0.757** | **0.109** | 12,571 |
+| 4 models, 9B first, 3 of 4 | 0.704 | 0.445 | 0.759 | 0.726 | 0.118 | 9,864 |
+
+The choices (each by its rule; the comparisons are in `outputs/cv5/cmp_x/`):
+1. The 4B pair keeps the union: 2 of 2 is not better (client numbers -0.019 [-0.064, +0.008], value_lenient
+   -0.011 [-0.038, +0.008]).
+2. The 9B pair keeps the union: 2 of 2 is not better (-0.019 [-0.076, +0.021] / -0.005 [-0.054, +0.027];
+   silver value -0.064 [-0.108, -0.030]).
+3. **4B against 9B** (the two unions; 9B - 4B): client numbers -0.020 [-0.055, +0.015] (articles 9B:4B
+   41:32), value_lenient -0.040 [-0.084, +0.009] (29:34); silver value -0.028 [-0.070, +0.010], cell +0.004
+   [-0.038, +0.044] (34:13, p 0.003), record_lenient +0.067 [-0.043, +0.171] (12:2, p 0.013). No clear
+   difference: the 4B has more of the values (pooled, where the large articles count most), the 9B has
+   more articles with better cells and full records.
+4. The final M: 2 of 4 (the mean of client numbers and value_lenient: 0.6020, against 0.5785 for 1 of 4 and
+   0.5905 for 3 of 4). Against the 4B union: +0.018 [-0.012, +0.039] (37:23) / +0.011 [-0.019, +0.030];
+   silver numbers +0.026 [+0.001, +0.069], silver value_lenient +0.025 [+0.000, +0.067].
+5. The member order: 9B first (the run that gives a kept value first also gives its other fields). 9B first
+   against 4B first (2 of 4): silver cell +0.024 [+0.009, +0.043] (33:10), silver record_lenient +0.054
+   [-0.055, +0.159] (12:2, p 0.013); client numbers -0.005 [-0.020, +0.009], client value_lenient -0.035
+   [-0.085, +0.005] (no interval below 0). The same pattern for M = 1 and 3.
+
+The gold look (`outputs/final/v4/gold_look.sh`) therefore scores: the 4B union, the 9B union, the 4 models
+(9B first, 2 of 4), and the models of B1 with the sample vote (the choice of `eval_b1s.sh`), each paired
+with B1.
