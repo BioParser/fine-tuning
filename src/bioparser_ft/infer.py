@@ -468,6 +468,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         print(json.dumps(aggregate(scores), indent=2))
 
 
+def stop_loop(text: str) -> tuple[str, bool]:
+    """The text up to the first line where is_looping is True, and True if it stops there: the loop
+    stop of generate_from_messages for the text of an engine without it (the vLLM server)."""
+    lines = text.split("\n")
+    for k in range(LOOP_WINDOW, len(lines)):
+        if is_looping("\n".join(lines[:k]) + "\n"):
+            return "\n".join(lines[:k]), True
+    return text, False
+
+
 def article_markdown(path: Path) -> str:
     """The clean markdown of a parsed article (a MinerU zip or a markdown file): the input of the
     block model, as bioparser-build-dataset makes it."""
@@ -480,8 +490,23 @@ def article_markdown(path: Path) -> str:
     return clean_markdown(MarkdownSource(path, member).read_text())
 
 
-def _cache_path(
-    cache_dir: Path, model_path: str, article: Path, markdown: str, settings: Mapping[str, Any]
+def extract_cache_key(
+    model_path: str | Path, threshold: float | None, *, max_new_tokens: int, max_seq_length: int
+) -> dict[str, Any]:
+    """The settings of the outputs of one adapter in the cache of bioparser-extract: the prompt
+    version, the settings of the training (prompt_settings), the generation limits and the decision
+    threshold. scripts/vllm_extract.py writes outputs of another engine with the same key."""
+    return {
+        "prompt_version": PROMPT_VERSION,
+        **prompt_settings(model_path),
+        "max_new_tokens": max_new_tokens,
+        "max_seq_length": max_seq_length,
+        **({"decision_threshold": threshold} if threshold is not None else {}),
+    }
+
+
+def extract_cache_path(
+    cache_dir: Path, model_path: str | Path, article: Path, markdown: str, settings: Mapping[str, Any]
 ) -> Path:
     """The cache file of the outputs of one adapter for one article: <adapter>/<article>.<digest>.json.
     The digest is of the article text and the generation settings, so a new parse of the article
@@ -534,6 +559,12 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
         "bioparser-map-score --predictions",
     )
     ap.add_argument(
+        "--cache-only",
+        action="store_true",
+        help="use only the outputs in --cache-dir (for example the votes of scripts/vllm_extract.py); "
+        "stop if one is not there",
+    )
+    ap.add_argument(
         "--cache-dir",
         type=Path,
         help="keep the outputs of each adapter and article here (<adapter>/<article>.<digest>.json, "
@@ -543,26 +574,27 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
     args = ap.parse_args(argv)
     if not 1 <= args.min_votes <= len(args.models):
         ap.error(f"--min-votes must be 1 to {len(args.models)}")
+    if args.cache_only and args.cache_dir is None:
+        ap.error("--cache-only needs --cache-dir")
     markdowns = {path: article_markdown(path) for path in args.articles}  # Stops early for a bad file
     runs: dict[Path, list[list[dict[str, str]]]] = {path: [] for path in args.articles}
     for model_path in args.models:
         settings = prompt_settings(model_path)
         threshold = decision_threshold_of(model_path, args.decision_threshold)
-        key = {
-            "prompt_version": PROMPT_VERSION,
-            **settings,
-            "max_new_tokens": args.max_new_tokens,
-            "max_seq_length": args.max_seq_length,
-            **({"decision_threshold": threshold} if threshold is not None else {}),
-        }
+        key = extract_cache_key(
+            model_path, threshold, max_new_tokens=args.max_new_tokens, max_seq_length=args.max_seq_length
+        )
         caches = {
-            path: _cache_path(args.cache_dir, model_path, path, markdown, key)
+            path: extract_cache_path(args.cache_dir, model_path, path, markdown, key)
             for path, markdown in markdowns.items()
             if args.cache_dir is not None
         }
         outputs = {
             path: json.loads(c.read_text(encoding="utf-8")) for path, c in caches.items() if c.is_file()
         }
+        if len(outputs) < len(args.articles) and args.cache_only:
+            missing = sorted(path.name for path in args.articles if path not in outputs)
+            raise SystemExit(f"{model_path}: no cached outputs for {', '.join(missing)} (--cache-only)")
         if len(outputs) < len(args.articles):
             import torch
 

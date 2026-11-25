@@ -18,40 +18,21 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import time
-import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from bioparser_ft.chat import render_prompt, text_tokenizer
 from bioparser_ft.decision import calibrated_threshold
 from bioparser_ft.grpo_server import Sample, VllmServer
-from bioparser_ft.infer import LOOP_WINDOW, is_looping
+from bioparser_ft.infer import stop_loop
 from bioparser_ft.rowformat import DITTO
 from bioparser_ft.schema import NO_RECORDS
 
 
 def first_p_no(server: VllmServer, adapter: str, prompt: list[int]) -> float:
     """P("no") of the first answer token (the top 20 log-probabilities of the server)."""
-    body = {"model": adapter, "prompt": prompt, "max_tokens": 1, "temperature": 0, "logprobs": 20}
-    request = urllib.request.Request(
-        server.url + "/v1/completions",
-        data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(request, timeout=server.timeout) as response:
-        top = json.loads(response.read())["choices"][0]["logprobs"]["top_logprobs"][0]
-    return math.exp(top["no"]) if "no" in top else 0.0
-
-
-def stop_loop(text: str) -> tuple[str, bool]:
-    """The text up to the first line where infer.is_looping is True, and True if it stops there."""
-    lines = text.split("\n")
-    for k in range(LOOP_WINDOW, len(lines)):
-        if is_looping("\n".join(lines[:k]) + "\n"):
-            return "\n".join(lines[:k]), True
-    return text, False
+    return server.first_token_probability(adapter, prompt, "no")
 
 
 def main() -> None:
@@ -64,6 +45,9 @@ def main() -> None:
     ap.add_argument("--max-tokens", type=int, default=20000)
     ap.add_argument("--max-seq-length", type=int, default=32768)
     ap.add_argument("--workers", type=int, default=8, help="the requests at the same time")
+    ap.add_argument(
+        "--timeout", type=float, default=14400.0, help="the seconds for one request (a busy server is slow)"
+    )
     ap.add_argument(
         "--prefix",
         default="",
@@ -100,7 +84,7 @@ def main() -> None:
 
     processor = AutoProcessor.from_pretrained(str(args.adapter))
     tok = text_tokenizer(processor)
-    server = VllmServer(args.server)
+    server = VllmServer(args.server, timeout=args.timeout)
     server.wait()
     name = args.name or args.adapter.resolve().parent.name
     server.load_adapter(name, args.adapter)
@@ -153,10 +137,63 @@ def main() -> None:
             ]
         return Sample(prefix + sample.text, sample.tokens, sample.cut), seconds, others
 
+    def done_ids(path: Path | None) -> set[str]:
+        if path is None or not path.is_file():
+            return set()
+        with path.open(encoding="utf-8") as fh:
+            return {json.loads(line)["id"] for line in fh if line.strip()}
+
+    # The blocks of an earlier, stopped run stay: each block is written when it is done
+    done = done_ids(args.out)
+    if args.samples_out is not None:
+        done &= done_ids(args.samples_out)
+    todo = [i for i, r in enumerate(rows) if r["id"] not in done]
+    for path in (args.out, args.samples_out):
+        if path is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.is_file():  # Keep only the complete blocks
+                with path.open(encoding="utf-8") as fh:
+                    kept = [line for line in fh if line.strip() and json.loads(line)["id"] in done]
+                path.write_text("".join(kept), encoding="utf-8")
+
+    def write(i: int, sample: Sample, seconds: float, others: list[Sample]) -> None:
+        decision = (
+            {"p_no": round(p_no[i], 5), "decision_threshold": threshold} if threshold is not None else {}
+        )
+        text, looped = stop_loop(args.prefix + sample.text)
+        item = {
+            "id": rows[i]["id"],
+            "output": text,
+            "complete": not sample.cut and not looped,
+            "prompt_tokens": len(prompts[i]),
+            "new_tokens": len(sample.tokens),
+            "seconds": round(seconds, 3),
+            "engine": "vllm",
+            **decision,
+        }
+        if args.samples_out is not None:
+            texts, complete = [], []
+            for s in (sample, *others):
+                t, lp = stop_loop(args.prefix + s.text)
+                texts.append(t)
+                complete.append(not s.cut and not lp)
+            line = {
+                "id": rows[i]["id"],
+                "outputs": texts,
+                "complete": complete,
+                "temperature": args.temperature,
+                "min_p": args.min_p,
+                **decision,
+            }
+            with args.samples_out.open("a", encoding="utf-8") as out:
+                out.write(json.dumps(line, ensure_ascii=False) + "\n")
+        with args.out.open("a", encoding="utf-8") as out:  # After the samples: an id in --out is complete
+            out.write(json.dumps(item, ensure_ascii=False) + "\n")
+
     start = time.perf_counter()
     try:
         with ThreadPoolExecutor(args.workers) as pool:
-            if args.calibrate_on is not None:
+            if args.calibrate_on is not None and todo:
                 with (args.calibrate_on / "train.jsonl").open(encoding="utf-8") as fh:
                     train = [json.loads(line) for line in fh]
                 train = [r for r in train if not r.get("augment") and r.get("task", "records") == "records"]
@@ -171,58 +208,23 @@ def main() -> None:
                 print(
                     f"decision threshold {threshold:.4f} ({accuracy:.3f} right on {len(train)} training blocks)"
                 )
-                p_no[:] = list(pool.map(lambda q: first_p_no(server, name, q), prompts))
-            results = list(pool.map(greedy, range(len(rows))))
+                for i, value in zip(
+                    todo, pool.map(lambda i: first_p_no(server, name, prompts[i]), todo), strict=True
+                ):
+                    p_no[i] = value
+            futures = {pool.submit(greedy, i): i for i in todo}
+            for future in as_completed(futures):
+                write(futures[future], *future.result())
     finally:
         server.unload_adapter(name)
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    loops = 0
-    with args.out.open("w", encoding="utf-8") as out:
-        for i, (row, prompt, (sample, seconds, _)) in enumerate(zip(rows, prompts, results, strict=True)):
-            text, looped = stop_loop(args.prefix + sample.text)
-            loops += looped
-            item = {
-                "id": row["id"],
-                "output": text,
-                "complete": not sample.cut and not looped,
-                "prompt_tokens": len(prompt),
-                "new_tokens": len(sample.tokens),
-                "seconds": round(seconds, 3),
-                "engine": "vllm",
-                **(
-                    {"p_no": round(p_no[i], 5), "decision_threshold": threshold}
-                    if threshold is not None
-                    else {}
-                ),
-            }
-            out.write(json.dumps(item, ensure_ascii=False) + "\n")
-    empty = sum(s.text.strip() == "no records" for s, _, _ in results)
+    with args.out.open(encoding="utf-8") as fh:
+        lines = [json.loads(line) for line in fh if line.strip()]
+    empty = sum(x["output"].strip() == NO_RECORDS for x in lines)
     print(
-        f"{args.out}: {len(rows)} blocks in {time.perf_counter() - start:.0f} s; {empty} NO_RECORDS, "
-        f"{sum(s.cut for s, _, _ in results)} cut, {loops} loops stopped"
+        f"{args.out}: {len(lines)} blocks ({len(todo)} new) in {time.perf_counter() - start:.0f} s; "
+        f"{empty} NO_RECORDS, {sum(not x['complete'] for x in lines)} not complete"
     )
     if args.samples_out is not None:
-        args.samples_out.parent.mkdir(parents=True, exist_ok=True)
-        with args.samples_out.open("w", encoding="utf-8") as out:
-            for i, (row, (sample, _, others)) in enumerate(zip(rows, results, strict=True)):
-                texts, complete = [], []
-                for s in (sample, *others):
-                    text, looped = stop_loop(args.prefix + s.text)
-                    texts.append(text)
-                    complete.append(not s.cut and not looped)
-                item = {
-                    "id": row["id"],
-                    "outputs": texts,
-                    "complete": complete,
-                    "temperature": args.temperature,
-                    "min_p": args.min_p,
-                    **(
-                        {"p_no": round(p_no[i], 5), "decision_threshold": threshold}
-                        if threshold is not None
-                        else {}
-                    ),
-                }
-                out.write(json.dumps(item, ensure_ascii=False) + "\n")
         print(
             f"{args.samples_out}: {args.samples} outputs with temperature {args.temperature} for each block with records"
         )

@@ -1,0 +1,182 @@
+"""The block outputs of one adapter for parsed articles through a vLLM server, with the calibrated
+decision and the vote of samples, written into the cache of bioparser-extract. bioparser-extract
+--cache-dir DIR --cache-only then makes the ETS JSON from them (the vote of the adapters, the
+evidence, the names of the article).
+
+    scripts/vllm_server.sh 1 8001
+    uv run python scripts/vllm_extract.py --adapter outputs/final/v2/b4_s3407/lora_adapter \\
+        --articles fine_tuning_data/parsed/001.zip ... --cache-dir outputs/final/v4/cache --samples 8 --min-votes 4
+
+The blocks and prompts are those of bioparser-extract (schema.article_blocks and schema.block_messages,
+with the settings of the training of the adapter). The decision threshold is the "decision" of the
+adapter (bioparser-calibrate); an adapter without it is calibrated through the server on its training
+blocks (decision.calibrated_threshold; "engine": "vllm" in its bioparser_ft.json). A block with
+P("no") above the threshold is NO_RECORDS; for the other blocks the output starts with "ref=", and with
+--samples N the output is the vote of the greedy output and N samples (selection.select_text: the
+values that --min-votes of the N + 1 outputs give). Use a cache folder for the outputs of one method
+only: the cache key has the settings of the generation, not the method.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+from bioparser_ft.chat import render_prompt, text_tokenizer
+from bioparser_ft.decision import calibrated_threshold
+from bioparser_ft.grpo_server import VllmServer
+from bioparser_ft.infer import (
+    article_markdown,
+    extract_cache_key,
+    extract_cache_path,
+    prompt_settings,
+    read_training_metadata,
+    stop_loop,
+)
+from bioparser_ft.schema import NO_RECORDS, PROMPT_VERSION, article_blocks, block_messages
+from bioparser_ft.selection import select_text
+
+
+def calibrate(
+    server: VllmServer, name: str, adapter: Path, meta: dict[str, Any], tok: Any, processor: Any
+) -> float:
+    """Fit the decision threshold on the training blocks of the adapter through the server, and write it
+    into the bioparser_ft.json of the adapter."""
+    dataset_dir = Path(meta["config"]["dataset_dir"])
+    with (dataset_dir / "train.jsonl").open(encoding="utf-8") as fh:
+        rows = [json.loads(line) for line in fh]
+    rows = [r for r in rows if not r.get("augment") and r.get("task", "records") == "records"]
+    prompts = [
+        tok(render_prompt(processor, r["messages"]), add_special_tokens=False)["input_ids"] for r in rows
+    ]
+    with ThreadPoolExecutor(8) as pool:
+        p_no = list(pool.map(lambda q: server.first_token_probability(name, q, "no"), prompts))
+    empty = [r["messages"][-1]["content"].strip() == NO_RECORDS for r in rows]
+    threshold, fitted, accuracy = calibrated_threshold(p_no, empty)
+    meta["decision"] = {
+        "threshold": threshold,
+        "fitted_threshold": fitted,
+        "accuracy": round(accuracy, 4),
+        "accuracy_at_0.5": round(
+            sum((p > 0.5) == e for p, e in zip(p_no, empty, strict=True)) / len(rows), 4
+        ),
+        "blocks": len(rows),
+        "empty_blocks": sum(empty),
+        "dataset_dir": str(dataset_dir),
+        "engine": "vllm",
+        "method": "platt",
+        "probe": {"p_no": [round(p, 6) for p in p_no], "empty": empty},
+    }
+    (adapter / "bioparser_ft.json").write_text(
+        json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    print(
+        f"{adapter}: threshold {threshold:.4f} (fitted {fitted:.4f}; {accuracy:.3f} right on {len(rows)} blocks)"
+    )
+    return threshold
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--server", default="http://127.0.0.1:8001")
+    ap.add_argument("--adapter", type=Path, required=True)
+    ap.add_argument("--name", help="the adapter name on the server (default: the run folder)")
+    ap.add_argument("--articles", type=Path, nargs="+", required=True, help="parsed articles: MinerU zips")
+    ap.add_argument("--cache-dir", type=Path, required=True)
+    ap.add_argument("--samples", type=int, default=8, help="0: the greedy output only")
+    ap.add_argument("--min-votes", type=int, default=4, help="of the greedy output and the samples")
+    ap.add_argument("--temperature", type=float, default=1.0)
+    ap.add_argument("--min-p", type=float, default=0.2)
+    ap.add_argument("--max-new-tokens", type=int, default=20000)
+    ap.add_argument("--max-seq-length", type=int, default=32768)
+    ap.add_argument("--workers", type=int, default=6)
+    args = ap.parse_args()
+    if args.samples and not 1 <= args.min_votes <= args.samples + 1:
+        ap.error(f"--min-votes must be 1 to {args.samples + 1}")
+    meta = read_training_metadata(args.adapter)
+    if meta is None or meta.get("prompt_version") != PROMPT_VERSION:
+        raise SystemExit(f"{args.adapter}: not a block-model adapter of {PROMPT_VERSION}")
+    settings = prompt_settings(args.adapter)
+    if settings["two_step"]:
+        raise SystemExit(f"{args.adapter}: two steps are not supported")
+
+    from transformers import AutoProcessor
+
+    processor = AutoProcessor.from_pretrained(str(args.adapter))
+    tok = text_tokenizer(processor)
+    server = VllmServer(args.server)
+    server.wait()
+    name = args.name or args.adapter.resolve().parent.name
+    server.load_adapter(name, args.adapter)
+    ref = tok("ref=", add_special_tokens=False)["input_ids"]
+    try:
+        decision = meta.get("decision")
+        threshold = (
+            float(decision["threshold"])
+            if decision
+            else calibrate(server, name, args.adapter, meta, tok, processor)
+        )
+        key = extract_cache_key(
+            args.adapter, threshold, max_new_tokens=args.max_new_tokens, max_seq_length=args.max_seq_length
+        )
+
+        def block_output(messages: list[dict[str, str]]) -> list[Any]:
+            """[text, complete] of one block, as in the cache of bioparser-extract."""
+            prompt = tok(render_prompt(processor, messages), add_special_tokens=False)["input_ids"]
+            if server.first_token_probability(name, prompt, "no") > threshold:
+                return [NO_RECORDS, True]
+            prompt = prompt + ref
+            budget = min(args.max_new_tokens, args.max_seq_length - len(prompt))
+            outputs = server.sample(name, prompt, 1, temperature=0.0, max_tokens=budget, seed=0)
+            if args.samples:
+                outputs += server.sample(
+                    name,
+                    prompt,
+                    args.samples,
+                    temperature=args.temperature,
+                    max_tokens=budget,
+                    seed=1,
+                    min_p=args.min_p,
+                )
+            texts, complete = [], []
+            for s in outputs:
+                text, looped = stop_loop("ref=" + s.text)
+                texts.append(text)
+                complete.append(not s.cut and not looped)
+            if len(texts) == 1:
+                return [texts[0], complete[0]]
+            return [select_text(texts, complete, "vote", args.min_votes), True]
+
+        for path in args.articles:
+            start = time.perf_counter()
+            markdown = article_markdown(path)
+            cache = extract_cache_path(args.cache_dir, args.adapter, path, markdown, key)
+            if cache.is_file():
+                print(f"{path.name}: in the cache")
+                continue
+            blocks = [
+                block_messages(**where, prompt=settings["prompt"], output_format=settings["output_format"])
+                for where in article_blocks(
+                    markdown, block_chars=settings["block_chars"], glossary=settings["glossary"]
+                )
+            ]
+            with ThreadPoolExecutor(args.workers) as pool:
+                outputs = list(pool.map(block_output, blocks))
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cache.with_name(f".{cache.name}.tmp")
+            tmp.write_text(json.dumps(outputs, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(cache)
+            empty = sum(o[0].strip() == NO_RECORDS for o in outputs)
+            print(
+                f"{path.name}: {len(blocks)} blocks ({empty} NO_RECORDS) in {time.perf_counter() - start:.0f} s"
+            )
+    finally:
+        server.unload_adapter(name)
+
+
+if __name__ == "__main__":
+    main()

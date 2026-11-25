@@ -90,6 +90,16 @@ class VllmServer:
     def unload_adapter(self, name: str) -> None:
         self._post("/v1/unload_lora_adapter", {"lora_name": name})
 
+    def first_token_probability(self, model: str, prompt: list[int], token: str) -> float:
+        """The probability of a token (its text) as the first generated token after the prompt, from
+        the top 20 log-probabilities of the server (0 if it is not in them)."""
+        reply = self._post(
+            "/v1/completions",
+            {"model": model, "prompt": prompt, "max_tokens": 1, "temperature": 0, "logprobs": 20},
+        )
+        top = reply["choices"][0]["logprobs"]["top_logprobs"][0]
+        return math.exp(top[token]) if token in top else 0.0
+
     def sample(
         self,
         model: str,
