@@ -22,7 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -151,12 +151,14 @@ def main() -> None:
                 return [texts[0], complete[0]]
             return [select_text(texts, complete, "vote", args.min_votes), True]
 
+        # All the blocks of all the articles go to one pool (most articles have one or two blocks); the
+        # cache of an article is written when its last block is done
+        jobs: list[tuple[Path, Path, list[Any]]] = []
         for path in args.articles:
-            start = time.perf_counter()
             markdown = article_markdown(path)
             cache = extract_cache_path(args.cache_dir, args.adapter, path, markdown, key)
             if cache.is_file():
-                print(f"{path.name}: in the cache")
+                print(f"{path.name}: in the cache", flush=True)
                 continue
             blocks = [
                 block_messages(**where, prompt=settings["prompt"], output_format=settings["output_format"])
@@ -164,16 +166,33 @@ def main() -> None:
                     markdown, block_chars=settings["block_chars"], glossary=settings["glossary"]
                 )
             ]
-            with ThreadPoolExecutor(args.workers) as pool:
-                outputs = list(pool.map(block_output, blocks))
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            tmp = cache.with_name(f".{cache.name}.tmp")
-            tmp.write_text(json.dumps(outputs, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(cache)
-            empty = sum(o[0].strip() == NO_RECORDS for o in outputs)
-            print(
-                f"{path.name}: {len(blocks)} blocks ({empty} NO_RECORDS) in {time.perf_counter() - start:.0f} s"
-            )
+            jobs.append((path, cache, blocks))
+        start = time.perf_counter()
+        results: list[list[Any]] = [[None] * len(blocks) for _, _, blocks in jobs]
+        left = [len(blocks) for _, _, blocks in jobs]
+        with ThreadPoolExecutor(args.workers) as pool:
+            futures = {
+                pool.submit(block_output, messages): (j, b)
+                for j, (_, _, blocks) in enumerate(jobs)
+                for b, messages in enumerate(blocks)
+            }
+            for future in as_completed(futures):
+                j, b = futures[future]
+                results[j][b] = future.result()
+                left[j] -= 1
+                if left[j]:
+                    continue
+                path, cache, blocks = jobs[j]
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                tmp = cache.with_name(f".{cache.name}.tmp")
+                tmp.write_text(json.dumps(results[j], ensure_ascii=False), encoding="utf-8")
+                tmp.replace(cache)
+                empty = sum(o[0].strip() == NO_RECORDS for o in results[j])
+                print(
+                    f"{path.name}: {len(blocks)} blocks ({empty} NO_RECORDS); "
+                    f"{time.perf_counter() - start:.0f} s from the start",
+                    flush=True,
+                )
     finally:
         server.unload_adapter(name)
 
