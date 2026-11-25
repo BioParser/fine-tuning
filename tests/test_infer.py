@@ -120,3 +120,44 @@ def test_generate_from_messages_gives_the_new_tokens(monkeypatch: pytest.MonkeyP
         Model(), Tokenizer(), [{"role": "user", "content": "x"}], max_new_tokens=10
     )
     assert (gen.text, gen.complete, gen.prompt_tokens, gen.new_tokens) == ("5 6", True, 3, 3)
+
+
+def test_extract_cache_key_and_path(tmp_path: Path) -> None:
+    from bioparser_ft.infer import extract_cache_key, extract_cache_path
+    from bioparser_ft.schema import PROMPT_VERSION
+
+    meta = {
+        "prompt_version": PROMPT_VERSION,
+        "prompt": "full",
+        "block_chars": 36000,
+        "output_format": "keyed",
+    }
+    (tmp_path / "bioparser_ft.json").write_text(json.dumps(meta), encoding="utf-8")
+    key = extract_cache_key(tmp_path, None, max_new_tokens=20000, max_seq_length=32768)
+    assert key == {
+        "prompt_version": PROMPT_VERSION,
+        "prompt": "full",
+        "block_chars": 36000,
+        "two_step": False,
+        "output_format": "keyed",
+        "glossary": False,
+        "max_new_tokens": 20000,
+        "max_seq_length": 32768,
+    }
+    with_threshold = extract_cache_key(tmp_path, 0.97, max_new_tokens=20000, max_seq_length=32768)
+    assert with_threshold["decision_threshold"] == 0.97
+    article = Path("parsed/001.zip")
+    a = extract_cache_path(tmp_path / "cache", tmp_path, article, "text", key)
+    b = extract_cache_path(tmp_path / "cache", tmp_path, article, "text", with_threshold)
+    c = extract_cache_path(tmp_path / "cache", tmp_path, article, "other text", key)
+    assert a.name.startswith("001.") and a.parent == b.parent and len({a, b, c}) == 3
+
+
+def test_stop_loop_cuts_at_the_first_looping_line() -> None:
+    from bioparser_ft.infer import LOOP_WINDOW, stop_loop
+
+    rows = [f"taxon=T{i}\tvalue={i}" for i in range(10)]
+    assert stop_loop("\n".join(rows)) == ("\n".join(rows), False)
+    looping = rows + ["taxon=T\tvalue=1"] * (LOOP_WINDOW + 5)
+    text, looped = stop_loop("\n".join(looping))
+    assert looped and len(text.split("\n")) < len(looping)
