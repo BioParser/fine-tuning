@@ -168,3 +168,22 @@ def test_the_calibrated_threshold_only_corrects_a_drift_toward_no_records() -> N
     assert drifted[0] == drifted[1] and drifted[0] > 0.93  # Raised above the drift
     healthy = calibrated_threshold([0.01, 0.2, 0.3, 0.9], [False, False, True, True])
     assert healthy[1] < DECISION_FLOOR and healthy[0] == DECISION_FLOOR  # Never under the floor
+
+
+def test_the_platt_threshold_is_smooth_and_separates() -> None:
+    from bioparser_ft.decision import choose_threshold, platt_threshold
+
+    # Separable data: the threshold is between the two groups
+    t = platt_threshold([0.88, 0.91, 0.94, 0.95, 0.985, 0.99, 0.995], [False] * 4 + [True] * 3)
+    assert 0.95 < t < 0.985
+    # Two separate ranges with the best accuracy: choose_threshold jumps with a small change, the fit
+    # moves little
+    p_no = [0.1, 0.2, 0.32, 0.35, 0.37, 0.43, 0.5, 0.52, 0.62, 0.64, 0.65, 0.8, 0.9]
+    empty = [False, False, False, False, True, True, True, False, False, True, False, True, True]
+    moved = [*p_no[:8], 0.6, 0.66, *p_no[10:]]
+    assert abs(choose_threshold(p_no, empty)[0] - choose_threshold(moved, empty)[0]) > 0.2
+    assert abs(platt_threshold(p_no, empty) - platt_threshold(moved, empty)) < 0.05
+    # No ranking: 0.5
+    assert platt_threshold([0.9, 0.1], [False, True]) == 0.5
+    with pytest.raises(ValueError):
+        platt_threshold([0.5], [])

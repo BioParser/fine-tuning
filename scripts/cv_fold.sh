@@ -31,7 +31,7 @@ if [ ! -f "$out/lora_adapter/adapter_model.safetensors" ]; then
 fi
 # The decision threshold of the adapter (bioparser-calibrate, from its training blocks); bioparser-predict
 # uses it. CALIBRATE=0 skips this step (the most probable first token, as before 2026-11-25).
-if [ "${CALIBRATE:-1}" = 1 ] && ! grep -q '"decision"' "$out/lora_adapter/bioparser_ft.json"; then
+if [ "${CALIBRATE:-1}" = 1 ] && ! grep -q '"method": "platt"' "$out/lora_adapter/bioparser_ft.json"; then
   if ! HF_HUB_OFFLINE=1 uv run --offline bioparser-calibrate --adapter "$out/lora_adapter" --dataset-dir "$d" \
       >> "$log" 2>&1; then
     note "FAILED calibrate $run f$fold"

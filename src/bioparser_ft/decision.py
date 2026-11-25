@@ -21,19 +21,24 @@ stop sooner (0.83 times the target lines against 1.18 without it; weights 0.01 a
 The calibrated decision (bioparser-calibrate) changes no weights. A drifted adapter still ranks the
 blocks: its P("no") is higher for the blocks without records than for the blocks with records, but
 all values are near 1 (fold 3: medians 0.94 and 0.99). So each adapter gets its own threshold, from
-its training blocks (the labels are known there): choose_threshold. At inference, the first answer
+its training blocks (the labels are known there): platt_threshold, a logistic fit of "no records"
+on logit P("no") (Platt scaling). The threshold with the most right decisions (choose_threshold) is
+not stable: two separate ranges can have the same accuracy, and a small change of the probabilities
+moves the choice from one range to the other (E0 4B fold 0: 0.36 in two runs, 0.63 in a third). The
+logistic fit uses all the blocks, so it changes little. At inference, the first answer
 token is "no" (NO_RECORDS) if P("no") is above the threshold, else "no" is not allowed and the model
 writes the records (DecisionProcessor, infer.generate_from_messages). The threshold is never under
 DECISION_FLOOR (0.5): a missed block with records loses all its records, but the records of a block
 without records are partly removed by the evidence filter and the vote. So the calibration only
-corrects a drift toward NO_RECORDS. (Fold 0 without the floor: 0.345, two more blocks with records
-called NO_RECORDS.)
+corrects a drift toward NO_RECORDS. (E0 4B fold 0: the first rule gave 0.345 there, and two more test
+blocks with records were NO_RECORDS without the floor; the logistic fit gives 0.43.)
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
@@ -191,10 +196,66 @@ def choose_threshold(p_no: Sequence[float], empty: Sequence[bool]) -> tuple[floa
     return tied[len(tied) // 2], best
 
 
+def _sigmoid(z: float) -> float:
+    if z >= 0:
+        return 1.0 / (1.0 + math.exp(-z))
+    ez = math.exp(z)
+    return ez / (1.0 + ez)
+
+
+def platt_threshold(p_no: Sequence[float], empty: Sequence[bool], *, iterations: int = 100) -> float:
+    """The P("no") where a logistic fit of "no records" on logit P("no") gives 0.5 (Platt scaling).
+
+    The fit uses the targets of Platt, (N_empty + 1) / (N_empty + 2) for the blocks without records
+    and 1 / (N_records + 2) for the others, so separable data give a finite fit; Newton steps with
+    step halving. 0.5 if the fit gives no positive slope (P("no") does not rank the blocks).
+    """
+    if not p_no or len(p_no) != len(empty):
+        raise ValueError("platt_threshold needs one label for each probability")
+    eps = 1e-7
+    x = [math.log(min(max(p, eps), 1 - eps) / (1 - min(max(p, eps), 1 - eps))) for p in p_no]
+    n_empty = sum(empty)
+    high, low = (n_empty + 1) / (n_empty + 2), 1 / (len(empty) - n_empty + 2)
+    y = [high if e else low for e in empty]
+
+    def loss(a: float, b: float) -> float:  # The negative log-likelihood, without overflow
+        total = 0.0
+        for xi, yi in zip(x, y, strict=True):
+            z = a * xi + b
+            total += max(z, 0.0) + math.log1p(math.exp(-abs(z))) - yi * z
+        return total
+
+    a, b = 1.0, 0.0
+    current = loss(a, b)
+    for _ in range(iterations):
+        ga = gb = haa = hab = hbb = 0.0
+        for xi, yi in zip(x, y, strict=True):
+            q = _sigmoid(a * xi + b)
+            r, w = q - yi, q * (1 - q)
+            ga, gb = ga + r * xi, gb + r
+            haa, hab, hbb = haa + w * xi * xi, hab + w * xi, hbb + w
+        det = haa * hbb - hab * hab
+        if det <= 1e-12:
+            break
+        da, db = (hbb * ga - hab * gb) / det, (haa * gb - hab * ga) / det
+        step = 1.0
+        while step > 1e-6 and (new := loss(a - step * da, b - step * db)) > current:
+            step /= 2
+        if step <= 1e-6:
+            break
+        a, b = a - step * da, b - step * db
+        done = current - new < 1e-12
+        current = new
+        if done:
+            break
+    return _sigmoid(-b / a) if a > 0 else 0.5
+
+
 def calibrated_threshold(p_no: Sequence[float], empty: Sequence[bool]) -> tuple[float, float, float]:
-    """The decision threshold (the threshold of choose_threshold, not under DECISION_FLOOR), the
+    """The decision threshold (the threshold of platt_threshold, not under DECISION_FLOOR), the
     fitted threshold and the part of the right decisions of the fitted threshold."""
-    fitted, accuracy = choose_threshold(p_no, empty)
+    fitted = platt_threshold(p_no, empty)
+    accuracy = sum((p > fitted) == e for p, e in zip(p_no, empty, strict=True)) / len(p_no)
     return max(DECISION_FLOOR, fitted), fitted, accuracy
 
 
@@ -280,6 +341,9 @@ def calibrate_main(argv: Sequence[str] | None = None) -> None:
         "empty_blocks": sum(empty),
         "dataset_dir": str(args.dataset_dir),
         "engine": "transformers",
+        "method": "platt",
+        # The probe, to fit the threshold again without the GPU
+        "probe": {"p_no": [round(p, 6) for p in p_no], "empty": empty},
     }
     (args.adapter / "bioparser_ft.json").write_text(
         json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8"
