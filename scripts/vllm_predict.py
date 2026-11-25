@@ -5,7 +5,9 @@ bioparser-predict (preds_test.jsonl: id, output, complete, prompt_tokens, new_to
     uv run python scripts/vllm_predict.py --adapter outputs/cv5/RUN_f3/lora_adapter \\
         --dataset data/cv5/base_f3/test.jsonl --out outputs/cv5/RUN_f3/preds_test.jsonl
 
-Greedy decoding, as bioparser-predict. The server gives the same text as the Hugging Face inference
+Greedy decoding, as bioparser-predict. With --samples N the script also writes N outputs with a
+temperature for each block with records into --samples-out (the greedy output first), for
+scripts/select_samples.py (selection.py: MBR or the vote of the outputs). The server gives the same text as the Hugging Face inference
 for most blocks (scripts/vllm_check.py: 21 of 28 blocks; the others go apart after a near tie). The
 server has no loop stop, so the script cuts an output at the first line where infer.is_looping is
 True (the loop stop of the Hugging Face inference) and marks it as not complete. Use the same engine
@@ -66,6 +68,15 @@ def main() -> None:
         default="",
         help='the start of each answer (for example "ref="); the model writes the rest',
     )
+    ap.add_argument("--samples", type=int, default=0, help="the outputs with a temperature for each block")
+    ap.add_argument("--temperature", type=float, default=0.7)
+    ap.add_argument(
+        "--min-p",
+        type=float,
+        default=0.0,
+        help="the samples: no token under min_p times the probability of the most probable token",
+    )
+    ap.add_argument("--samples-out", type=Path, help="the file of the outputs of --samples")
     ap.add_argument(
         "--calibrate-on",
         type=Path,
@@ -76,6 +87,8 @@ def main() -> None:
     args = ap.parse_args()
     if args.prefix and args.calibrate_on is not None:
         ap.error("--prefix and --calibrate-on do not go together (the calibrated decision sets the start)")
+    if args.samples < 0 or (args.samples > 0) != (args.samples_out is not None):
+        ap.error("--samples N (N > 0) and --samples-out go together")
 
     from transformers import AutoProcessor
 
@@ -96,17 +109,34 @@ def main() -> None:
     p_no: list[float | None] = [None] * len(rows)
     ref = tok("ref=", add_special_tokens=False)["input_ids"]
 
-    def greedy(i: int) -> tuple[Sample, float]:
+    def greedy(i: int) -> tuple[Sample, float, list[Sample]]:
+        """The greedy output of block i, its time, and the outputs of --samples (none for a block
+        that the decision calls NO_RECORDS)."""
         start = time.perf_counter()
         prompt = prompts[i]
         prefix = ""
         if threshold is not None:
             if (p_no[i] or 0.0) > threshold:
-                return Sample(NO_RECORDS, [], cut=False), time.perf_counter() - start
+                return Sample(NO_RECORDS, [], cut=False), time.perf_counter() - start, []
             prompt, prefix = prompt + ref, "ref="
         budget = min(args.max_tokens, args.max_seq_length - len(prompt))
         sample = server.sample(name, prompt, 1, temperature=0.0, max_tokens=budget, seed=0)[0]
-        return Sample(prefix + sample.text, sample.tokens, sample.cut), time.perf_counter() - start
+        seconds = time.perf_counter() - start
+        others: list[Sample] = []
+        if args.samples and (threshold is not None or sample.text.strip() != NO_RECORDS):
+            others = [
+                Sample(prefix + s.text, s.tokens, s.cut)
+                for s in server.sample(
+                    name,
+                    prompt,
+                    args.samples,
+                    temperature=args.temperature,
+                    max_tokens=budget,
+                    seed=1 + i,
+                    min_p=args.min_p,
+                )
+            ]
+        return Sample(prefix + sample.text, sample.tokens, sample.cut), seconds, others
 
     start = time.perf_counter()
     try:
@@ -133,7 +163,7 @@ def main() -> None:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     loops = 0
     with args.out.open("w", encoding="utf-8") as out:
-        for i, (row, prompt, (sample, seconds)) in enumerate(zip(rows, prompts, results, strict=True)):
+        for i, (row, prompt, (sample, seconds, _)) in enumerate(zip(rows, prompts, results, strict=True)):
             text, looped = stop_loop(args.prefix + sample.text)
             loops += looped
             item = {
@@ -151,11 +181,36 @@ def main() -> None:
                 ),
             }
             out.write(json.dumps(item, ensure_ascii=False) + "\n")
-    empty = sum(s.text.strip() == "no records" for s, _ in results)
+    empty = sum(s.text.strip() == "no records" for s, _, _ in results)
     print(
         f"{args.out}: {len(rows)} blocks in {time.perf_counter() - start:.0f} s; {empty} NO_RECORDS, "
-        f"{sum(s.cut for s, _ in results)} cut, {loops} loops stopped"
+        f"{sum(s.cut for s, _, _ in results)} cut, {loops} loops stopped"
     )
+    if args.samples_out is not None:
+        args.samples_out.parent.mkdir(parents=True, exist_ok=True)
+        with args.samples_out.open("w", encoding="utf-8") as out:
+            for i, (row, (sample, _, others)) in enumerate(zip(rows, results, strict=True)):
+                texts, complete = [], []
+                for s in (sample, *others):
+                    text, looped = stop_loop(args.prefix + s.text)
+                    texts.append(text)
+                    complete.append(not s.cut and not looped)
+                item = {
+                    "id": row["id"],
+                    "outputs": texts,
+                    "complete": complete,
+                    "temperature": args.temperature,
+                    "min_p": args.min_p,
+                    **(
+                        {"p_no": round(p_no[i], 5), "decision_threshold": threshold}
+                        if threshold is not None
+                        else {}
+                    ),
+                }
+                out.write(json.dumps(item, ensure_ascii=False) + "\n")
+        print(
+            f"{args.samples_out}: {args.samples} outputs with temperature {args.temperature} for each block with records"
+        )
 
 
 if __name__ == "__main__":

@@ -91,23 +91,32 @@ class VllmServer:
         self._post("/v1/unload_lora_adapter", {"lora_name": name})
 
     def sample(
-        self, model: str, prompt: list[int], n: int, *, temperature: float, max_tokens: int, seed: int
+        self,
+        model: str,
+        prompt: list[int],
+        n: int,
+        *,
+        temperature: float,
+        max_tokens: int,
+        seed: int,
+        min_p: float = 0.0,
     ) -> list[Sample]:
-        """n outputs for the token ids of a prompt."""
-        reply = self._post(
-            "/v1/completions",
-            {
-                "model": model,
-                "prompt": prompt,
-                "n": n,
-                "temperature": temperature,
-                "top_p": 1.0,
-                "max_tokens": max_tokens,
-                "seed": seed,
-                "return_token_ids": True,
-                "skip_special_tokens": True,
-            },
-        )
+        """n outputs for the token ids of a prompt. min_p: a token with a probability under min_p times
+        the probability of the most probable token is not sampled (0: no limit)."""
+        body = {
+            "model": model,
+            "prompt": prompt,
+            "n": n,
+            "temperature": temperature,
+            "top_p": 1.0,
+            "max_tokens": max_tokens,
+            "seed": seed,
+            "return_token_ids": True,
+            "skip_special_tokens": True,
+        }
+        if min_p > 0:
+            body["min_p"] = min_p
+        reply = self._post("/v1/completions", body)
         out = []
         for choice in sorted(reply["choices"], key=lambda c: c["index"]):
             tokens = choice.get("token_ids") or []
