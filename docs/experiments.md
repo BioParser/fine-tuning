@@ -102,6 +102,7 @@ Rows are added when the runs end.
 | E0-4B | 4B LoRA, v10 recipe, seeds 3407 / 3408 (89 articles) | 0.436 / 0.592 | 0.294 / 0.455 | | NO_RECORDS collapse in folds 3 and 4 (see below) |
 | E0-9B | 9B QLoRA, v10 recipe, seeds 3407 / 3408 (89 articles) | 0.427 / 0.512 | 0.304 / 0.314 | | NO_RECORDS collapse in folds 3 and 4 |
 | E0-4B-cal | E0-4B with the calibrated decision (vLLM), seeds 3407 / 3408 | 0.611 / 0.624 | 0.448 / 0.481 | 0.720 | **accepted**: +0.123 [+0.047, +0.196] numbers against greedy on vLLM (0.430 / 0.560); see "The calibrated decision" |
+| E0-4B-vote | E0-4B s3407, calibrated (Platt), greedy + 8 samples (T 1.0, min_p 0.2), vote 4 of 9 (vLLM) | 0.708 (greedy 0.636) | 0.533 (greedy 0.481) | | **accepted**: +0.071 [+0.043, +0.106] (50:17) / +0.052 [+0.026, +0.079] (40:18); see "Selection from several outputs" |
 | E0, folds 0-2 only | 4B (mean of 2 seeds) against 9B (mean of 2 seeds), 46 articles | 0.702 / 0.691 | 0.474 / 0.443 | 0.793 / 0.734 | 9B not better: numbers -0.011 [-0.062, +0.045], value_lenient -0.031 [-0.082, +0.012]; silver value -0.060 [-0.119, -0.016] (31 articles, sign test 12:12) |
 
 **The NO_RECORDS collapse (found 2026-11-24 in E0).** The blocks with target rows that a run calls
@@ -280,3 +281,59 @@ the numbers F1 is about 0.10 higher (0.575 -> 0.687 and 0.604 -> 0.703 as the me
 the taxon is a large part of the errors. Test (running): the ditto token (`="`, one token) forbidden at
 the decoding (`vllm_predict.py --no-ditto`, logit bias -100); if it helps, targets without the taxon
 ditto are the training fix.
+
+**E2d: the format keyed_taxon (the taxon in full on each line; commit `c8f3246`), 4B s3407, vLLM,
+Platt, greedy and 8 samples (run `b4ktx`; the base: run `sq` of E0 4B s3407 with the same settings).**
+Partial results (numbers / value_lenient):
+
+| Fold | base greedy | keyed_taxon greedy | base vote 4 of 9 | keyed_taxon vote 4 of 9 |
+|---|---|---|---|---|
+| f0 (15 articles) | 0.508 / 0.384 | 0.635 / 0.469 (+0.128 [-0.009, +0.316], 7:2) | 0.546 / 0.390 | 0.619 / 0.444 |
+| f1 (16 articles) | 0.752 / 0.530 | 0.665 / 0.479 (-0.087 [-0.169, +0.013], 5:8) | 0.791 / 0.566 | 0.715 / 0.516 |
+| f0+f1 | 0.654 / 0.471 | 0.652 / 0.475 (-0.002) | 0.695 / 0.497 | 0.675 / 0.486 (-0.020) |
+
+The format removes the target error: 012 (783 client facts) 0.082 -> 0.804 (base: one taxon for all
+rows). The losses on fold 1 are other choices of the run: 146#1 "Oecomys jamari" without the "sp.
+nov." of the client rows (30 rows), 067#3 fewer rows (176 against 220 target rows). Folds 2-4 are
+running. The decoding test (the ditto token forbidden, E0 adapter): in 012#2 and 063#2 all 9 outputs
+have the right taxa (before: 7 of 9 and 2 of 9 with one taxon), but fold 0 greedy +0.002 / -0.036
+(the ban also forces trait, locality and source in full); stopped after fold 0.
+
+Sample vote, fold 1 (the first fold after the choice of k): vote 3 of 9 +0.027 [-0.014, +0.066] /
++0.029; vote 4 of 9 +0.040 [+0.004, +0.071] / +0.036 [+0.004, +0.068]; MBR +0.030 / +0.029.
+
+**The 9B on the vLLM server (GPU 0, port 8002).** `scripts/vllm_server.sh 0 8002 Qwen/Qwen3.5-9B
+c202236235762e1c871ad0ccb60c8ee5ba337b9a --language-model-only --gpu-memory-utilization 0.95
+--max-num-seqs 32`: bf16 weights 19.3 GB, KV cache 94,029 tokens (2.9 requests of 32,768 tokens); the
+default max_num_seqs 256 fails (142 state blocks of the linear-attention layers). The image has no
+bitsandbytes, so the QLoRA adapters run on the bf16 base. E0 9B s3407 fold 0, calibrated greedy: 573 s
+for 28 blocks; numbers 0.604 / value_lenient 0.450 (HF, threshold 0.5: 0.554 / 0.441; 4B greedy of the
+same settings 0.508 / 0.384). With --quantization fp8 (weights only): KV cache 280,665 tokens, 430 s,
+numbers 0.575 / 0.440 (-0.029 against bf16), 14 of 28 blocks with the same text, the fitted threshold
+0.609 against 0.545: the comparisons use bf16.
+
+**4B against 9B, E0 seed 3407, vLLM bf16, Platt, greedy** (9B thresholds: f0 0.545, f1 0.658, f2
+0.631, f3 0.985, f4 0.986), folds 0, 1, 2, 4 (63 articles; fold 3 of the 4B is running again): numbers
+0.652 (4B) / 0.683 (9B), +0.030 [-0.033, +0.127], articles 28:20; value_lenient 0.503 / 0.502, -0.001
+[-0.056, +0.055]; silver value 0.741 / 0.739 (42 articles). No clear difference, as with HF on folds
+0-2. The 9B costs about two times the GPU time in training and in inference.
+
+**The sample vote on all 5 folds (E0 4B s3407, vLLM, Platt; 89 articles; run `sq`).** Numbers /
+value_lenient against the greedy output of the same runs (0.636 / 0.481):
+
+| Selection | numbers | value_lenient |
+|---|---|---|
+| vote 3 of 9 (chosen on fold 0) | 0.692, +0.056 [+0.025, +0.091], articles 49:22 | 0.511, +0.031 [+0.008, +0.058] |
+| **vote 4 of 9** | **0.708, +0.071 [+0.043, +0.106], 50:17** | **0.533, +0.052 [+0.026, +0.079], 40:18** |
+| vote 5 of 9 | 0.699, +0.063 [+0.032, +0.100] | 0.523, +0.042 [+0.013, +0.074] |
+| MBR | 0.681, +0.044 [+0.009, +0.081] | 0.513, +0.032 [-0.001, +0.062] |
+
+k = 4 was preferred after folds 0 and 4; on the folds after that choice (1-3, 50 articles) vote 4
+against vote 3: +0.019 [-0.002, +0.035] (26:13) / +0.016 [+0.005, +0.027] (24:10), and vote 4 against
+greedy +0.051 [+0.026, +0.075] / +0.033 [+0.012, +0.053]. **Accepted: greedy + 8 samples, 4 of 9
+votes** (`scripts/vllm_predict.py --samples 8 --temperature 1.0 --min-p 0.2`, `scripts/select_samples.py
+--method vote --min-votes 4`; for articles `scripts/vllm_extract.py`). The cost: 8 samples for each
+block with records, about 5 times the server time of greedy.
+
+E0 9B s3407 greedy on all 5 folds (same settings): numbers 0.641 against 0.636 of the 4B (+0.004
+[-0.049, +0.087], 36:31), value_lenient 0.463 against 0.481 (-0.017 [-0.078, +0.036]).
