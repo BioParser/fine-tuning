@@ -74,9 +74,24 @@ def name_parts(name: str) -> list[str]:
     return parts
 
 
+_VALUE_MARKS = re.compile(r"[†‡§¶*#]+")  # Footnote marks without "^" ("41.2‡")
+_LATEX_PM = re.compile(r"\\pm\b")  # "$41.2 \pm 1.3$" of the parser
+_LATEX_REST = re.compile(r"\\[,;!]|[${}]")
+_RANGE_WORD = re.compile(r"(?<=\d)\s*\bto\b\s*(?=\d)")  # "151 to 157"
+
+
+def _value_form(text: str) -> str:
+    """The text of a cell without the marks of a value cell: footnote marks ("^A", "‡"), the LaTeX of the
+    parser ("$", "\\pm") and the range word "to" between two numbers."""
+    text = _VALUE_MARKS.sub("", _FOOTNOTE_MARK.sub("", text))
+    text = _LATEX_REST.sub("", _LATEX_PM.sub("±", text))
+    return _RANGE_WORD.sub("-", text).strip()
+
+
 def _is_value(text: str) -> bool:
-    """A value cell, also with footnote marks ("1.63±0.06^A") and other range marks ("5.76~6.70")."""
-    text = _FOOTNOTE_MARK.sub("", text).strip()
+    """A value cell, also with footnote marks ("1.63±0.06^A", "41.2‡"), other range marks ("5.76~6.70",
+    "154 ± 4.24(151 to 157)") and the LaTeX of the parser ("$41.2 \\pm 1.3$")."""
+    text = _value_form(text)
     return is_value_text(text) or bool(_NUMBERS_ONLY.fullmatch(text))
 
 
@@ -225,5 +240,5 @@ def article_trait_names(items: Sequence[dict[str, Any]], doc: Document, text: st
             label = table_trait_name(record, doc.table(item["table"]), item["cells"], defined)
         else:
             label = text_trait_name(record, item.get("text", ""))
-        if label:
+        if label and not _is_value(label):  # A value text is not a trait name: keep the name of the model
             record["verbatimTraitName"] = label

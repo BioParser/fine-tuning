@@ -5,7 +5,13 @@ from __future__ import annotations
 from typing import Any
 
 from bioparser_ft.document import Document, build_document
-from bioparser_ft.traitnames import article_trait_names, name_parts, table_trait_name, text_trait_name
+from bioparser_ft.traitnames import (
+    _is_value,
+    article_trait_names,
+    name_parts,
+    table_trait_name,
+    text_trait_name,
+)
 
 
 def table_block(html: str, caption: str = "") -> dict[str, Any]:
@@ -170,3 +176,24 @@ def test_units_and_other_range_marks_are_not_labels() -> None:
         "PW1: breadth of palate", "6.30", "C. dong", measurementValue_min="5.90", measurementValue_max="6.80"
     )
     assert table_trait_name(pw1, ranges, [(1, 3), (2, 3)], no_definitions) == "PW1"
+
+
+def test_the_forms_of_a_value_cell() -> None:
+    for text in ("154 ± 4.24(151 to 157)", "41.2‡", "$41.2 \\pm 1.3$", "1.63±0.06^A", "5.76~6.70"):
+        assert _is_value(text), text
+    for text in ("total length (TL)", "Toothrow to M3", "N. macrotis", "CML1404"):
+        assert not _is_value(text), text
+
+
+def test_a_value_with_a_range_word_is_not_the_trait_name_of_the_next_value() -> None:
+    # Article 114 (review): the second taxon got "154 ± 4.24(151 to 157)" as its trait name
+    html = (
+        "<table><tr><td></td><td>C. barapi</td><td>C. other</td></tr>"
+        "<tr><td>total length (TL)</td><td>154 ± 4.24(151 to 157)</td><td>111.23 ± 5.21(102 to 122)</td></tr></table>"
+    )
+    doc = document(html)
+    items: list[dict[str, Any]] = [
+        {"record": rec("TL", "111.23", taxon="C. other"), "table": "T1", "cells": [(1, 2)], "text": "111.23"}
+    ]
+    article_trait_names(items, doc, "")
+    assert items[0]["record"]["verbatimTraitName"] == "total length (TL)"
