@@ -131,6 +131,7 @@ Rows are added when the runs end.
 | E0-9B-vote | E0 9B s3407, calibrated (Platt), greedy + 8 samples, vote 4 of 9 (vLLM bf16) | 0.694 (greedy 0.640) | 0.499 (greedy 0.464) | 0.736 (greedy 0.684) | the vote helps the 9B too: +0.054 [+0.016, +0.084] / +0.035 [+0.012, +0.056]; against the 4B s3407 vote (0.708 / 0.533 / 0.779): -0.014 [-0.062, +0.046] / -0.033 [-0.096, +0.021] / -0.043 [-0.097, +0.004]: the 9B is not better alone |
 | E0-9B-vote s3408 | the same, seed 3408 | 0.671 (greedy 0.597) | 0.465 (greedy 0.413) | | the vote: +0.075 [+0.016, +0.120] / +0.052 [-0.001, +0.091]; the 9B pair: see "Two 9B members" |
 | E0, folds 0-2 only | 4B (mean of 2 seeds) against 9B (mean of 2 seeds), 46 articles | 0.702 / 0.691 | 0.474 / 0.443 | 0.793 / 0.734 | 9B not better: numbers -0.011 [-0.062, +0.045], value_lenient -0.031 [-0.082, +0.012]; silver value -0.060 [-0.119, -0.016] (31 articles, sign test 12:12) |
+| E4b | GRPO on the best 4B (4B aug s3407, 5 folds): only the blocks with records, the outputs after "ref=", 8 outputs at T 1.0 / min_p 0.2, one pass, lr 1e-5; vote 4 of 9 | 0.750 (SFT 0.767) | 0.539 (SFT 0.567) | 0.794 (SFT 0.800) | **rejected**: -0.017 [-0.041, +0.009] / -0.028 [-0.099, +0.064]; silver record_lenient -0.078 [-0.164, -0.010]; see "E4b" |
 | E5b-aug | 4B on simulated examples (augment 2.0, the recipe of B1), seeds 3407 / 3408, calibrated, vote 4 of 9 | 0.767 / 0.749 (greedy 0.712 / 0.686) | 0.567 / 0.543 (greedy 0.536 / 0.527) | | **accepted for the 4B**: the mean of 2 seeds against the 4B: +0.064 [+0.007, +0.118] (55:25) / +0.031 [-0.062, +0.108]; see "The models of B1 with the sample vote" |
 | E5b-s3409 | 4B s3409, calibrated, vote 4 of 9 | 0.679 (greedy 0.576) | 0.508 (greedy 0.430) | | a member of B1 |
 | E5b-vote7 | the 7 models (B1 + 9B s3408), each vote 4 of 9, then 4 of 7 votes, delivered form | 0.739 | 0.494 | 0.797 | **the final system of plan v4** (rule 4 of eval_b1s.sh); against the 4B pair: +0.037 [+0.005, +0.059] / +0.023 [-0.006, +0.041] |
@@ -644,3 +645,34 @@ adapter and 51 to 74 minutes for a 9B adapter (vLLM, one RTX 3090). Without fine
 delivered). Each size with its best recipe (the 4B with simulated examples; the 9B was not trained with
 them): CV numbers +0.057 [-0.012, +0.116] and value_lenient +0.032 [+0.002, +0.060] for the 4B aug pair;
 on gold, no clear difference.
+
+**E4b: GRPO on the best 4B (2026-11-26; the user: "can you try GRPO on top of the best model to see if it
+can further improve"; `outputs/cv5/grpo_aug.sh`, commit `67b9d25`; the settings and the rule were fixed
+before the run).** GRPO started from the trained SFT adapters of 4B aug s3407 (the best single model on
+CV), one for each fold, and wrote new adapters (`outputs/cv5/b4auggrpo_s3407_f<k>`; the SFT adapters did not
+change). The changes against E4: GRPO trains only the blocks with records, and each output starts after
+"ref=" (`--records-only`), so the calibrated decision decides NO_RECORDS and GRPO does not train it; the
+outputs of a group use the sampler of the sample vote (8 outputs, T 1.0, min_p 0.2); one pass, lr 1e-5.
+Training: 73 to 87 blocks for each fold (the token limits), 19 to 22 steps of 4 blocks, 57 to 82 minutes
+for each fold on both GPUs (6.3 hours); then the sample vote of the 5 folds (1.5 hours). The mean reward of
+a step does not go up in a fold (first half of the steps against second half: 0.62 -> 0.55, 0.61 -> 0.58,
+0.58 -> 0.60, 0.69 -> 0.55, 0.36 -> 0.51; each step has other blocks). Against the same SFT adapters (89
+articles; silver 57; `outputs/cv5/cmp_grpoaug/`):
+
+| GRPO - SFT | numbers | value_lenient | silver value | silver cell | silver record_lenient |
+|---|---|---|---|---|---|
+| vote 4 of 9 (the measure of the rule) | -0.017 [-0.041, +0.009] (26:38) | -0.028 [-0.099, +0.064] | -0.006 [-0.026, +0.015] | -0.002 [-0.022, +0.017] | **-0.078 [-0.164, -0.010]** |
+| greedy | -0.007 [-0.039, +0.029] | -0.036 [-0.115, +0.060] | +0.018 [-0.006, +0.047] | +0.014 [-0.012, +0.046] | **-0.074 [-0.164, -0.005]** |
+
+**Rejected** by the rule (no interval above 0; a clear loss of the full records). So there was no gold look
+(the user: "if GRPO helps, go ahead with the gold look"); the prepared scripts of that look
+(`outputs/final/v5/grpo_final.sh`, `gold_look.sh`, `outputs/cv5/eval_b3g.sh`) did not run. What GRPO
+changed (the vote outputs): the decision did not move (NO_RECORDS on 73 test blocks against 74; the
+thresholds of the folds 0.5, 0.5, 0.5, 0.5, 0.595 against 0.5, 0.5, 0.5, 0.5, 0.577), so `--records-only`
+did what it must do. But GRPO learned to leave out the fields that the reward does not measure: the part of
+the records with a life stage 0.254 -> 0.144, a locality 0.475 -> 0.379, n 0.606 -> 0.495, sex 0.239 ->
+0.209, a statistic 0.461 -> 0.406, a dispersion 0.417 -> 0.371 (12,255 -> 13,631 records). The reward (the
+numbers F1 and value_lenient F1 of the rows, minus the invented numbers) does not see these fields, so the
+shorter outputs cost nothing in the reward and the full records got worse. A next GRPO needs a reward
+with all the fields of the record (for example record_lenient, or the agreement of each field of the aligned
+rows). This is the fourth GRPO without a gain (plan v1, plan v3 round 2, E4, E4b).
