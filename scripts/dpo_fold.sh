@@ -33,6 +33,15 @@ if [ ! -f "$out/lora_adapter/adapter_model.safetensors" ]; then
     exit 1
   fi
 fi
+# The decision threshold of the DPO adapter (bioparser-calibrate on its training blocks), as in cv_fold.sh: DPO
+# changes P("no"), so the threshold of the SFT adapter does not apply (CALIBRATE=0 skips this step)
+if [ "${CALIBRATE:-1}" = 1 ] && ! grep -q '"method": "platt"' "$out/lora_adapter/bioparser_ft.json"; then
+  if ! HF_HUB_OFFLINE=1 uv run --offline bioparser-calibrate --adapter "$out/lora_adapter" --dataset-dir "$d" \
+      >> "$log" 2>&1; then
+    note "FAILED calibrate $run f$fold"
+    exit 1
+  fi
+fi
 if [ ! -s "$out/preds_test.jsonl" ] || [ "$(wc -l < "$out/preds_test.jsonl")" -lt "$(wc -l < "$d/test.jsonl")" ]; then
   if ! HF_HUB_OFFLINE=1 uv run --offline bioparser-predict --model "$out/lora_adapter" --dataset "$d/test.jsonl" \
       --max-new-tokens 20000 --out "$out/preds_test.jsonl" >> "$log" 2>&1; then

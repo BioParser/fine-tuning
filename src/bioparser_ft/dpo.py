@@ -276,7 +276,7 @@ def train_main(argv: Sequence[str] | None = None) -> None:
 
     import torch
 
-    from .grpo import load_trainable_adapter
+    from .grpo import load_trainable_adapter, without_decision
 
     torch.manual_seed(args.seed)
     start = time.perf_counter()
@@ -354,7 +354,7 @@ def train_main(argv: Sequence[str] | None = None) -> None:
         shutil.rmtree(out)
     shutil.copytree(args.adapter, out)  # The tokenizer files and bioparser_ft.json of the SFT
     model.save_pretrained(str(out))
-    meta = dict(meta)
+    meta = without_decision(meta)  # DPO changes P("no"): the DPO adapter is calibrated again
     meta["dpo"] = {
         "sft_adapter": str(args.adapter),
         "pairs": str(args.pairs),

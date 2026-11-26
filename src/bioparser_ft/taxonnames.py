@@ -58,13 +58,22 @@ _SUBGENUS = re.compile(r"\([A-Z][a-z]+\)")
 _NAME_WORD = re.compile(r"[a-z][a-z.\-]*")  # An epithet, or "cf.", "aff.", "sp.", "ssp."
 
 
+_OPEN_SP = re.compile(r"spp?\.?", re.IGNORECASE)  # "sp.", "spp." of a name in open nomenclature
+_DESIGNATION = re.compile(r"(?:\d+[A-Za-z]?|[A-Z]|[a-z]\d+)\.?")  # After "sp.": "1", "A", "2b", "a1"
+_SP_NUMBER = re.compile(r"spp?\d+[A-Za-z]?", re.IGNORECASE)  # "sp1", "sp2a"
+
+
 def name_words(name: str) -> list[str]:
     """The words of a taxon name without "sp. nov.", a subgenus and the authority: "Myotis
-    (Chrysopteron) ater Peters, 1866" gives ["Myotis", "ater"]."""
+    (Chrysopteron) ater Peters, 1866" gives ["Myotis", "ater"]. A morphospecies keeps its designation
+    ("Soriculus sp. 1", "Oligoryzomys sp1", "Myotis sp. A"), so two morphospecies stay apart."""
     words = NEW_NAME.sub("", " ".join(name.split())).split()
     out = words[:1]
     for word in words[1:]:
         if _SUBGENUS.fullmatch(word):
+            continue
+        if _SP_NUMBER.fullmatch(word) or (_OPEN_SP.fullmatch(out[-1]) and _DESIGNATION.fullmatch(word)):
+            out.append(word)
             continue
         if not _NAME_WORD.fullmatch(word):
             break  # An author, a year or other text

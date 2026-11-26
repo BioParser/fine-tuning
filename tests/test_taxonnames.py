@@ -176,3 +176,27 @@ def test_correct_table_taxa_changes_only_the_wrong_taxa() -> None:
     assert "scientificName" not in items[0]["record"]  # derive_fields gives it again for the new name
     assert items[1]["record"]["verbatimScientificName"] == "N. macrotis"
     assert items[2]["record"]["verbatimScientificName"] == "Nyctinomops femorosaccus"  # A sentence: no change
+
+
+def test_a_morphospecies_keeps_its_designation() -> None:
+    assert name_words("Rattus sp. 1") == ["Rattus", "sp.", "1"]
+    assert name_words("Oligoryzomys sp1") == ["Oligoryzomys", "sp1"]
+    assert name_words("Myotis sp. A") == ["Myotis", "sp.", "A"]
+    assert name_words("Myotis ater 1866") == [
+        "Myotis",
+        "ater",
+    ]  # A year after an epithet is not a designation
+    one = name_pattern("Soriculus sp. 1")
+    assert one is not None and one.search("S. sp. 1 (n = 4)") and not one.search("Soriculus sp. 2")
+
+
+def test_a_glued_abbreviation_gives_the_full_name_and_the_rank() -> None:
+    from bioparser_ft.maptask import derive_fields
+
+    items: list[dict[str, Any]] = [
+        {"record": {"verbatimScientificName": "V.foramena", "verbatimTraitName": "FA"}}
+    ]
+    derive_fields(items, "We studied Vernaya foramena in the forest.")
+    record = items[0]["record"]
+    assert record["verbatimScientificName"] == "V.foramena"  # As the table writes it
+    assert record["scientificName"] == "Vernaya foramena" and record["taxonRank"] == "Species"

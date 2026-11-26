@@ -154,3 +154,15 @@ def test_json_round_trip() -> None:
     payload = json.loads(res.to_json())
     assert payload["complete"] is True and payload["records"][0]["author"] == "BioParser"
     assert records_from_json(res.to_json()) == res.records
+
+
+def test_the_study_itself_has_no_references_in_the_ets_form() -> None:
+    from bioparser_ft.postprocess import ets_record, is_own_study
+
+    for own in ("Original study", "This study", '"Original study"', " this study. ", "(Present study)"):
+        assert is_own_study(own), own
+        assert ets_record({"associatedReferences": own})["references"] == "", own
+    assert ets_record({"associatedReferences": "Smith 1990"})["references"] == "Smith 1990"
+    both = ets_record({"associatedReferences": "Smith 1990 | This study"})
+    assert both["references"] == "Smith 1990"  # In a list, only the other sources stay
+    assert not is_own_study("Smith 1990 (this study area)")

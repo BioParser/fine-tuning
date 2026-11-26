@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .rowformat import parse_model_text
-from .schema import CONSTANT_COLUMNS, ETS_COLUMNS, ETS_RECORD_COLUMNS, ORIGINAL_STUDY
+from .schema import CONSTANT_COLUMNS, ETS_COLUMNS, ETS_RECORD_COLUMNS
 from .tsv import Record, canonicalize
 
 _PARENTHESES = re.compile(r"\([^)]*\)")  # "(Subgenus)" or "(Linnaeus, 1758)"
@@ -72,15 +72,26 @@ def infer_taxon_rank(name: str) -> str:
     return {2: "Species", 3: "Subspecies"}.get(len(epithets), "")
 
 
+OWN_STUDY = frozenset({"original study", "this study", "present study", "this paper", "present paper"})
+
+
+def is_own_study(source: str) -> bool:
+    """True for a source that is the study itself ("Original study", "This study", '"Original study"'):
+    the casefolded text without quotes, brackets, spaces and a final dot."""
+    return source.strip().strip("\"'“”‘’()[] ").rstrip(".").strip().casefold() in OWN_STUDY
+
+
 def ets_record(record: Mapping[str, str]) -> Record:
     """A record of the table pipeline in the ETS form (schema.ETS_RECORD_COLUMNS).
 
-    The cited source (associatedReferences of the pipeline) becomes references, and ORIGINAL_STUDY
-    becomes an empty value. taxonRank is in lowercase.
+    The cited source (associatedReferences of the pipeline) becomes references, and the study itself
+    (is_own_study: "Original study", "This study") becomes an empty value (docs/annotation.md section 6);
+    in a list of sources (" | "), only its other sources stay. taxonRank is in lowercase.
     """
     out = {column: record.get(column, "") for column in ETS_RECORD_COLUMNS}
     source = record.get("associatedReferences", "")
-    out["references"] = "" if source.casefold() == ORIGINAL_STUDY.casefold() else source
+    parts = [p.strip() for p in source.split(" | ")] if " | " in source else [source]
+    out["references"] = " | ".join(p for p in parts if p and not is_own_study(p))
     out["taxonRank"] = out["taxonRank"].lower()
     return out
 

@@ -540,6 +540,9 @@ def article_text(doc: Document) -> str:
     return "\n".join(p for p in parts if p)
 
 
+_GLUED_ABBREVIATION = re.compile(r"^([A-Z][a-z]{0,2}\.)(?=[a-z])")  # "V.foramena", "Ch.pygerythrus"
+
+
 def derive_fields(items: Sequence[dict[str, Any]], text: str) -> None:
     """Add scientificName (accepted_name), its taxonRank, and traitName (defined_trait_name) to the
     records that do not have them. text: article_text of the document."""
@@ -548,7 +551,8 @@ def derive_fields(items: Sequence[dict[str, Any]], text: str) -> None:
     for item in items:
         verbatim = item["record"].get("verbatimScientificName", "")
         if verbatim and verbatim not in names:
-            names[verbatim] = accepted_name(verbatim, text)
+            # "V.foramena" as the table writes it: the words of the name are "V." and "foramena"
+            names[verbatim] = accepted_name(_GLUED_ABBREVIATION.sub(r"\1 ", verbatim), text)
     # A second pass: the abbreviated words at the start of a resolved name ("Ch. p." of "Ch. p.
     # hilgerti") have the same full words in the other names of the article ("Ch. p. pygerythrus")
     prefixes: dict[tuple[str, ...], set[tuple[str, ...]]] = {}

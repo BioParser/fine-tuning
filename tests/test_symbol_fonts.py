@@ -201,3 +201,17 @@ def test_the_command_copies_all_pdfs_and_reports_the_repairs(tmp_path: Path) -> 
             "changes": [{"font": "AdvP4C4E74", "glyph": "C6", "before": None, "after": "\u00b1", "count": 1}],
         }
     }
+
+
+def test_the_repair_does_not_overwrite_the_pdfs(tmp_path: Path) -> None:
+    from bioparser_ft.symbol_fonts import main, repair_pdf
+
+    pdf = tmp_path / "a.pdf"
+    pdf.write_bytes(b"%PDF-1.4 the client file")
+    with pytest.raises(SystemExit):
+        main([str(tmp_path), str(tmp_path)])  # The same folder: an error before any copy
+    with pytest.raises(SystemExit):
+        main([str(tmp_path), str(tmp_path / ".." / tmp_path.name)])  # Also by another path
+    with pytest.raises(ValueError):
+        repair_pdf(pdf, pdf)
+    assert pdf.read_bytes() == b"%PDF-1.4 the client file"

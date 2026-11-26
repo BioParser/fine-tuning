@@ -541,6 +541,8 @@ def repair_pdf(source: Path, target: Path) -> Repair:
     from pypdf import PdfWriter
     from pypdf.generic import DecodedStreamObject, NameObject
 
+    if target.resolve() == source.resolve():
+        raise ValueError(f"{target}: the copy must not overwrite its source PDF")
     result = Repair()
     try:
         writer = PdfWriter(clone_from=str(source))
@@ -578,6 +580,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("out_dir", type=Path, help="the folder of the copies (repaired or not)")
     ap.add_argument("--report", type=Path, help="a JSON file with the changes of each PDF")
     args = ap.parse_args(argv)
+    # The copies must not overwrite the PDFs: the source PDFs (the client files) stay as they are
+    if args.out_dir.resolve() == args.pdf_dir.resolve():
+        ap.error("out_dir must be another folder than pdf_dir: the PDFs must not be overwritten")
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     logging.getLogger("pypdf").setLevel(logging.ERROR)
     report: dict[str, Any] = {}
