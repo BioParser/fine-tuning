@@ -27,9 +27,28 @@ commit, its recipe and its adapters (the adapters and the predictions are in `ou
 
 ## The current best system
 
-★ **B1** (2026-11-24): the vote of 6 block-model adapters (`outputs/final/v2`: 4B seeds 3407, 3408,
-3409; 4B on simulated data, seeds 3407 and 3408; 9B QLoRA seed 3407), 3 of 6 votes, only the
-records with evidence, the trait and taxon names of the article (commits `9750810`, `f8eef18`).
+★ **B3** (2026-11-26, plan v4): the vote of 7 block-model adapters (`outputs/final/v4`: 4B seeds 3407,
+3408, 3409; 4B on simulated data, seeds 3407 and 3408; 9B QLoRA seeds 3407 and 3408). Each adapter gives
+its sample vote (calibrated decision; greedy + 8 samples, T 1.0, min_p 0.2, 4 of 9 votes; vLLM). Then 4 of
+7 votes, only the records with evidence, and the trait and taxon names of the article. It was chosen on
+CV5-nogold only (rule 4 of `outputs/cv5/eval_b1s.sh`). It replaced B1 by the rule that was fixed before
+the gold look (commit `736c583`; see "The gold look of plan v4").
+
+    # 1. each adapter: its sample vote through a vLLM server (scripts/vllm_server.sh GPU PORT [MODEL] ...;
+    #    the 4B adapters on a 4B server, the 9B adapters on a 9B server)
+    uv run python scripts/vllm_extract.py --server URL --adapter outputs/final/v4/MODEL/lora_adapter \
+        --articles A.zip ... --cache-dir CACHE --samples 8 --min-votes 4
+    # 2. the vote of the 7 adapters, from the cache
+    bioparser-extract --articles A.zip ... --models outputs/final/v4/{b4_s3408,b9_s3407,b4aug_s3407,b4_s3407,b4_s3409,b4aug_s3408,b9_s3408}/lora_adapter \
+        --min-votes 4 --cache-dir CACHE --cache-only --out-dir OUT
+
+Gold: numbers 0.679, value_lenient 0.647, value 0.539, cell 0.507, record_lenient 0.022 (against B1: +0.011
+[-0.065, +0.082] / +0.027 [-0.045, +0.097]; no level is clearly different). CV5-nogold, delivered form:
+numbers 0.739, value_lenient 0.494.
+
+The previous best, **B1** (2026-11-24): the vote of 6 block-model adapters (`outputs/final/v2`: the 7
+adapters above without 9B s3408), greedy, 3 of 6 votes, only the records with evidence, the trait and
+taxon names of the article (commits `9750810`, `f8eef18`).
 
     bioparser-extract --articles A.zip ... --models outputs/final/v2/{b4_s3408,b9_s3407,b4aug_s3407,b4_s3407,b4_s3409,b4aug_s3408}/lora_adapter --min-votes 3 --out-dir OUT
 
@@ -77,7 +96,12 @@ Noise: one run differs from the next by about +-0.15 value F1 on one fold.
 |---|---|---|---|---|---|
 | v10 one model (CV predictions of the gold articles) | 0.508 | 0.449 | 0.095 | 0.088 | 0.000 |
 | B0: vote of 6 (final v2), 3 of 6, evidence | 0.668 | 0.598 | 0.111 | 0.106 | 0.000 |
-| ★ B1: B0 + the names of the article | 0.668 | 0.620 | 0.531 | 0.490 | 0.025 |
+| B1: B0 + the names of the article | 0.668 | 0.620 | 0.531 | 0.490 | 0.025 |
+| plan v4: 4B pair, sample vote, 1 of 2 | 0.727 | 0.695 | 0.581 | 0.542 | 0.013 |
+| plan v4: 9B pair, sample vote, 1 of 2 | 0.687 | 0.655 | 0.529 | 0.511 | 0.029 |
+| plan v4: 4B aug pair, sample vote, 1 of 2 (reported only) | 0.711 | 0.610 | 0.559 | 0.551 | 0.082 |
+| plan v4: 4 models (9B first), sample vote, 2 of 4 | 0.712 | 0.684 | 0.548 | 0.529 | 0.025 |
+| ★ B3: 7 models, sample vote, 4 of 7 (the final system of plan v4) | 0.679 | 0.647 | 0.539 | 0.507 | 0.022 |
 
 Gold fields of B1 (the aligned records, the part with the same value as the gold): trait name 0.81
 (B0 0.17), traitName 0.64 (0.17), taxon name 0.80 (0.66), scientificName 0.88, locality 0.44, n 0.76,
@@ -574,3 +598,49 @@ models with 4 of 7 votes (`voteb1`). The 9B is also paired with the 4B and with 
 comparisons). The final system replaces B1 as the star only if its gold F1 is higher than the gold F1 of
 B1 on numbers and on value_lenient (the point estimates), and no gold level has a 95% interval below 0.
 The other 4 systems are reported only. No other choice is made on the gold set.
+
+**The gold look of plan v4 (2026-11-26 11:15; THE ONE look of plan v4, the third look at the gold set;
+`outputs/final/v4/gold_look.sh 7 4`, `outputs/final/v4/gold_score_*.txt`).** Before the look: the data
+manifest was the same as before the runs, all 7 gold caches had the 15 gold articles, and the 6 adapters
+of B1 in `outputs/final/v4` had the weights of `outputs/final/v2`. The look gave B1 its recorded scores
+again (0.668 / 0.620 / 0.531 / 0.490 / 0.025). Each system against B1 (B - B1, 95% interval, 15 articles):
+
+| System | numbers | value_lenient | value | cell | record_lenient | records |
+|---|---|---|---|---|---|---|
+| B1 (6 models, greedy, 3 of 6) | 0.668 | 0.620 | 0.531 | 0.490 | 0.025 | 1,512 |
+| 4B pair, 1 of 2 | 0.727 (+0.059 [-0.035, +0.193]) | 0.695 (+0.076 [-0.019, +0.205]) | 0.581 (+0.050) | 0.542 (+0.052) | 0.013 (-0.012) | 1,583 |
+| 9B pair, 1 of 2 | 0.687 (+0.019 [-0.111, +0.187]) | 0.655 (+0.035 [-0.093, +0.206]) | 0.529 (-0.002) | 0.511 (+0.021) | 0.029 (+0.004) | 1,639 |
+| 4B aug pair, 1 of 2 (reported only) | 0.711 (**+0.043 [+0.005, +0.085]**) | 0.610 (-0.009 [-0.124, +0.091]) | 0.559 (+0.028) | 0.551 (**+0.060 [+0.016, +0.103]**) | 0.082 (+0.057 [-0.016, +0.168]) | 1,590 |
+| 4 models, 9B first, 2 of 4 | 0.712 (+0.044 [-0.055, +0.182]) | 0.684 (+0.064 [-0.029, +0.200]) | 0.548 (+0.017) | 0.529 (+0.039) | 0.025 (+0.000) | 1,482 |
+| **★ B3: 7 models, 4 of 7** | **0.679** (+0.011 [-0.065, +0.082]) | **0.647** (+0.027 [-0.045, +0.097]) | 0.539 (+0.009 [-0.040, +0.061]) | 0.507 (+0.017 [-0.034, +0.074]) | 0.022 (-0.004 [-0.029, +0.022]) | 1,262 |
+
+The size comparisons on gold (B = the 9B pair): against the 4B pair, numbers -0.041 [-0.120, +0.024],
+value_lenient -0.040 [-0.123, +0.025], value -0.052 [-0.145, +0.027], cell -0.031 [-0.101, +0.033],
+record_lenient +0.015 [-0.025, +0.051]; against the 4B aug pair, numbers -0.024 [-0.167, +0.157],
+value_lenient +0.045 [-0.137, +0.214], record_lenient -0.054 [-0.183, +0.033]. No clear difference.
+
+The decisions (by the rules that were fixed before the look):
+1. **The star:** B3 (the final system) has a higher gold F1 than B1 on numbers (0.679 against 0.668) and
+   on value_lenient (0.647 against 0.620), and no gold level has an interval below 0. B3 replaces B1.
+   No difference to B1 is clear: with 15 articles, the gold intervals are wide.
+2. On gold, the 4B pair has the highest numbers and value_lenient. It was not chosen, because the gold set
+   does not select a method (on CV, B3 is higher than the 4B pair: +0.037 [+0.005, +0.059] numbers).
+3. The B1 file was made before the label fix (`2fa2004`) and the keyed vote (`0877fac`); the 5 systems of
+   this look use the current code. A part of each difference to B1 can come from these two changes.
+
+**4B against 9B (the answer of plan v4).** The same recipe for the two sizes (the v10 recipe, the
+calibrated decision, the sample vote, the pair vote, the delivered form):
+
+| Comparison (9B - 4B) | numbers | value_lenient | value | cell | record_lenient |
+|---|---|---|---|---|---|
+| CV5-nogold, 89 articles (silver: 57) | -0.020 [-0.055, +0.015] | -0.040 [-0.084, +0.009] | -0.028 [-0.070, +0.010] | +0.004 [-0.038, +0.044] | +0.067 [-0.043, +0.171] |
+| gold, 15 articles | -0.041 [-0.120, +0.024] | -0.040 [-0.123, +0.025] | -0.052 [-0.145, +0.027] | -0.031 [-0.101, +0.033] | +0.015 [-0.025, +0.051] |
+
+No difference is clear on CV or on gold. The point estimates are in favour of the 4B on the values
+(about 0.02 to 0.05) and in favour of the 9B on the full records. The 4B is at least as good as the 9B,
+and it is faster: a CV fold of the 4B LoRA trains in 25 to 31 minutes, of the 9B QLoRA in 40 to 49
+minutes (`train_runtime`), and the sample vote of the 15 gold articles takes 21 to 36 minutes for a 4B
+adapter and 51 to 74 minutes for a 9B adapter (vLLM, one RTX 3090). Without fine-tuning, neither size gives a usable output (0.000 as
+delivered). Each size with its best recipe (the 4B with simulated examples; the 9B was not trained with
+them): CV numbers +0.057 [-0.012, +0.116] and value_lenient +0.032 [+0.002, +0.060] for the 4B aug pair;
+on gold, no clear difference.
