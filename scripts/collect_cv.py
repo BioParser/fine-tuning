@@ -6,7 +6,8 @@ The file has one line for each run, fold and article (also an article without re
 {"run", "fold", "article", "records"}, as bioparser-map-score --predictions and bioparser-ensemble
 read it. The records are the rows of the model output (rowformat.parse_model_text) in the columns
 of schema.MODEL_COLUMNS. Only the runs with the predictions of all the test blocks of all 5 folds are
-written; the lines of the other runs in the file stay.
+written; the lines of the other runs, and of the folds of a run that are not collected again (--folds),
+in the file stay.
 """
 
 from __future__ import annotations
@@ -69,10 +70,15 @@ def main() -> None:
     )
     args = ap.parse_args()
     new = {run: run_lines(run, args.data, args.runs_dir, args.data_dir, args.folds) for run in args.runs}
+    # Only the (run, fold) pairs that are written again replace their old lines
+    written = {(run, k) for run, lines in new.items() if lines for k in args.folds}
     kept = []
     if args.out.is_file():
         with args.out.open(encoding="utf-8") as fh:
-            kept = [line for line in fh if json.loads(line)["run"] not in {r for r, v in new.items() if v}]
+            for line in fh:
+                item = json.loads(line)
+                if (item["run"], int(item["fold"])) not in written:
+                    kept.append(line)
     with args.out.open("w", encoding="utf-8") as fh:
         fh.writelines(kept)
         for run, lines in new.items():

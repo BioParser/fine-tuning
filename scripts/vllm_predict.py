@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from bioparser_ft.chat import render_prompt, text_tokenizer
-from bioparser_ft.decision import calibrated_threshold
+from bioparser_ft.decision import RECORDS_START, calibrated_threshold, records_start_tokens
 from bioparser_ft.grpo_server import Sample, VllmServer
 from bioparser_ft.infer import stop_loop
 from bioparser_ft.rowformat import DITTO
@@ -60,7 +60,8 @@ def main() -> None:
     ap.add_argument(
         "--prefix",
         default="",
-        help='the start of each answer (for example "ref="); the model writes the rest',
+        help='the start of each answer (for example "ref", not "ref=": the training often has "=" joined'
+        " with the next letter); the model writes the rest",
     )
     ap.add_argument(
         "--no-ditto",
@@ -81,7 +82,7 @@ def main() -> None:
         type=Path,
         help="a dataset folder: the decision threshold from the P(no) of its training blocks "
         "(decision.choose_threshold); a test block is NO_RECORDS if its P(no) is above the threshold, "
-        'else its answer starts with "ref="',
+        'else its answer starts with the token "ref" (decision.records_start_tokens)',
     )
     args = ap.parse_args()
     if args.prefix and args.calibrate_on is not None:
@@ -109,7 +110,7 @@ def main() -> None:
 
     threshold: float | None = None
     p_no: list[float | None] = [None] * len(rows)
-    ref = tok("ref=", add_special_tokens=False)["input_ids"]
+    ref = records_start_tokens(tok)
     bias: dict[int, float] | None = None
     if args.no_ditto:
         ditto = tok(f"taxon={DITTO}", add_special_tokens=False)["input_ids"][-1]
@@ -126,7 +127,7 @@ def main() -> None:
         if threshold is not None:
             if (p_no[i] or 0.0) > threshold:
                 return Sample(NO_RECORDS, [], cut=False), time.perf_counter() - start, []
-            prompt, prefix = prompt + ref, "ref="
+            prompt, prefix = prompt + ref, RECORDS_START
         budget = min(args.max_tokens, args.max_seq_length - len(prompt))
         sample = server.sample(name, prompt, 1, temperature=0.0, max_tokens=budget, seed=0, logit_bias=bias)[
             0

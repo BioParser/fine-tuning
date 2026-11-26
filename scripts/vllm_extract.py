@@ -11,7 +11,8 @@ The blocks and prompts are those of bioparser-extract (schema.article_blocks and
 with the settings of the training of the adapter). The decision threshold is the "decision" of the
 adapter (bioparser-calibrate); an adapter without it is calibrated through the server on its training
 blocks (decision.calibrated_threshold; "engine": "vllm" in its bioparser_ft.json). A block with
-P("no") above the threshold is NO_RECORDS; for the other blocks the output starts with "ref=", and with
+P("no") above the threshold is NO_RECORDS; for the other blocks the output starts with the token "ref"
+(decision.records_start_tokens), and with
 --samples N the output is the vote of the greedy output and N samples (selection.select_text: the
 values that --min-votes of the N + 1 outputs give). Use a cache folder for the outputs of one method
 only: the cache key has the settings of the generation, not the method.
@@ -27,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from bioparser_ft.chat import render_prompt, text_tokenizer
-from bioparser_ft.decision import calibrated_threshold
+from bioparser_ft.decision import RECORDS_START, calibrated_threshold, records_start_tokens
 from bioparser_ft.grpo_server import VllmServer
 from bioparser_ft.infer import (
     article_markdown,
@@ -112,7 +113,7 @@ def main() -> None:
     server.wait()
     name = args.name or args.adapter.resolve().parent.name
     server.load_adapter(name, args.adapter)
-    ref = tok("ref=", add_special_tokens=False)["input_ids"]
+    ref = records_start_tokens(tok)
     try:
         decision = meta.get("decision")
         threshold = (
@@ -144,7 +145,7 @@ def main() -> None:
                 )
             texts, complete = [], []
             for s in outputs:
-                text, looped = stop_loop("ref=" + s.text)
+                text, looped = stop_loop(RECORDS_START + s.text)
                 texts.append(text)
                 complete.append(not s.cut and not looped)
             if len(texts) == 1:

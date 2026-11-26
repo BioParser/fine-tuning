@@ -187,3 +187,19 @@ def test_the_platt_threshold_is_smooth_and_separates() -> None:
     assert platt_threshold([0.9, 0.1], [False, True]) == 0.5
     with pytest.raises(ValueError):
         platt_threshold([0.5], [])
+
+
+def test_the_start_of_an_answer_with_records_is_one_token() -> None:
+    from bioparser_ft.decision import RECORDS_START, records_start_tokens
+
+    class Tok:
+        def __init__(self, pieces: dict[str, list[int]]) -> None:
+            self.pieces = pieces
+
+        def __call__(self, text: str, add_special_tokens: bool = False) -> dict[str, list[int]]:
+            return {"input_ids": self.pieces[text]}
+
+    assert RECORDS_START == "ref"  # Not "ref=": the model writes "=" (or "=B", "=S", ...) itself
+    assert records_start_tokens(Tok({"ref": [1062]})) == [1062]
+    with pytest.raises(ValueError):
+        records_start_tokens(Tok({"ref": [10, 62]}))

@@ -47,6 +47,19 @@ from typing import Any
 
 IGNORE = -100  # The label of a token without loss
 DECISION_FLOOR = 0.5  # The lowest decision threshold (see the module text)
+RECORDS_START = "ref"  # The first token of an answer with records on the vLLM paths (records_start_tokens)
+
+
+def records_start_tokens(tok: Any) -> list[int]:
+    """The tokens that start an answer when the calibrated decision says records (scripts/vllm_predict.py,
+    scripts/vllm_extract.py, bioparser-grpo-vllm --records-only): only the token "ref", then the model
+    writes the rest. The tokenizer often joins "=" with the first letter of the citation ("ref", "=B",
+    "enda"), so "ref=" as the two tokens "ref" and "=" is a start that the training did not have (31 of
+    the 109 record targets of data/cv5/base_f0)."""
+    ids = list(tok(RECORDS_START, add_special_tokens=False)["input_ids"])
+    if len(ids) != 1:
+        raise ValueError(f"{RECORDS_START!r} is not one token for this tokenizer: {ids}")
+    return ids
 
 
 def answer_start(labels: Sequence[int], skip: frozenset[int]) -> int | None:

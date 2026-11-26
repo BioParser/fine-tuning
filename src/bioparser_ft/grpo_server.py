@@ -17,9 +17,9 @@ numbers that are not in the block; -1 for an output that is not records and not 
   term (as in DAPO): the LoRA adapter and a small learning rate keep the model near the SFT model.
 * After each step the trainer saves the adapter, and the server loads it under a new name (runtime
   LoRA loading); the old adapter is unloaded.
-* With --records-only, GRPO trains only the blocks with records, and each output starts after "ref=",
-  as in the calibrated decision of scripts/vllm_predict.py: there the threshold on P("no") decides
-  NO_RECORDS, and the outputs of the other blocks start with "ref=". So GRPO does not train the
+* With --records-only, GRPO trains only the blocks with records, and each output starts after the token
+  "ref", as in the calibrated decision of scripts/vllm_predict.py: there the threshold on P("no") decides
+  NO_RECORDS, and the outputs of the other blocks start with "ref". So GRPO does not train the
   decision. With --temperature 1.0 --min-p 0.2 the outputs are those of the sample vote.
 
 The log-probabilities come from dpo._sequence_logps (chunked, one sequence in memory at a time).
@@ -245,7 +245,7 @@ def records_only_rows(
     rows: Sequence[Mapping[str, Any]], prefix: str, prefix_tokens: list[int]
 ) -> list[dict[str, Any]]:
     """The rows of the blocks with records (the target is not NO_RECORDS), with the prompt tokens and
-    the tokens of the prefix ("ref=" of the calibrated decision) at the end of the prompt. The prefix is
+    the tokens of the prefix ("ref" of the calibrated decision) at the end of the prompt. The prefix is
     kept in the row: the reward reads the prefix and the output together."""
     from .schema import NO_RECORDS
 
@@ -292,7 +292,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument(
         "--records-only",
         action="store_true",
-        help='only the blocks with records; each output starts after "ref=" (the calibrated decision)',
+        help='only the blocks with records; each output starts after the token "ref" (the calibrated decision)',
     )
     ap.add_argument("--learning-rate", type=float, default=5e-6)
     ap.add_argument(
@@ -308,6 +308,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     import torch
 
     from .chat import text_tokenizer
+    from .decision import RECORDS_START, records_start_tokens
     from .dpo import _sequence_logps, block_verifier
     from .grpo import load_trainable_adapter, without_decision
 
@@ -323,7 +324,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             [json.loads(line) for line in fh], processor, args.max_prompt_tokens, args.max_target_tokens
         )
     if args.records_only:
-        rows = records_only_rows(rows, "ref=", tok("ref=", add_special_tokens=False)["input_ids"])
+        rows = records_only_rows(rows, RECORDS_START, records_start_tokens(tok))
     rng = random.Random(args.seed)
     rng.shuffle(rows)
     steps = args.steps or math.ceil(len(rows) / args.prompts)
