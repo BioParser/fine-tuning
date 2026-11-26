@@ -132,6 +132,7 @@ Rows are added when the runs end.
 | E0-9B-vote s3408 | the same, seed 3408 | 0.671 (greedy 0.597) | 0.465 (greedy 0.413) | | the vote: +0.075 [+0.016, +0.120] / +0.052 [-0.001, +0.091]; the 9B pair: see "Two 9B members" |
 | E0, folds 0-2 only | 4B (mean of 2 seeds) against 9B (mean of 2 seeds), 46 articles | 0.702 / 0.691 | 0.474 / 0.443 | 0.793 / 0.734 | 9B not better: numbers -0.011 [-0.062, +0.045], value_lenient -0.031 [-0.082, +0.012]; silver value -0.060 [-0.119, -0.016] (31 articles, sign test 12:12) |
 | E4b | GRPO on the best 4B (4B aug s3407, 5 folds): only the blocks with records, the outputs after "ref=", 8 outputs at T 1.0 / min_p 0.2, one pass, lr 1e-5; vote 4 of 9 | 0.750 (SFT 0.767) | 0.539 (SFT 0.567) | 0.794 (SFT 0.800) | **rejected**: -0.017 [-0.041, +0.009] / -0.028 [-0.099, +0.064]; silver record_lenient -0.078 [-0.164, -0.010]; see "E4b" |
+| E6a | the species of a table value from the labels of its cells (`--table-taxa`), variant 2: only a taxon that is not in the table; the best 4B alone, delivered form | 0.739 (without 0.748) | 0.462 (0.468) | 0.811 (0.804) | not accepted: client rows -0.009 [-0.023, +0.003] / -0.006; silver numbers +0.008 [+0.001, +0.019]; see "E6" |
 | E5b-aug | 4B on simulated examples (augment 2.0, the recipe of B1), seeds 3407 / 3408, calibrated, vote 4 of 9 | 0.767 / 0.749 (greedy 0.712 / 0.686) | 0.567 / 0.543 (greedy 0.536 / 0.527) | | **accepted for the 4B**: the mean of 2 seeds against the 4B: +0.064 [+0.007, +0.118] (55:25) / +0.031 [-0.062, +0.108]; see "The models of B1 with the sample vote" |
 | E5b-s3409 | 4B s3409, calibrated, vote 4 of 9 | 0.679 (greedy 0.576) | 0.508 (greedy 0.430) | | a member of B1 |
 | E5b-vote7 | the 7 models (B1 + 9B s3408), each vote 4 of 9, then 4 of 7 votes, delivered form | 0.739 | 0.494 | 0.797 | **the final system of plan v4** (rule 4 of eval_b1s.sh); against the 4B pair: +0.037 [+0.005, +0.059] / +0.023 [-0.006, +0.041] |
@@ -714,3 +715,28 @@ in 7, sex, dispersion and statisticalMethod in 4. Articles 034, 117 and 162 have
 (numbers F1 0.995, 1.000, 0.999) and no full record: the locality (034, 162), the life stage (117: empty
 against "adults") or the trait name (162). Changes for these fields must be made and measured on the CV
 silver targets, not on these gold numbers.
+
+**E6: the species mix-up and the tables of specimens (2026-11-26; the user, after the demonstration of gold
+article 014: "fix the species mix-up"; CV only, the rules were written before each run; commit `8f58f97`).**
+The cause in 014 (from the parsed article and the code, not from the gold labels): the values of Table 2 are
+single specimens in columns under species headers that span the columns; the 9 outputs of the model put the
+values under different species (and one that is not in the table), so the sample vote keeps few values, and
+the delivered pipeline had no step for the client rule of the tables of specimens. On the CV articles, the 14
+articles with 30% or more single-specimen client rows have numbers F1 0.63 on average (the others 0.72); the
+weakest fail for other reasons too (066: a wrong species in a table; 163 and 081: specimens in the text; 160:
+two specimen values in one cell). Tests on CV (the best 4B, 4B aug s3407 with the sample vote, alone, the
+delivered form; 89 articles; against the same outputs without the change):
+
+| Change | client numbers | client value_lenient | silver numbers | Decision |
+|---|---|---|---|---|
+| the greedy output when the vote keeps less than 50% of its values | -0.036 [-0.065, -0.013] | -0.026 [-0.044, -0.009] | -0.009 | rejected: the dropped values are mostly wrong |
+| the same, less than 25% | -0.019 [-0.042, -0.003] | -0.013 [-0.029, -0.002] | -0.002 | rejected |
+| specimen summaries (`--pool-specimens`, the client rule) | -0.001 | -0.001 | | kept as an option (off): 70 fewer records; also against client rows with summaries no better (14 specimen articles 0.618 -> 0.606) |
+| the species from the cell labels, variant 1 (every taxon not in the labels) | -0.018 [-0.036, -0.001] | -0.006 [-0.016, +0.002] | +0.010 [+0.002, +0.022] | rejected: it changed right names (159: C. eileenae -> C. fulvus; the grid of the parse can be wrong) |
+| variant 2 (`--table-taxa`: only a taxon that is not in the table at all) | -0.009 [-0.023, +0.003] | -0.006 [-0.015, +0.002] | +0.008 [+0.001, +0.019] | not accepted (no gain on the client rows); kept as an option (off) |
+
+Variant 2 changed the taxon of 370 records in 10 articles: better in 114, 125, 061 and 163, worse in 053
+(0.870 -> 0.815) and 002 (0.722 -> 0.634), where the model wrote a name that is not in the table and the client
+rows have it (the curators often write names that the article does not use). The silver targets (the names
+of the article) are better with it. The rest of the mix-up is in the outputs of the model (the votes split
+over the species); a fix there needs a change of the model input or the training.
