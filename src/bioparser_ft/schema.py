@@ -548,24 +548,26 @@ def traits_messages(
 
 
 def article_blocks(
-    markdown: str, *, block_chars: int | None = None, glossary: bool = False
+    markdown: str, *, block_chars: int | None = None, glossary: bool = False, table_form: str = "html"
 ) -> list[dict[str, Any]]:
     """The blocks of a parsed article, as bioparser-build-dataset makes them, for inference.
 
     Each item has the keys block, part, parts, head and glossary: the arguments of block_messages
     and traits_messages. Cleans the text one time. Use the block_chars and the glossary setting of
     the training. glossary: give each block the definitions of its abbreviations from the other
-    blocks (blocks.block_glossary); else the glossary of each block is "".
+    blocks (blocks.block_glossary); else the glossary of each block is "". table_form: the form of the
+    HTML tables of each block for the model (tableform.table_form_text; the setting of the training).
     """
     from .blocks import DEFAULT_BLOCK_CHARS, article_head, block_glossary, split_blocks
     from .markdown import clean_markdown
+    from .tableform import table_form_text
 
     text = clean_markdown(markdown)
     blocks = split_blocks(text, block_chars or DEFAULT_BLOCK_CHARS) or [""]
     head = article_head(text) if len(blocks) > 1 else ""
     return [
         {
-            "block": b,
+            "block": table_form_text(b, table_form),
             "part": i,
             "parts": len(blocks),
             "head": head,
@@ -582,9 +584,10 @@ def article_messages(
     glossary: bool = False,
     prompt: str = DEFAULT_PROMPT,
     output_format: str = DEFAULT_FORMAT,
+    table_form: str = "html",
 ) -> list[list[dict[str, str]]]:
     """The chat messages of the records of each block of a parsed article (one step, no assistant turn)."""
     return [
         block_messages(**b, prompt=prompt, output_format=output_format)
-        for b in article_blocks(markdown, block_chars=block_chars, glossary=glossary)
+        for b in article_blocks(markdown, block_chars=block_chars, glossary=glossary, table_form=table_form)
     ]

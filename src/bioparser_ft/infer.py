@@ -299,7 +299,7 @@ def generate_from_messages(
 
 def prompt_settings(model_path: str | Path) -> dict[str, Any]:
     """Return the keyword arguments of generate_article: prompt, block_chars, two_step, output_format,
-    glossary.
+    glossary, table_form.
 
     The model must get the prompt, the blocks and the steps that it learned (bioparser_ft.json). A
     model folder without the file (for example a Hub id) gets the defaults.
@@ -311,6 +311,7 @@ def prompt_settings(model_path: str | Path) -> dict[str, Any]:
         "two_step": bool(meta.get("two_step")),
         "output_format": meta.get("output_format", DEFAULT_FORMAT),
         "glossary": bool(meta.get("glossary")),  # Not in the files of ets-v5 and before
+        "table_form": str(meta.get("table_form", "html")),  # tableform.py; "html" for the older adapters
     }
 
 
@@ -324,6 +325,7 @@ def generate_article(
     two_step: bool = False,
     output_format: str = DEFAULT_FORMAT,
     glossary: bool = False,
+    table_form: str = "html",
     **kwargs: Any,
 ) -> list[Generation]:
     """Write the records of each block of a parsed article. Use the settings of the training
@@ -333,7 +335,7 @@ def generate_article(
     list after the article. The time of a Generation then includes step 1.
     """
     gens: list[Generation] = []
-    for where in article_blocks(markdown, block_chars=block_chars, glossary=glossary):
+    for where in article_blocks(markdown, block_chars=block_chars, glossary=glossary, table_form=table_form):
         if two_step:
             # The <traits> placeholder is replaced by the list that the model writes in step 1
             messages = block_messages(**where, prompt=prompt, traits="", output_format=output_format)

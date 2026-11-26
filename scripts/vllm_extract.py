@@ -164,7 +164,10 @@ def main() -> None:
             blocks = [
                 block_messages(**where, prompt=settings["prompt"], output_format=settings["output_format"])
                 for where in article_blocks(
-                    markdown, block_chars=settings["block_chars"], glossary=settings["glossary"]
+                    markdown,
+                    block_chars=settings["block_chars"],
+                    glossary=settings["glossary"],
+                    table_form=settings["table_form"],
                 )
             ]
             jobs.append((path, cache, blocks))

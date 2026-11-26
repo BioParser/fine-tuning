@@ -67,6 +67,7 @@ from .schema import (
     block_messages,
     traits_messages,
 )
+from .tableform import DEFAULT_TABLE_FORM, TABLE_FORMS, table_form_text
 from .tsv import Record, read_ets_tsv
 
 SPLITS = ("train", "val", "test")
@@ -334,7 +335,10 @@ def build(
     augment_factor: float = 1.0,
     augment_methods: Sequence[str] = AUGMENT_METHODS,
     exclude: Collection[str] = frozenset(),
+    table_form: str = DEFAULT_TABLE_FORM,
 ) -> dict[str, Any]:
+    if table_form not in TABLE_FORMS:
+        raise ValueError(f"unknown table form {table_form!r}; use one of {TABLE_FORMS}")
     if output_format not in OUTPUT_FORMATS:
         raise ValueError(f"unknown output format {output_format!r}; use one of {OUTPUT_FORMATS}")
     if prompt not in SYSTEM_PROMPTS:
@@ -388,9 +392,11 @@ def build(
             "references": fields["references"],
             "n_rows": len(block_rows),
             "value_coverage": fields["value_coverage"],
+            **({"table_form": table_form} if table_form != DEFAULT_TABLE_FORM else {}),
             **(extra or {}),
+            # The targets were chosen on the HTML of the block; only the input of the model has the form
             "messages": block_messages(
-                **where,
+                **(where | {"block": table_form_text(where["block"], table_form)}),
                 target=to_model_text(block_rows, output_format),
                 prompt=prompt,
                 output_format=output_format,
@@ -554,7 +560,11 @@ def build(
                         "block_chars": block_chars,
                         "glossary": glossary,
                         "n_rows": len(block_rows),
-                        "messages": traits_messages(**where, target=traits_text(block_rows)),
+                        **({"table_form": table_form} if table_form != DEFAULT_TABLE_FORM else {}),
+                        "messages": traits_messages(
+                            **(where | {"block": table_form_text(where["block"], table_form)}),
+                            target=traits_text(block_rows),
+                        ),
                     }
                 )
             rows_by_split[split].append(records_row(block_id, where, block_rows, split, fields))
@@ -602,6 +612,7 @@ def build(
         "two_step": two_step,
         "block_chars": block_chars,
         "glossary": glossary,
+        **({"table_form": table_form} if table_form != DEFAULT_TABLE_FORM else {}),
         "manifest": str(manifest) if manifest else None,
         "folds": {"folds": folds, "fold": fold} if folds else None,
         "counts": {s: len(r) for s, r in rows_by_split.items()}
@@ -751,6 +762,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         "(blocks.block_glossary). The training records it, and inference makes the same glossary.",
     )
     ap.add_argument(
+        "--table-form",
+        choices=TABLE_FORMS,
+        default=DEFAULT_TABLE_FORM,
+        help="the form of the HTML tables in the input of the model (tableform.py): html (as parsed), "
+        "expanded (no merged cells) or labeled (each value with the labels of its column). The training "
+        "records it, and inference makes the same form. The targets do not change.",
+    )
+    ap.add_argument(
         "--augment-factor",
         type=float,
         default=1.0,
@@ -806,6 +825,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         augment_factor=args.augment_factor,
         augment_methods=[m.strip() for m in args.augment_methods.split(",") if m.strip()],
         exclude=exclude_articles(args.exclude_articles),
+        table_form=args.table_form,
     )
     _print_summary(report, args.out_dir)
 

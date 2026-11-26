@@ -203,7 +203,8 @@ def read_split(dataset_dir: Path, split: str) -> list[dict[str, Any]]:
 
 def prompt_settings(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Return the settings of the dataset rows that inference needs: prompt, block_chars, two_step,
-    output_format and glossary (the keyword arguments of infer.generate_article).
+    output_format, glossary and table_form (the keyword arguments of infer.generate_article). table_form
+    is in the result only if it is not "html" (the files of older adapters do not have it).
 
     All the rows must have the same values: inference uses them for each article. Raises ValueError.
     """
@@ -217,18 +218,20 @@ def prompt_settings(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             bool(r.get("two_step")),
             str(r.get("output_format", DEFAULT_FORMAT)),
             bool(r.get("glossary")),
+            str(r.get("table_form", "html")),
         )
         for r in rows
     }
     if len(settings) != 1:
         raise ValueError(f"the dataset splits have different settings: {sorted(settings)}")
-    prompt, block_chars, two_step, output_format, glossary = settings.pop()
+    prompt, block_chars, two_step, output_format, glossary, table_form = settings.pop()
     return {
         "prompt": prompt,
         "block_chars": block_chars,
         "two_step": two_step,
         "output_format": output_format,
         "glossary": glossary,
+        **({"table_form": table_form} if table_form != "html" else {}),
     }
 
 
