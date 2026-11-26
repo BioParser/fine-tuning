@@ -123,6 +123,7 @@ module = [
     "datasets.*",
     "huggingface_hub.*",
     "peft.*",
+    "safetensors.*",
     "tokenizers.*",
     "torch.*",
     "transformers.*",

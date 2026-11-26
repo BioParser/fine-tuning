@@ -117,7 +117,7 @@ def _stream(writer: PdfWriter, data: bytes, **entries: object) -> object:
     stream = DecodedStreamObject()
     stream.set_data(data)
     for key, value in entries.items():
-        stream[NameObject(f"/{key}")] = value  # type: ignore[assignment]
+        stream[NameObject(f"/{key}")] = value  # type: ignore[assignment, unused-ignore]
     return writer._add_object(stream)
 
 

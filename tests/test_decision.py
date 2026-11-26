@@ -39,7 +39,7 @@ def test_the_decision_term_is_the_cross_entropy_of_that_token() -> None:
     assert n == 2 and float(ce) == pytest.approx(float(want), rel=1e-5)
 
 
-class _Decoder(nn.Module):
+class _Decoder(nn.Module):  # type: ignore[misc, name-defined, unused-ignore]
     def __init__(self) -> None:
         super().__init__()
         self.emb = nn.Embedding(12, 4)
@@ -48,7 +48,7 @@ class _Decoder(nn.Module):
         return SimpleNamespace(last_hidden_state=self.emb(input_ids))
 
 
-class _Model(nn.Module):
+class _Model(nn.Module):  # type: ignore[misc, name-defined, unused-ignore]
     def __init__(self) -> None:
         super().__init__()
         self.model = nn.Module()

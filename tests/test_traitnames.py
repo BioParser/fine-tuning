@@ -139,7 +139,7 @@ def test_article_trait_names_keeps_the_name_without_a_fitting_label() -> None:
     doc = document(
         "<table><tr><td>Species</td><td>FA (mm)</td></tr><tr><td>Myotis ater</td><td>40.1</td></tr></table>"
     )
-    items = [
+    items: list[dict[str, Any]] = [
         {"record": rec("FA - facial length", "40.1"), "table": "T1", "cells": ((1, 1),), "text": "40.1"},
         {"record": rec("Mass (M)", "8.5"), "table": "", "cells": (), "text": "It weighed 8.5 g."},
     ]

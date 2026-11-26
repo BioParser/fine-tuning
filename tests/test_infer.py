@@ -89,7 +89,7 @@ def test_predict_dataset_shows_running_metrics(
 
 
 def test_generate_from_messages_gives_the_new_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
-    import torch
+    torch = pytest.importorskip("torch")  # CI does not install the GPU stack
 
     from bioparser_ft import infer
 

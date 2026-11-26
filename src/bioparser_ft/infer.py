@@ -494,6 +494,17 @@ def article_markdown(path: Path) -> str:
     return clean_markdown(MarkdownSource(path, member).read_text())
 
 
+def _free_gpu_memory() -> None:
+    """Give the GPU memory of a model back before the next model (only if torch and a GPU are there: the
+    tests run the extract command with a stub model and without torch)."""
+    try:
+        import torch
+    except ImportError:
+        return
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
 def extract_cache_key(
     model_path: str | Path, threshold: float | None, *, max_new_tokens: int, max_seq_length: int
 ) -> dict[str, Any]:
@@ -612,8 +623,6 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
             missing = sorted(path.name for path in args.articles if path not in outputs)
             raise SystemExit(f"{model_path}: no cached outputs for {', '.join(missing)} (--cache-only)")
         if len(outputs) < len(args.articles):
-            import torch
-
             model, processor = load_for_inference(
                 model_path, max_seq_length=args.max_seq_length, prompt_version=PROMPT_VERSION
             )
@@ -633,7 +642,7 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
                 if path in caches:
                     _write_atomic(caches[path], json.dumps(outputs[path], ensure_ascii=False))
             del model, processor
-            torch.cuda.empty_cache()
+            _free_gpu_memory()
         for path in args.articles:
             texts = [text for text, _ in outputs[path]]
             result = block_outputs_to_ets_records(texts, [complete for _, complete in outputs[path]])

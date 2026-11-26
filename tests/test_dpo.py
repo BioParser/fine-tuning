@@ -94,4 +94,4 @@ def test_the_dpo_weights_are_the_gradient_of_the_loss(chosen: float, rejected: f
     loss.backward()
     value, d_chosen, d_rejected = dpo_weights((chosen, rejected), reference, n, beta, alpha)
     assert value == pytest.approx(float(loss.detach()))
-    assert (d_chosen, d_rejected) == (pytest.approx(float(pc.grad)), pytest.approx(float(pr.grad)))
+    assert (d_chosen, d_rejected) == pytest.approx((float(pc.grad), float(pr.grad)))

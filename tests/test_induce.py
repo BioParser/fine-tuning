@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from conftest import make_table
 
+from bioparser_ft.document import Table
 from bioparser_ft.evidence import Evidence
 from bioparser_ft.induce import article_form, decide_traits_in, derive_template, induce
-from bioparser_ft.tables import expand, mapping_from_json, table_text
+from bioparser_ft.tables import TableMapping, expand, mapping_from_json, table_text
 
 
 def ev(*cells: tuple[int, int]) -> Evidence:
@@ -202,12 +203,12 @@ ARTICLE_TABLE = make_table(
 ARTICLE_TEXT = "Myotis ater and Myotis nigra were caught in Somewhere Cave. We measured adult males in May."
 
 
-def model_input(table: object) -> str:
+def model_input(table: Table) -> str:
     """The text that the model sees for a table (as maptask.table_message: the caption and the cells)."""
-    return f"Caption: {table.caption}\n\n{table_text(table)}"  # type: ignore[attr-defined]
+    return f"Caption: {table.caption}\n\n{table_text(table)}"
 
 
-def client_mapping(**change: object) -> object:
+def client_mapping(**change: object) -> TableMapping:
     data = {
         "table": "T1",
         "template": "{mean} ± {sd}",
@@ -231,7 +232,7 @@ def client_mapping(**change: object) -> object:
 
 
 def test_the_target_has_the_words_of_the_article() -> None:
-    target, error = article_form(client_mapping(), ARTICLE_TABLE, ARTICLE_TEXT, model_input(ARTICLE_TABLE))  # type: ignore[arg-type]
+    target, error = article_form(client_mapping(), ARTICLE_TABLE, ARTICLE_TEXT, model_input(ARTICLE_TABLE))
     assert error == "" and target is not None
     assert target.fields == {
         "unit": "mm",
@@ -270,12 +271,12 @@ def test_no_target_for_a_name_that_the_article_does_not_write() -> None:
     groups = [{"index": 1, "taxon": "Myotis alba"}, {"index": 2, "taxon": "Myotis nigra"}]
     target, error = article_form(
         client_mapping(groups=groups), ARTICLE_TABLE, ARTICLE_TEXT, model_input(ARTICLE_TABLE)
-    )  # type: ignore[arg-type]
+    )
     assert target is None and error == "the taxon is not in the input"
     traits = [{"index": 1, "trait": "forearm length (FA)"}, {"index": 2, "trait": "skull length (GSL)"}]
     target, error = article_form(
         client_mapping(traits=traits), ARTICLE_TABLE, ARTICLE_TEXT, model_input(ARTICLE_TABLE)
-    )  # type: ignore[arg-type]
+    )
     assert target is None and error == "a trait label does not name its trait"  # The lines are shifted
 
 
