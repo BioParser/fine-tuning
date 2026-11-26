@@ -676,3 +676,41 @@ numbers F1 and value_lenient F1 of the rows, minus the invented numbers) does no
 shorter outputs cost nothing in the reward and the full records got worse. A next GRPO needs a reward
 with all the fields of the record (for example record_lenient, or the agreement of each field of the aligned
 rows). This is the fourth GRPO without a gain (plan v1, plan v3 round 2, E4, E4b).
+
+**The fields of the best 4B on gold (2026-11-26, for the questions of the user; a report, not used to choose
+a method).** The final 4B aug s3407 (the B3 member) alone, its sample vote from the saved gold outputs
+(`outputs/final/v4/cache`; `outputs/final/demo/gold15_b4aug.jsonl`), 15 gold articles, 1,235 records of the
+model, 1,423 gold records, 1,096 aligned pairs. Levels: numbers 0.688 (P 0.806, R 0.601), value_lenient
+0.602, value 0.552, cell 0.555, record_lenient 0.093 (P 0.100, R 0.086). The ETS form has 20 fields for each
+record and 2 for the dataset (bibliographicCitation, author). The output fills 16 of the 20; it does not
+fill measurementMethod, measurementRemarks, measurementAccuracy (the curator fields; the gold has them in 1%
+to 4% of the records) and measurementDeterminedBy (0% in the gold). The part of the records that have the
+field (gold, model) and the part of the aligned pairs with the same value:
+
+| Field (TSV name where it differs) | gold has | model has | same |
+|---|---|---|---|
+| verbatimScientificName | 1.00 | 1.00 | 0.80 |
+| scientificName | 1.00 | 1.00 | 0.89 |
+| taxonRank | 1.00 | 1.00 | 0.90 |
+| verbatimTraitName | 1.00 | 1.00 | 0.87 |
+| traitName | 0.95 | 0.85 | 0.67 |
+| verbatimTraitUnit | 1.00 | 1.00 | 0.99 |
+| verbatimTraitValue | 0.95 | 0.89 | 0.91 |
+| measurementValue_min | 0.64 | 0.57 | 0.91 |
+| measurementValue_max | 0.64 | 0.57 | 0.89 |
+| dispersion | 0.35 | 0.24 | 0.91 |
+| statisticalMethod | 0.35 | 0.26 | 0.91 |
+| individualCount | 0.96 | 0.77 | 0.78 |
+| sex | 0.47 | 0.56 | 0.77 |
+| lifeStage | 0.25 | 0.10 | 0.80 |
+| verbatimLocality | 0.84 | 0.97 | 0.58 |
+| references of the row (associatedReferences) | 1.00 | 1.00 | 0.82 |
+| bibliographicCitation (references), the exact text | 1.00 | 1.00 | 0.16 |
+
+The full records stop on one or two context fields of an article: fields under 0.70 agreement in an article:
+verbatimLocality in 9 of 15 articles (for example the model writes "Dabie Mountains, Anhui Province, eastern
+China", the gold "Yaoluoping National Nature Reserve, Dabie Mountains, ..."), traitName in 8, individualCount
+in 7, sex, dispersion and statisticalMethod in 4. Articles 034, 117 and 162 have all their numbers right
+(numbers F1 0.995, 1.000, 0.999) and no full record: the locality (034, 162), the life stage (117: empty
+against "adults") or the trait name (162). Changes for these fields must be made and measured on the CV
+silver targets, not on these gold numbers.
