@@ -194,7 +194,8 @@ def article_items(
        verbatimScientificName as the article writes them at that place.
     5. maptask.derive_fields: scientificName and traitName from the text of the article.
     6. with pool: pool_specimen_items, the summary of the specimens of each group (the client rule).
-    7. validate.add_warnings: the warnings of the client decisions (docs/annotation.md section 6).
+    7. drop_repeated_items: no record two times at one place.
+    8. validate.add_warnings: the warnings of the client decisions (docs/annotation.md section 6).
     """
     text = article_text(doc)
     records = drop_taxon_keys(vote_values(with_taxon_keys(runs, text), min_votes))
@@ -209,8 +210,25 @@ def article_items(
     derive_fields(items, text)
     if pool:
         items = pool_specimen_items(items)
+    items = drop_repeated_items(items)
     add_warnings(items, text)
     return items
+
+
+def drop_repeated_items(items: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The records without a record that repeats an earlier one in all its fields and in its evidence (the
+    same cells, or the same sentence): one fact that the model wrote two times (evidence.link_records
+    gives such a record the place of the first). Records with the same fields at other places (two
+    specimens with the same value) stay."""
+    seen: set[tuple[Any, ...]] = set()
+    out: list[dict[str, Any]] = []
+    for item in items:
+        place = (item.get("table", ""), tuple(tuple(c) for c in item.get("cells", ())), item.get("text", ""))
+        key = (tuple(sorted(item["record"].items())), place)
+        if key not in seen:
+            seen.add(key)
+            out.append(item)
+    return out
 
 
 def extract_article(

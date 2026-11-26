@@ -144,6 +144,14 @@ def use_memory_efficient_attention() -> bool:
     return True
 
 
+def loads_in_4bit(model_path: str | Path) -> bool:
+    """True for the adapter of a QLoRA training (load_in_4bit in its bioparser_ft.json): its base model
+    loads in 4 bits, as in the training. Merged weights (no adapter_config.json) load in 16 bits."""
+    if not (Path(model_path) / "adapter_config.json").is_file():
+        return False
+    return bool(((read_training_metadata(model_path) or {}).get("config") or {}).get("load_in_4bit"))
+
+
 def load_for_inference(
     model_path: str | Path, *, max_seq_length: int = 32768, prompt_version: str = MAPPING_PROMPT_VERSION
 ) -> tuple[Any, Any]:
@@ -153,7 +161,7 @@ def load_for_inference(
     check_prompt_version(model_path, prompt_version)  # A fast check before the slow model load
     from unsloth import FastLanguageModel  # Before transformers, so that the changes of Unsloth apply
 
-    four_bit = bool(((read_training_metadata(model_path) or {}).get("config") or {}).get("load_in_4bit"))
+    four_bit = loads_in_4bit(model_path)
     base = base_model_of_adapter(model_path)
     if base is not None:
         # Unsloth loads the base model of an adapter by name and ignores `revision`, so it gets the

@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from bioparser_ft.ensemble import main, pool_specimen_items, vote_values
+from bioparser_ft.ensemble import drop_repeated_items, main, pool_specimen_items, vote_values
 
 
 def rec(taxon: str, value: str, **more: str) -> dict[str, str]:
@@ -266,3 +266,14 @@ def test_records_with_a_range_or_without_n_1_are_not_specimens() -> None:
         _item("4.2", cell=(1, 3), measurementValue_min="3.9"),  # A range: a summary, not a specimen
     ]
     assert [i["record"] for i in pool_specimen_items(items)] == [i["record"] for i in items]
+
+
+def test_a_record_two_times_at_one_place_stays_one_time() -> None:
+    record = {"verbatimScientificName": "N. macrotis", "verbatimTraitName": "PC", "verbatimTraitValue": "3.9"}
+    items = [
+        {"record": dict(record), "table": "T2", "cells": [(12, 1)], "text": "3.9"},
+        {"record": dict(record), "table": "T2", "cells": [(12, 1)], "text": "3.9"},  # The same fact again
+        {"record": dict(record), "table": "T2", "cells": [(12, 2)], "text": "3.9"},  # Another specimen
+    ]
+    out = drop_repeated_items(items)
+    assert [i["cells"] for i in out] == [[(12, 1)], [(12, 2)]]

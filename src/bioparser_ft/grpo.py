@@ -263,7 +263,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     ap.add_argument("--max-completion-length", type=int, default=2048)
     ap.add_argument("--learning-rate", type=float, default=5e-6)
-    ap.add_argument("--beta", type=float, default=0.04, help="the weight of the KL term to the SFT model")
+    ap.add_argument(
+        "--beta",
+        type=float,
+        default=0.0,
+        help="the weight of the KL term (default 0: no KL, as bioparser-grpo-vllm). Unsloth takes the base"
+        " model without the adapter as the reference, not the SFT adapter, so a KL term pulls the policy"
+        " toward the untrained model",
+    )
     ap.add_argument("--temperature", type=float, default=1.0)
     ap.add_argument("--seed", type=int, default=3407)
     ap.add_argument("--save-steps", type=int, default=20, help="save a checkpoint after this number of steps")

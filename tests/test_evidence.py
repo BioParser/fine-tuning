@@ -157,6 +157,31 @@ def test_a_sentence_over_a_page_break() -> None:
     assert ev.quote == "The mean length of the 5th digit of M. ater was 40.5 mm (40-41.4)."
 
 
+def test_a_sentence_on_the_next_page_has_the_page_of_its_start() -> None:
+    # Review (gold 001): a sentence wholly on page 2 got page 1, the page of the first joined block
+    doc = build_document(
+        {
+            "pages": [
+                {"page_idx": "0", "blocks": [block("text", "We caught bats in the cave. The bats were")]},
+                {
+                    "page_idx": "1",
+                    "blocks": [
+                        block(
+                            "text",
+                            "released. The forearm length of M. ater was 55.1 mm.",
+                            continues_prev=True,
+                        )
+                    ],
+                },
+            ]
+        },
+        "x",
+    )
+    ev = link_rows(doc, [row(verbatimTraitValue="55.1")])[0]
+    assert (ev.kind, ev.page) == ("text", 2)
+    assert ev.quote == "The forearm length of M. ater was 55.1 mm."
+
+
 def test_some_values_and_no_values() -> None:
     doc = doc_of(table(ROWS_TABLE))
     some = link_rows(doc, [row(verbatimTraitValue="40.1", dispersion="9.9")])[0]
@@ -317,3 +342,20 @@ def test_only_the_records_with_evidence_stay() -> None:
     invented = row(verbatimScientificName="Myotis alba", verbatimTraitValue="77.7")
     kept = linked_records([found, invented], index_document(doc))
     assert [r for r, _ in kept] == [found] and kept[0][1].cells == ((1, 1), (1, 2))
+
+
+def test_a_fact_written_two_times_shares_its_place() -> None:
+    # Review (gold 165): the second copy of a fact took a cell with the same number of another taxon
+    doc = doc_of(
+        table(
+            "<table><tr><td>Species</td><td>Body weight (kg)</td></tr>"
+            "<tr><td>Myotis ater</td><td>2.70</td></tr><tr><td>Myotis nigra</td><td>2.70</td></tr></table>"
+        )
+    )
+    first = row(verbatimTraitName="Body weight (kg)", verbatimTraitValue="2.70")
+    second = row(verbatimTraitName="Body mass", verbatimTraitValue="2.70")
+    a, b = link_rows(doc, [first, second])
+    assert a.cells == ((1, 1),) and b.cells == ((1, 1),)  # Not (2, 1): the row of Myotis nigra
+    # A row of the other taxon still gets its own cell
+    c, d = link_rows(doc, [first, row(verbatimScientificName="Myotis nigra", verbatimTraitValue="2.70")])
+    assert c.cells == ((1, 1),) and d.cells == ((2, 1),)

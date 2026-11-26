@@ -169,21 +169,27 @@ def index_document(doc: Document) -> DocumentIndex:
             for number in numbers_in(cell.text, min_value=0):
                 index.cells_of[number].append((table.id, cell.row, cell.col))
     # A text block that continues the block before it (a paragraph over a page break) joins it: one
-    # sentence can start on one page and end on the next page
-    texts: list[tuple[Block, str]] = []
+    # sentence can start on one page and end on the next page. pieces: the start of each block in the
+    # joined text, so that each sentence gets the block (and the page) of its start
+    texts: list[tuple[list[tuple[int, Block]], str]] = []
     for b in doc.body():
         if b.type not in TEXT_TYPES:
             continue
-        if b.continues_prev and texts and texts[-1][0].type == b.type:
-            texts[-1] = (texts[-1][0], f"{texts[-1][1]} {b.text}")
+        if b.continues_prev and texts and texts[-1][0][0][1].type == b.type:
+            pieces, text = texts[-1]
+            texts[-1] = ([*pieces, (len(text) + 1, b)], f"{text} {b.text}")
         else:
-            texts.append((b, b.text))
+            texts.append(([(0, b)], b.text))
     for table in doc.tables:
         if not table.block.back_matter:
-            texts += [(table.block, t) for t in (table.caption, *table.footnotes) if t]
-    for block, text in texts:
+            texts += [([(0, table.block)], t) for t in (table.caption, *table.footnotes) if t]
+    for pieces, text in texts:
         paragraph = frozenset(_words(text))
+        cursor = 0
         for sentence in sentences(text):
+            start = text.find(sentence, cursor)
+            cursor = start + len(sentence) if start >= 0 else cursor
+            block = next(b for offset, b in reversed(pieces) if offset <= max(start, 0))
             index.sentences.append(_Sentence(block, sentence, frozenset(_words(sentence)), paragraph))
             for number in numbers_in(sentence, min_value=0):
                 index.sentences_of[number].append(len(index.sentences) - 1)
@@ -540,7 +546,10 @@ def link_records(records: Sequence[Mapping[str, str]], index: DocumentIndex) -> 
 
     Two label rows with the same values (for example GNB 10 and ZB 10) can find the same cell. The
     rows with the better places (the taxon, all the values, the trait name) take their cells first.
-    Each other row then takes its best place without the cells that are taken.
+    Each other row then takes its best place without the cells that are taken, but only a place where
+    its taxon is as strong as at its best place (a weaker place is an unrelated cell or sentence with the
+    same number: "Received: 14 Feb 2024" for 14.00). Without such a place, the row shares its best place
+    (a fact that the model wrote two times).
     """
     found = [_row_candidates(r, index) for r in records]
     out: list[Evidence] = [f if isinstance(f, Evidence) else Evidence(kind="none") for f in found]
@@ -553,7 +562,10 @@ def link_records(records: Sequence[Mapping[str, str]], index: DocumentIndex) -> 
         chosen = best[i]
         claimed = _claim(chosen.evidence, main, index)
         if claimed & taken:
-            free = [c for c in candidates if not (_claim(c.evidence, main, index) & taken)]
+            level = chosen.key[0]
+            free = [
+                c for c in candidates if c.key[0] >= level and not (_claim(c.evidence, main, index) & taken)
+            ]
             if free:
                 chosen = max(free, key=lambda c: c.key)
                 claimed = _claim(chosen.evidence, main, index)

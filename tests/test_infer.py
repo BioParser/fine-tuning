@@ -161,3 +161,21 @@ def test_stop_loop_cuts_at_the_first_looping_line() -> None:
     looping = rows + ["taxon=T\tvalue=1"] * (LOOP_WINDOW + 5)
     text, looped = stop_loop("\n".join(looping))
     assert looped and len(text.split("\n")) < len(looping)
+
+
+def test_merged_weights_of_a_qlora_training_load_in_16_bits(tmp_path: Path) -> None:
+    from bioparser_ft.infer import loads_in_4bit
+    from bioparser_ft.train import merged_metadata
+
+    meta: dict[str, Any] = {"prompt_version": "ets-v6", "config": {"load_in_4bit": True, "lora_r": 16}}
+    adapter, merged = tmp_path / "lora_adapter", tmp_path / "merged_16bit"
+    for folder, data in ((adapter, meta), (merged, merged_metadata(meta))):
+        folder.mkdir()
+        (folder / "bioparser_ft.json").write_text(json.dumps(data), encoding="utf-8")
+    (adapter / "adapter_config.json").write_text("{}", encoding="utf-8")
+    assert loads_in_4bit(adapter) is True  # The adapter of a QLoRA training: a 4-bit base, as in the training
+    assert loads_in_4bit(merged) is False  # The merged weights are 16-bit
+    assert merged_metadata(meta)["config"] == {"load_in_4bit": False, "lora_r": 16}
+    assert meta["config"]["load_in_4bit"] is True  # The input does not change
+    (merged / "bioparser_ft.json").write_text(json.dumps(meta), encoding="utf-8")
+    assert loads_in_4bit(merged) is False  # Also with the file of an older merged folder

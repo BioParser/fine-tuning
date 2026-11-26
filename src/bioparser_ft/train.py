@@ -479,6 +479,14 @@ def run(cfg: TrainConfig) -> Path:
     return adapter_dir
 
 
+def merged_metadata(meta: Mapping[str, Any]) -> dict[str, Any]:
+    """The bioparser_ft.json of the merged 16-bit weights: the facts of the training, but load_in_4bit
+    false. The merged weights are 16-bit: a 4-bit load (as for the adapter of a QLoRA training) would
+    round most of the fine-tuning away."""
+    config = {**dict(meta.get("config") or {}), "load_in_4bit": False}
+    return {**dict(meta), "config": config, "merged_16bit": True}
+
+
 def save_artifacts(
     cfg: TrainConfig,
     model: Any,
@@ -526,7 +534,9 @@ def save_artifacts(
         merged = cfg.output_dir / "merged_16bit"
         model.save_pretrained_merged(str(merged), processor, save_method="merged_16bit")
         # The serving code reads this file and examines the prompt version (infer.check_prompt_version).
-        (merged / "bioparser_ft.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        (merged / "bioparser_ft.json").write_text(
+            json.dumps(merged_metadata(meta), indent=2), encoding="utf-8"
+        )
         print(f"merged model saved to {merged}")
     if cfg.push_to_hub:
         push_private(adapter_dir, cfg.push_to_hub)
