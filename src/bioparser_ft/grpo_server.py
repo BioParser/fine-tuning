@@ -309,13 +309,14 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     from .chat import text_tokenizer
     from .dpo import _sequence_logps, block_verifier
-    from .grpo import load_trainable_adapter
+    from .grpo import load_trainable_adapter, without_decision
 
     torch.manual_seed(args.seed)
     start = time.perf_counter()
     server = VllmServer(args.server)
     server.wait()
     model, processor, meta = load_trainable_adapter(args.adapter, args.max_seq_length)
+    meta = without_decision(meta)  # The GRPO adapter is calibrated again
     tok = text_tokenizer(processor)
     with (args.dataset_dir / "train.jsonl").open(encoding="utf-8") as fh:
         rows = eligible_rows(

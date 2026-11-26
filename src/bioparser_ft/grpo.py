@@ -27,7 +27,7 @@ import argparse
 import json
 import os
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
@@ -200,6 +200,13 @@ def grpo_rows(
     return out
 
 
+def without_decision(meta: Mapping[str, Any]) -> dict[str, Any]:
+    """The metadata of the SFT adapter for a GRPO adapter, without the decision threshold of the SFT
+    adapter ("decision" of bioparser-calibrate or scripts/vllm_extract.py). GRPO changes P("no"), so the
+    threshold of the SFT adapter does not apply: an adapter without "decision" is calibrated again."""
+    return {k: v for k, v in meta.items() if k != "decision"}
+
+
 def load_trainable_adapter(adapter_dir: Path, max_seq_length: int) -> tuple[Any, Any, dict[str, Any]]:
     """Load the SFT adapter as a trainable LoRA model, on the base model commit of its training.
 
@@ -331,7 +338,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     model.save_pretrained(str(adapter_dir))
     processor.save_pretrained(str(adapter_dir))
     # bioparser-map reads the prompt version from this file (infer.check_prompt_version)
-    meta = dict(meta)
+    meta = without_decision(meta)
     meta["grpo"] = {
         "from_adapter": str(args.adapter),
         "examples": len(rows),

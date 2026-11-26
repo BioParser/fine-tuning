@@ -8,7 +8,7 @@ from typing import Any
 
 from conftest import make_table
 
-from bioparser_ft.grpo import grpo_rows, make_rewards
+from bioparser_ft.grpo import grpo_rows, make_rewards, without_decision
 
 HTML = (
     "<table><tr><td></td><td>M. ater</td><td>M. nigra</td></tr>"
@@ -114,3 +114,11 @@ def test_grpo_rows_of_the_block_model() -> None:
     records = to_model_text([{"verbatimScientificName": "Myotis ater", "verbatimTraitValue": "40.1"}])
     kept = grpo_rows([row(records, 1), row(NO_RECORDS, 2)], Tok(), max_prompt_tokens=100, max_gold_tokens=100)
     assert [(r["id"], r["block"], r["table"]) for r in kept] == [("a#1", "block 1", "")]
+
+
+def test_a_grpo_adapter_does_not_keep_the_decision_threshold_of_the_sft_adapter() -> None:
+    meta = {"config": {"lora_r": 16}, "prompt_version": "ets-v6", "decision": {"threshold": 0.63}}
+    out = without_decision(meta)
+    assert "decision" not in out  # GRPO changes P("no"): the GRPO adapter is calibrated again
+    assert out["config"] == {"lora_r": 16} and out["prompt_version"] == "ets-v6"
+    assert meta["decision"] == {"threshold": 0.63}  # The input does not change
