@@ -167,7 +167,7 @@ def main() -> None:
                     markdown,
                     block_chars=settings["block_chars"],
                     glossary=settings["glossary"],
-                    table_form=settings["table_form"],
+                    table_form=settings.get("table_form", "html"),
                 )
             ]
             jobs.append((path, cache, blocks))

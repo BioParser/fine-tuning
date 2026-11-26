@@ -311,7 +311,9 @@ def prompt_settings(model_path: str | Path) -> dict[str, Any]:
         "two_step": bool(meta.get("two_step")),
         "output_format": meta.get("output_format", DEFAULT_FORMAT),
         "glossary": bool(meta.get("glossary")),  # Not in the files of ets-v5 and before
-        "table_form": str(meta.get("table_form", "html")),  # tableform.py; "html" for the older adapters
+        # tableform.py: only if it is not "html", so that the cache keys of the older adapters
+        # (extract_cache_key) do not change
+        **({"table_form": str(meta["table_form"])} if meta.get("table_form", "html") != "html" else {}),
     }
 
 

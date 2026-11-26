@@ -113,5 +113,5 @@ def test_build_and_inference_make_the_same_table_form(tmp_path: Path) -> None:
     (tmp_path / "bioparser_ft.json").write_text(json.dumps({"table_form": "labeled"}), encoding="utf-8")
     assert model_settings(tmp_path)["table_form"] == "labeled"
     (tmp_path / "bioparser_ft.json").write_text(json.dumps({"prompt": "full"}), encoding="utf-8")
-    assert model_settings(tmp_path)["table_form"] == "html"
+    assert "table_form" not in model_settings(tmp_path)  # The cache keys of older adapters do not change
     assert "table_form" not in dataset_settings([{}])  # The rows of older datasets: no key
