@@ -17,6 +17,10 @@ numbers that are not in the block; -1 for an output that is not records and not 
   term (as in DAPO): the LoRA adapter and a small learning rate keep the model near the SFT model.
 * After each step the trainer saves the adapter, and the server loads it under a new name (runtime
   LoRA loading); the old adapter is unloaded.
+* With --records-only, GRPO trains only the blocks with records, and each output starts after "ref=",
+  as in the calibrated decision of scripts/vllm_predict.py: there the threshold on P("no") decides
+  NO_RECORDS, and the outputs of the other blocks start with "ref=". So GRPO does not train the
+  decision. With --temperature 1.0 --min-p 0.2 the outputs are those of the sample vote.
 
 The log-probabilities come from dpo._sequence_logps (chunked, one sequence in memory at a time).
 
@@ -190,16 +194,23 @@ def sample_groups(
     temperature: float,
     max_seq_length: int,
     seed: int,
+    min_p: float = 0.0,
 ) -> list[list[Sample]]:
     """The outputs of each block of a step. The requests go to the server at the same time, so that
     the server batches all the outputs of the step. The token limit of an output is 1.5 times its
-    target and 256 tokens, within the sequence length."""
+    target and 256 tokens, within the sequence length. min_p as in VllmServer.sample."""
 
     def one(i: int) -> list[Sample]:
         row = batch[i]
         max_tokens = min(max_seq_length - len(row["prompt"]), int(row["n_target"] * 1.5) + 256)
         return server.sample(
-            adapter, row["prompt"], samples, temperature=temperature, max_tokens=max_tokens, seed=seed + i
+            adapter,
+            row["prompt"],
+            samples,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            seed=seed + i,
+            min_p=min_p,
         )
 
     with ThreadPoolExecutor(max(1, len(batch))) as pool:
@@ -230,6 +241,21 @@ def eligible_rows(
     return out
 
 
+def records_only_rows(
+    rows: Sequence[Mapping[str, Any]], prefix: str, prefix_tokens: list[int]
+) -> list[dict[str, Any]]:
+    """The rows of the blocks with records (the target is not NO_RECORDS), with the prompt tokens and
+    the tokens of the prefix ("ref=" of the calibrated decision) at the end of the prompt. The prefix is
+    kept in the row: the reward reads the prefix and the output together."""
+    from .schema import NO_RECORDS
+
+    return [
+        {**row, "prompt": [*row["prompt"], *prefix_tokens], "prefix": prefix}
+        for row in rows
+        if row["target"].strip() != NO_RECORDS
+    ]
+
+
 def save_adapter(model: Any, sft_adapter: Path, out: Path, meta: Mapping[str, Any]) -> None:
     """A complete adapter folder for bioparser-predict: the files of the SFT adapter (tokenizer,
     adapter_config.json), the trained LoRA weights, and bioparser_ft.json with the GRPO settings."""
@@ -257,6 +283,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="also keep the adapter after each N steps (lora_adapter_stepN)",
     )
     ap.add_argument("--temperature", type=float, default=0.8)
+    ap.add_argument(
+        "--min-p",
+        type=float,
+        default=0.0,
+        help="no token under min_p times the probability of the most probable token (0: no limit)",
+    )
+    ap.add_argument(
+        "--records-only",
+        action="store_true",
+        help='only the blocks with records; each output starts after "ref=" (the calibrated decision)',
+    )
     ap.add_argument("--learning-rate", type=float, default=5e-6)
     ap.add_argument(
         "--scale-advantages", action="store_true", help="divide the advantages by the std of the group"
@@ -284,6 +321,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         rows = eligible_rows(
             [json.loads(line) for line in fh], processor, args.max_prompt_tokens, args.max_target_tokens
         )
+    if args.records_only:
+        rows = records_only_rows(rows, "ref=", tok("ref=", add_special_tokens=False)["input_ids"])
     rng = random.Random(args.seed)
     rng.shuffle(rows)
     steps = args.steps or math.ceil(len(rows) / args.prompts)
@@ -304,7 +343,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         "blocks": len(rows),
         **{
             k: getattr(args, k)
-            for k in ("samples", "prompts", "temperature", "learning_rate", "scale_advantages", "seed")
+            for k in (
+                "samples",
+                "prompts",
+                "temperature",
+                "min_p",
+                "records_only",
+                "learning_rate",
+                "scale_advantages",
+                "seed",
+            )
         },
     }
     for step in range(steps):
@@ -319,10 +367,11 @@ def main(argv: Sequence[str] | None = None) -> None:
             temperature=args.temperature,
             max_seq_length=args.max_seq_length,
             seed=args.seed + 1000 * step,
+            min_p=args.min_p,
         )
         groups = []
         for row, samples in zip(batch, drawn, strict=True):
-            rewards = [verify(s.text, row["target"], row["block"]) for s in samples]
+            rewards = [verify(row.get("prefix", "") + s.text, row["target"], row["block"]) for s in samples]
             groups.append((row, samples, rewards, group_advantages(rewards, scale=args.scale_advantages)))
         sample_seconds = time.perf_counter() - sample_seconds
         model.train()

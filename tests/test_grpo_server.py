@@ -15,9 +15,11 @@ from bioparser_ft.grpo_server import (
     Sample,
     VllmServer,
     group_advantages,
+    records_only_rows,
     response_tokens,
     sample_groups,
 )
+from bioparser_ft.schema import NO_RECORDS
 
 
 def test_the_advantages_of_a_group() -> None:
@@ -108,11 +110,26 @@ class _FakeServer:
         self.lock = threading.Lock()
 
     def sample(
-        self, model: str, prompt: list[int], n: int, *, temperature: float, max_tokens: int, seed: int
+        self,
+        model: str,
+        prompt: list[int],
+        n: int,
+        *,
+        temperature: float,
+        max_tokens: int,
+        seed: int,
+        min_p: float = 0.0,
     ) -> list[Sample]:
         with self.lock:
             self.calls.append(
-                {"model": model, "prompt": prompt, "n": n, "max_tokens": max_tokens, "seed": seed}
+                {
+                    "model": model,
+                    "prompt": prompt,
+                    "n": n,
+                    "max_tokens": max_tokens,
+                    "seed": seed,
+                    "min_p": min_p,
+                }
             )
         return [Sample(f"{prompt[0]}:{seed}:{k}", [k], cut=False) for k in range(n)]
 
@@ -139,3 +156,30 @@ def test_the_groups_of_a_step_keep_the_order_of_the_blocks() -> None:
     by_block = {c["prompt"][0]: c for c in server.calls}
     assert by_block[1]["max_tokens"] == 316 and by_block[2]["max_tokens"] == 100
     assert {c["model"] for c in server.calls} == {"step3"} and {c["n"] for c in server.calls} == {3}
+    assert {c["min_p"] for c in server.calls} == {0.0}  # No limit unless it is given
+
+
+def test_the_groups_of_a_step_give_min_p_to_the_server() -> None:
+    server = _FakeServer()
+    sample_groups(
+        server,  # type: ignore[arg-type]
+        "step1",
+        [{"prompt": [1] * 10, "n_target": 5}],
+        samples=2,
+        temperature=1.0,
+        max_seq_length=1000,
+        seed=0,
+        min_p=0.2,
+    )
+    assert [c["min_p"] for c in server.calls] == [0.2]
+
+
+def test_records_only_keeps_the_blocks_with_records_and_adds_the_prefix() -> None:
+    rows = [
+        {"id": "a", "prompt": [1, 2], "target": "ref=x\ttaxon=Myotis", "block": "b", "n_target": 3},
+        {"id": "b", "prompt": [3], "target": f" {NO_RECORDS}\n", "block": "c", "n_target": 2},
+    ]
+    out = records_only_rows(rows, "ref=", [7, 8])
+    assert [r["id"] for r in out] == ["a"]  # The block without records is not trained
+    assert out[0]["prompt"] == [1, 2, 7, 8] and out[0]["prefix"] == "ref="
+    assert rows[0]["prompt"] == [1, 2]  # The input rows do not change
