@@ -107,6 +107,9 @@ Rows are added when the runs end.
 | E0-9B-vote | E0 9B s3407, calibrated (Platt), greedy + 8 samples, vote 4 of 9 (vLLM bf16) | 0.694 (greedy 0.640) | 0.499 (greedy 0.464) | 0.736 (greedy 0.684) | the vote helps the 9B too: +0.054 [+0.016, +0.084] / +0.035 [+0.012, +0.056]; against the 4B s3407 vote (0.708 / 0.533 / 0.779): -0.014 [-0.062, +0.046] / -0.033 [-0.096, +0.021] / -0.043 [-0.097, +0.004]: the 9B is not better alone |
 | E0-9B-vote s3408 | the same, seed 3408 | 0.671 (greedy 0.597) | 0.465 (greedy 0.413) | | the vote: +0.075 [+0.016, +0.120] / +0.052 [-0.001, +0.091]; the 9B pair: see "Two 9B members" |
 | E0, folds 0-2 only | 4B (mean of 2 seeds) against 9B (mean of 2 seeds), 46 articles | 0.702 / 0.691 | 0.474 / 0.443 | 0.793 / 0.734 | 9B not better: numbers -0.011 [-0.062, +0.045], value_lenient -0.031 [-0.082, +0.012]; silver value -0.060 [-0.119, -0.016] (31 articles, sign test 12:12) |
+| E5b-aug | 4B on simulated examples (augment 2.0, the recipe of B1), seeds 3407 / 3408, calibrated, vote 4 of 9 | 0.767 / 0.749 (greedy 0.712 / 0.686) | 0.567 / 0.543 (greedy 0.536 / 0.527) | | **accepted for the 4B**: the mean of 2 seeds against the 4B: +0.064 [+0.007, +0.118] (55:25) / +0.031 [-0.062, +0.108]; see "The models of B1 with the sample vote" |
+| E5b-s3409 | 4B s3409, calibrated, vote 4 of 9 | 0.679 (greedy 0.576) | 0.508 (greedy 0.430) | | a member of B1 |
+| E5b-vote7 | the 7 models (B1 + 9B s3408), each vote 4 of 9, then 4 of 7 votes, delivered form | 0.739 | 0.494 | 0.797 | **the final system of plan v4** (rule 4 of eval_b1s.sh); against the 4B pair: +0.037 [+0.005, +0.059] / +0.023 [-0.006, +0.041] |
 
 **The NO_RECORDS collapse (found 2026-11-24 in E0).** The blocks with target rows that a run calls
 NO_RECORDS ("no records"), for each fold (of 19, 20, 19, 32 and 38 such test blocks):
@@ -439,11 +442,26 @@ content apart from the layout. Raw names, 89 articles (silver: 57):
 | untrained 9B, layout repaired | 0.246 | 0.184 | 0.206 | 0.248 | 0.019 |
 | E0 9B s3407, greedy | 0.640 | 0.464 | 0.684 | 0.665 | 0.114 |
 | E0 9B s3407, vote 4 of 9 | 0.694 | 0.499 | 0.736 | 0.714 | 0.122 |
+| untrained 4B, as delivered | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 |
+| untrained 4B, layout repaired | 0.007 | 0.001 | 0.000 | 0.000 | 0.000 |
+| E0 4B s3407, greedy | 0.636 | 0.481 | 0.723 | 0.687 | 0.058 |
+| E0 4B s3407, vote 4 of 9 | 0.708 | 0.533 | 0.779 | 0.724 | 0.055 |
 
 Fine-tuning against the repaired untrained 9B: numbers +0.393 [+0.297, +0.512] (articles 71:7),
 value_lenient +0.280 [+0.193, +0.364] (64:6), silver cell +0.417 [+0.296, +0.537] (greedy); with the
-sample vote +0.448 [+0.361, +0.549] / +0.315 [+0.222, +0.396] (`outputs/cv5/cmp_untrained/`). The
-untrained 4B runs overnight (eval_b1s.sh).
+sample vote +0.448 [+0.361, +0.549] / +0.315 [+0.222, +0.396] (`outputs/cv5/cmp_untrained/`).
+
+The untrained 4B (2026-11-26) follows the layout less. Of its 202 blocks, 78 have TAB columns without keys
+(8,257 lines), 47 have only text, 72 are "no records", and only 5 have keys (4,868 field lines, with or
+without spaces at the "=", and 137 records with keys); 46 blocks stop at the token limit. The repair now
+also reads "key = value" (the copy of the 9B does not change: the files are the same). It can only help
+the 5 blocks with keys, so the 4B stays at about 0. The columns without keys are not repaired: their order
+is not the order of the prompt, and a guess of the order is not a measurement. Fine-tuning against the
+repaired untrained 4B: numbers +0.630 [+0.559, +0.683] (articles 80:0), value_lenient +0.479 [+0.381,
++0.553] (68:0) (greedy); with the sample vote +0.701 [+0.634, +0.749] / +0.531 [+0.426, +0.607].
+Without fine-tuning, the 9B is better than the 4B (layout repaired: numbers 0.246 against 0.007), but
+neither model gives a usable output (0.000 as delivered). After fine-tuning, the two sizes are at the same
+level (the 4B against 9B comparisons below).
 
 **The final vote in the delivered form (2026-11-25 22:47; `outputs/cv5/eval_final_x.sh`, the rules were
 fixed before the run).** All the systems in `--extract-form` (the records of bioparser-extract: the vote,
@@ -484,3 +502,75 @@ The choices (each by its rule; the comparisons are in `outputs/cv5/cmp_x/`):
 The gold look (`outputs/final/v4/gold_look.sh`) therefore scores: the 4B union, the 9B union, the 4 models
 (9B first, 2 of 4), and the models of B1 with the sample vote (the choice of `eval_b1s.sh`), each paired
 with B1.
+
+**The models of B1 with the sample vote (E5b, 2026-11-26; `outputs/cv5/overnight_gpu.sh`,
+`outputs/cv5/eval_b1s.sh`, `outputs/cv5/eval_aug_pair.sh`; the rules of eval_b1s.sh were fixed before the
+runs).** The 3 members of B1 without a CV5-nogold run were trained on the 5 folds overnight with the recipe
+of B1: 4B s3409, and 4B aug s3407 and s3408. The aug folds use the simulated examples of
+`data/cv5/aug_f<k>` (augment 2.0). These examples are made only from the training articles of the fold,
+and their real rows are the same as in `base_f<k>`. Each member has the sample vote. All the new CV files
+have the ids of their test sets (no duplicate, none missing). The data manifest is the same as before the
+runs (`outputs/integrity/`). Single members (raw names, client rows, 89 articles):
+
+| Member (CV5-nogold) | greedy numbers | greedy value_lenient | vote 4 of 9 numbers | vote 4 of 9 value_lenient |
+|---|---|---|---|---|
+| 4B s3407 | 0.636 | 0.481 | 0.708 | 0.533 |
+| 4B s3408 | 0.626 | 0.482 | 0.680 | 0.515 |
+| 4B s3409 | 0.576 | 0.430 | 0.679 | 0.508 |
+| **4B aug s3407** | 0.712 | 0.536 | **0.767** | **0.567** |
+| 4B aug s3408 | 0.686 | 0.527 | 0.749 | 0.543 |
+| 9B s3407 | 0.640 | 0.464 | 0.694 | 0.499 |
+| 9B s3408 | 0.597 | 0.413 | 0.671 | 0.465 |
+
+The simulated examples (step E2c of the plan, here with the recipe of B1; the mean of 2 seeds against the
+mean of 2 seeds; `outputs/cv5/cmp_aug/members_*.txt`): with the vote, numbers +0.064 [+0.007, +0.118]
+(articles 55:25, p 0.001), value_lenient +0.031 [-0.062, +0.108], silver record_lenient +0.043 [+0.012,
++0.079] (10:1); greedy +0.068 [-0.011, +0.146] / +0.050 [-0.043, +0.141]. By the decision rule of plan v4
+(an interval above 0, no clear loss on the other level), they are **accepted for the 4B**. The 9B was not
+trained with them.
+
+The votes in the delivered form (client rows on 89 articles; silver on 57 articles; the mean is the mean of
+client numbers and value_lenient, the measure of rules 3 and 4):
+
+| System | client numbers | client value_lenient | mean | silver value | silver cell | silver record_lenient | records |
+|---|---|---|---|---|---|---|---|
+| 6 models, 1 of 6 | 0.669 | 0.451 | 0.5600 | 0.760 | 0.687 | 0.050 | 16,830 |
+| 6 models, 2 of 6 | 0.715 | 0.481 | 0.5979 | 0.787 | 0.734 | 0.049 | 13,324 |
+| 6 models, 3 of 6 | 0.732 | 0.492 | 0.6117 | 0.792 | 0.743 | 0.048 | 11,881 |
+| 6 models, 4 of 6 | 0.733 | 0.489 | 0.6108 | 0.796 | 0.741 | 0.046 | 10,720 |
+| 7 models, 2 of 7 | 0.710 | 0.477 | 0.5938 | 0.786 | 0.734 | 0.049 | 13,943 |
+| 7 models, 3 of 7 | 0.728 | 0.488 | 0.6080 | 0.791 | 0.741 | 0.048 | 12,101 |
+| **7 models, 4 of 7** | **0.739** | **0.494** | **0.6167** | **0.797** | **0.742** | 0.046 | 11,258 |
+| 4B pair, 1 of 2 | 0.703 | 0.471 | 0.5872 | 0.781 | 0.725 | 0.052 | 12,682 |
+| 9B pair, 1 of 2 | 0.683 | 0.432 | 0.5571 | 0.753 | 0.729 | 0.119 | 12,279 |
+| 4 models, 9B first, 2 of 4 | 0.716 | 0.447 | 0.5815 | 0.789 | 0.757 | 0.109 | 12,571 |
+| 4B aug pair, 1 of 2 (for the record) | 0.739 | 0.464 | 0.6014 | 0.793 | 0.733 | 0.109 | 13,150 |
+| 4B aug pair, 2 of 2 (for the record) | 0.742 | 0.466 | 0.6041 | 0.784 | 0.737 | 0.115 | 10,444 |
+
+The 6 models are in the order of B1 (4B s3408, 9B s3407, 4B aug s3407, 4B s3407, 4B s3409, 4B aug
+s3408); the seventh is 9B s3408. The choices (`outputs/cv5/cmp_b1s/`, `outputs/cv5/cmp_aug/`):
+1. Rule 3 (the highest mean): **7 models, 4 of 7** (0.6167; next: 6 models 3 of 6, 0.6117).
+2. Rule 4 (the final system, the best of the CV candidates by the same mean): **7 models, 4 of 7** (the 4B
+   pair 0.5872, the 9B pair 0.5571, the 4 models 0.5815). Against the 4B pair: client numbers +0.037
+   [+0.005, +0.059], value_lenient +0.023 [-0.006, +0.041]; silver value +0.016 [+0.002, +0.032], cell +0.017
+   [+0.000, +0.036], numbers +0.038 [+0.011, +0.080], record_lenient -0.006 [-0.031, +0.007].
+3. The 4B aug pair (added for the record before the end of eval_b1s.sh; not a candidate of rule 4): the pair
+   rule keeps the union (2 of 2: +0.003 [-0.027, +0.029]). Against the 4B pair: numbers +0.036 [-0.015,
+   +0.087], value_lenient -0.008 [-0.042, +0.034], silver record_lenient +0.057 [+0.016, +0.106]. Against
+   the 9B pair: +0.057 [-0.012, +0.116] / +0.032 [+0.002, +0.060]. In the delivered form, the gain of the
+   simulated examples is smaller than in the raw form (the names of the article replace the names of the
+   model).
+4. Rule 5, plan v3 against plan v4 on the 47 non-gold articles of folds 0, 2, 4 (raw names, evidence, 3 of
+   6): vote6e3 (v10 CV runs: old parse, no sample vote, and the 15 gold articles were in the training
+   folds) 0.776 / 0.625 against e6m3 (the same 6 recipes, CV5-nogold, sample vote) 0.761 / 0.601: -0.015
+   [-0.051, +0.037] / -0.024 [-0.054, +0.017]. No clear difference; the v10 runs had more training
+   articles.
+5. The untrained baselines: the same numbers as `outputs/cv5/cmp_untrained/` (two separate runs agree).
+
+**Fixed before the gold look (2026-11-26, before any gold score of these systems).** The gold look
+(`outputs/final/v4/gold_look.sh 7 4`) scores 5 systems, each against B1: the 4B pair (`4b`), the 9B pair
+(`9b`), the 4B aug pair (`4baug`, reported only), the 4 models (`vote4`), and the final system, the 7
+models with 4 of 7 votes (`voteb1`). The 9B is also paired with the 4B and with the 4B aug pair (the size
+comparisons). The final system replaces B1 as the star only if its gold F1 is higher than the gold F1 of
+B1 on numbers and on value_lenient (the point estimates), and no gold level has a 95% interval below 0.
+The other 4 systems are reported only. No other choice is made on the gold set.
