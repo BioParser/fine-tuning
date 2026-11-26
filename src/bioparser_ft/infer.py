@@ -543,6 +543,18 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--models", nargs="+", required=True, help="the lora_adapter folders of the block model")
     ap.add_argument("--min-votes", type=int, default=2)
     ap.add_argument(
+        "--pool-specimens",
+        action="store_true",
+        help="one summary record for the single specimens of each group of a table (the client rule for"
+        " tables of specimens, docs/annotation.md section 6)",
+    )
+    ap.add_argument(
+        "--table-taxa",
+        action="store_true",
+        help="the taxon of a table value from the labels of its cells, if the model wrote another taxon"
+        " (taxonnames.correct_table_taxa)",
+    )
+    ap.add_argument(
         "--decision-threshold",
         default="auto",
         help="auto: the threshold of bioparser-calibrate of each adapter (else none); none; or a number",
@@ -630,7 +642,9 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
     lines = []
     for path in args.articles:
         doc = load_document(path, key=path.stem)
-        items = article_items(doc, runs[path], args.min_votes)
+        items = article_items(
+            doc, runs[path], args.min_votes, pool=args.pool_specimens, table_taxa=args.table_taxa
+        )
         payload = json.dumps(ets_dataset(items), ensure_ascii=False, indent=1)
         (args.out_dir / f"{path.stem}.json").write_text(payload + "\n", encoding="utf-8")
         lines.append(

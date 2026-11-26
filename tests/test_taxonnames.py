@@ -9,8 +9,11 @@ import pytest
 from bioparser_ft.document import Document, build_document
 from bioparser_ft.taxonnames import (
     article_taxon_names,
+    correct_table_taxa,
+    label_taxa,
     name_pattern,
     name_words,
+    table_taxon,
     table_taxon_name,
     text_taxon_name,
 )
@@ -120,3 +123,56 @@ def test_extract_writes_the_name_of_the_table_and_the_full_name_of_the_article()
     record = item["record"]
     assert (record["verbatimScientificName"], record["scientificName"]) == ("M. ater", "Myotis ater")
     assert record["taxonRank"] == "Species"  # postprocess.ets_dataset writes it in lowercase
+
+
+# A table of specimens: the taxa in a header over the specimen columns (as gold article 014)
+SPECIMENS = (
+    "<table><tr><td>Sex</td><td colspan='2'>N. macrotis</td><td colspan='2'>N. laticaudatus</td></tr>"
+    "<tr><td></td><td>CML1404</td><td>CML1802</td><td>CML1913</td><td>CML7074</td></tr>"
+    "<tr><td>PC</td><td>3.9</td><td>4.1</td><td>3.5</td><td>3.9</td></tr>"
+    "<tr><td>PL</td><td>8.5</td><td>9.5</td><td>7.1</td><td>7.4</td></tr></table>"
+)
+
+
+def test_the_taxon_names_in_labels() -> None:
+    genera = {"Nyctinomops", "Myotis"}
+    assert label_taxa(["N. macrotis", "CML1404"], genera) == ["N. macrotis"]
+    assert label_taxa(["Nyctinomops laticaudatus (n = 4)"], genera) == ["Nyctinomops laticaudatus"]
+    assert label_taxa(["N. macrotis females"], genera) == ["N. macrotis"]  # "females" is not an epithet
+    assert label_taxa(["M. ater ater"], genera) == ["M. ater ater"]  # A subspecies at the end
+    assert label_taxa(["Nasal length", "N length"], genera) == []  # No dot after the initial: no name
+    assert label_taxa(["P. pipistrellus"], genera) == []  # Not a genus of the article
+
+
+def test_the_taxon_of_the_labels_of_a_value_cell() -> None:
+    table = document(SPECIMENS).tables[0]
+    genera = {"Nyctinomops"}
+    wrong = rec("Nyctinomops femorosaccus", "8.5", trait="PL")
+    assert table_taxon(wrong, table, [(3, 1)], genera) == "N. macrotis"
+    assert table_taxon(rec("N. macrotis", "8.5", trait="PL"), table, [(3, 1)], genera) == ""  # Right already
+    # A name of the table in another column stays: the grid of the parse can be wrong, the model can be right
+    assert table_taxon(rec("N. laticaudatus", "8.5", trait="PL"), table, [(3, 1)], genera) == ""
+    # 3.9 is in a column of each taxon in the row of PC: the value does not tell its taxon
+    assert table_taxon(rec("Nyctinomops femorosaccus", "3.9", trait="PC"), table, [(2, 1)], genera) == ""
+
+
+def test_correct_table_taxa_changes_only_the_wrong_taxa() -> None:
+    doc = document(SPECIMENS)
+    items: list[dict[str, Any]] = [
+        {
+            "record": {
+                **rec("Nyctinomops femorosaccus", "7.1", trait="PL"),
+                "scientificName": "Nyctinomops femorosaccus",
+            },
+            "table": "T1",
+            "cells": [(3, 3)],
+            "text": "7.1",
+        },
+        {"record": rec("N. macrotis", "9.5", trait="PL"), "table": "T1", "cells": [(3, 2)], "text": "9.5"},
+        {"record": rec("Nyctinomops femorosaccus", "7.1"), "table": "", "cells": [], "text": "FA 7.1"},
+    ]
+    assert correct_table_taxa(items, doc) == 1
+    assert items[0]["record"]["verbatimScientificName"] == "N. laticaudatus"
+    assert "scientificName" not in items[0]["record"]  # derive_fields gives it again for the new name
+    assert items[1]["record"]["verbatimScientificName"] == "N. macrotis"
+    assert items[2]["record"]["verbatimScientificName"] == "Nyctinomops femorosaccus"  # A sentence: no change

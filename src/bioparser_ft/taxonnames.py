@@ -28,9 +28,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from functools import lru_cache
 from typing import Any
 
+from .coverage import numbers_in
 from .document import Document, Table
+from .evidence import row_numbers
 from .maptask import NEW_NAME
 from .traitnames import cell_lines, value_cells
 
@@ -130,3 +133,149 @@ def article_taxon_names(items: Sequence[dict[str, Any]], doc: Document) -> None:
             name = text_taxon_name(record, item.get("text", ""))
         if name:
             record["verbatimScientificName"] = name
+
+
+_GENUS = re.compile(r"[A-Z][a-z]{2,}")
+_MARK_AFTER = r"(?=\s*(?:$|[(\[^*†‡§,;:]))"  # After a subspecies epithet: the end, a bracket or a mark
+
+
+def article_genera(records: Sequence[Mapping[str, str]]) -> set[str]:
+    """The genera in full of the taxon names of the records of an article ("Nyctinomops")."""
+    out: set[str] = set()
+    for record in records:
+        for column in ("verbatimScientificName", "scientificName"):
+            words = name_words(record.get(column, ""))
+            if words and _GENUS.fullmatch(words[0]):
+                out.add(words[0])
+    return out
+
+
+@lru_cache(maxsize=256)
+def _taxa_pattern(genera: frozenset[str]) -> re.Pattern[str] | None:
+    """One regex for the taxon names with one of the genera (label_taxa)."""
+    if not genera:
+        return None
+    stop = "|".join(sorted(_NOT_EPITHETS))
+    starts = "|".join(rf"{re.escape(g)}|{re.escape(g[0])}[a-z]{{0,2}}\." for g in sorted(genera))
+    word = rf"(?!(?:{stop})\b)[a-z]{{3,}}"
+    return re.compile(rf"(?<!\w)(?:{starts})\s*{word}(?:\s+{word}{_MARK_AFTER})?(?!\w)")
+
+
+def label_taxa(labels: Sequence[str], genera: set[str] | frozenset[str]) -> list[str]:
+    """The taxon names in labels with a genus of the article, in full or abbreviated with a dot
+    ("Nyctinomops macrotis", "N. macrotis"), and a subspecies epithet at the end of a label or before a
+    bracket or a mark (as name_pattern). In the order of the labels, each name one time."""
+    pattern = _taxa_pattern(frozenset(genera))
+    found: list[str] = []
+    if pattern is None:
+        return found
+    for text in labels:
+        for match in pattern.finditer(text):
+            name = " ".join(match.group(0).split())
+            if name not in found:
+                found.append(name)
+    return found
+
+
+def _name_key(name: str) -> tuple[str, tuple[str, ...]]:
+    """The genus initial and the epithets of a name: "N. macrotis" and "Nyctinomops macrotis" agree."""
+    words = name_words(name)
+    return (words[0][:1], tuple(words[1:])) if words else ("", ())
+
+
+class _TableCells:
+    """The labels, the taxon names in the labels and the numbers of the cells of one table, each
+    computed one time (an article can have thousands of records in large tables)."""
+
+    def __init__(self, table: Table, genera: frozenset[str]) -> None:
+        self.table = table
+        self.genera = genera
+        self._labels: dict[tuple[int, int], list[str]] = {}
+        self._keys: dict[tuple[int, int], set[tuple[str, tuple[str, ...]]]] = {}
+        self._numbers: dict[tuple[int, int], set[str]] = {}
+        self.texts = [table.caption, *(cell.text for cell in table.cells())]  # All the text of the table
+
+    def labels(self, r: int, c: int) -> list[str]:
+        if (r, c) not in self._labels:
+            column, row = cell_lines(self.table, r, c)
+            self._labels[(r, c)] = [*row, *column]
+        return self._labels[(r, c)]
+
+    def names(self, r: int, c: int) -> list[str]:
+        return label_taxa(self.labels(r, c), self.genera)
+
+    def keys(self, r: int, c: int) -> set[tuple[str, tuple[str, ...]]]:
+        if (r, c) not in self._keys:
+            self._keys[(r, c)] = {_name_key(n) for n in self.names(r, c)}
+        return self._keys[(r, c)]
+
+    def numbers(self, r: int, c: int) -> set[str]:
+        if (r, c) not in self._numbers:
+            self._numbers[(r, c)] = numbers_in(self.table.text_at(r, c), min_value=0)
+        return self._numbers[(r, c)]
+
+
+def table_taxon(
+    record: Mapping[str, str],
+    table: Table,
+    cells: Sequence[tuple[int, int]],
+    genera: set[str],
+    *,
+    _cells: _TableCells | None = None,
+) -> str:
+    """The taxon name that the labels of the value cells of a record give, if the name of the record is
+    not in the table (its cells and its caption); else "". A name of the record in another part of the
+    table stays: the model can read a table better than the grid of the parse (CV: a correction of such
+    names made the client rows worse, numbers -0.018 [-0.036, -0.001]).
+
+    Each value cell must have labels with exactly one taxon name, the same for all the cells. The other
+    cells of the same row and of the same column with a value of the record must not have another taxon
+    in their labels: then the value does not tell its taxon ("" too)."""
+    info = _cells or _TableCells(table, frozenset(genera))
+    own = name_pattern(record.get("verbatimScientificName", ""), subspecies=True)
+    if own is None or any(own.search(text) for text in info.texts):
+        return ""  # The name of the record is in the table (or the record has no name)
+    wanted = row_numbers(record)
+    keys: set[tuple[str, tuple[str, ...]]] = set()
+    name = ""
+    for r, c in value_cells(record, table, cells):
+        found = info.names(r, c)
+        if len(found) != 1:
+            return ""
+        keys |= info.keys(r, c)
+        name = name or found[0]
+        for k in range(table.n_cols):
+            if k != c and info.numbers(r, k) & wanted:
+                keys |= info.keys(r, k)
+        for k in range(table.n_rows):
+            if k != r and info.numbers(k, c) & wanted:
+                keys |= info.keys(k, c)
+        if len(keys) > 1:
+            return ""
+    return name if len(keys) == 1 else ""
+
+
+def correct_table_taxa(items: Sequence[dict[str, Any]], doc: Document) -> int:
+    """Give each record with table evidence the taxon of the labels of its value cells (table_taxon),
+    if the model wrote another taxon: in a table with the taxa in the column headers, the model can put
+    the values of a column under the taxon of another column (gold article 014: the values of "N.
+    macrotis" under "Nyctinomops femorosaccus"). A changed record loses its scientificName, so
+    maptask.derive_fields gives it again for the new name. Call this after the evidence and before
+    article_taxon_names. Returns the number of changed records."""
+    genera = article_genera([item["record"] for item in items])
+    tables: dict[str, _TableCells] = {}
+    changed = 0
+    for item in items:
+        if not (item.get("table") and item.get("cells")):
+            continue
+        record = item["record"]
+        table_id = item["table"]
+        if table_id not in tables:
+            tables[table_id] = _TableCells(doc.table(table_id), frozenset(genera))
+        info = tables[table_id]
+        name = table_taxon(record, info.table, item["cells"], genera, _cells=info)
+        if name:
+            record["verbatimScientificName"] = name
+            record.pop("scientificName", None)
+            changed += 1
+    return changed

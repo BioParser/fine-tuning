@@ -31,7 +31,8 @@ from .evaluate import _field, _taxon
 from .evidence import index_document, linked_records
 from .maptask import accepted_name, article_text, derive_fields
 from .postprocess import ets_dataset
-from .taxonnames import article_taxon_names
+from .tables import CellRecord, pool_records
+from .taxonnames import article_taxon_names, correct_table_taxa
 from .traitnames import article_trait_names
 from .validate import add_warnings
 
@@ -115,7 +116,72 @@ def with_taxon_keys(runs: Sequence[Sequence[Record]], text: str) -> list[list[Re
     return out
 
 
-def article_items(doc: Document, runs: Sequence[Sequence[Record]], min_votes: int) -> list[dict[str, Any]]:
+def pool_specimen_items(items: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The client rule for tables of specimens (docs/annotation.md section 6) on the records of the block
+    model: the records of single specimens of one table with the same other fields become one summary
+    record (tables.pool_records: the mean, the sample SD, the minimum, the maximum, n, the warning
+    "calculated from n specimen values", and all the specimen cells as evidence).
+
+    Only the records with individualCount "1" (written by the model) and a table as evidence are
+    specimen records; a record with a range, a dispersion or a statistic is not one. A group of one
+    specimen, or a group with a value that is not a number, stays as it is. The other records do not
+    change. A pooled record takes the place of the first record of its group.
+    """
+    groups: dict[tuple[Any, ...], list[int]] = {}
+    for i, item in enumerate(items):
+        record = item["record"]
+        if record.get("individualCount") == "1" and item.get("table"):
+            key = (
+                item["table"],
+                tuple(
+                    sorted(
+                        (k, v)
+                        for k, v in record.items()
+                        if k not in ("verbatimTraitValue", "individualCount")
+                    )
+                ),
+            )
+            groups.setdefault(key, []).append(i)
+    first = {members[0]: members for members in groups.values()}
+    grouped = {i for members in groups.values() for i in members}
+    out: list[dict[str, Any]] = []
+    for i, item in enumerate(items):
+        if i not in grouped:
+            out.append(dict(item))
+            continue
+        if i not in first:
+            continue
+        members = [
+            CellRecord(
+                dict(items[j]["record"]),
+                items[j]["table"],
+                items[j]["page"],
+                tuple(tuple(c) for c in items[j]["cells"]),
+                items[j]["text"],
+            )
+            for j in first[i]
+        ]
+        for rec in pool_records(members, [0] * len(members)):
+            out.append(
+                {
+                    "record": rec.record,
+                    "page": rec.page,
+                    "table": rec.table,
+                    "cells": rec.cells,
+                    "text": rec.text,
+                }
+            )
+    return out
+
+
+def article_items(
+    doc: Document,
+    runs: Sequence[Sequence[Record]],
+    min_votes: int,
+    *,
+    pool: bool = False,
+    table_taxa: bool = False,
+) -> list[dict[str, Any]]:
     """The records of one article from the records of more runs of the block model, with their
     evidence ({"record", "page", "table", "cells", "text"}, as maptask.result_records):
 
@@ -123,10 +189,12 @@ def article_items(doc: Document, runs: Sequence[Sequence[Record]], min_votes: in
        (with_taxon_keys), so that the forms of one name count together.
     2. evidence.linked_records: only the records with a place in the article, with that place (the
        page, and the table cells or the sentence).
-    3. traitnames.article_trait_names and taxonnames.article_taxon_names: verbatimTraitName and
+    3. with table_taxa: taxonnames.correct_table_taxa, the taxon of the labels of the value cells.
+    4. traitnames.article_trait_names and taxonnames.article_taxon_names: verbatimTraitName and
        verbatimScientificName as the article writes them at that place.
-    4. maptask.derive_fields: scientificName and traitName from the text of the article.
-    5. validate.add_warnings: the warnings of the client decisions (docs/annotation.md section 6).
+    5. maptask.derive_fields: scientificName and traitName from the text of the article.
+    6. with pool: pool_specimen_items, the summary of the specimens of each group (the client rule).
+    7. validate.add_warnings: the warnings of the client decisions (docs/annotation.md section 6).
     """
     text = article_text(doc)
     records = drop_taxon_keys(vote_values(with_taxon_keys(runs, text), min_votes))
@@ -134,9 +202,13 @@ def article_items(doc: Document, runs: Sequence[Sequence[Record]], min_votes: in
         {"record": dict(r), "page": e.page, "table": e.table, "cells": e.cells, "text": e.quote}
         for r, e in linked_records(records, index_document(doc))
     ]
+    if table_taxa:
+        correct_table_taxa(items, doc)
     article_trait_names(items, doc, text)
     article_taxon_names(items, doc)
     derive_fields(items, text)
+    if pool:
+        items = pool_specimen_items(items)
     add_warnings(items, text)
     return items
 
@@ -183,6 +255,18 @@ def main(argv: Sequence[str] | None = None) -> None:
         " measure the delivered output",
     )
     ap.add_argument(
+        "--pool-specimens",
+        action="store_true",
+        help="with --extract-form: one summary record for the single specimens of each group of a table"
+        " (pool_specimen_items, the client rule for tables of specimens)",
+    )
+    ap.add_argument(
+        "--table-taxa",
+        action="store_true",
+        help="with --extract-form: the taxon of a table value from the labels of its cells, if the model"
+        " wrote another taxon (taxonnames.correct_table_taxa)",
+    )
+    ap.add_argument(
         "--links",
         type=Path,
         default=Path("outputs/evidence/links.jsonl"),
@@ -214,7 +298,10 @@ def main(argv: Sequence[str] | None = None) -> None:
             member_records = [runs[n].get((fold, article), []) for n in args.runs]
             if args.extract_form:
                 doc = load_document(paths[article], key=article)
-                records = [item["record"] for item in article_items(doc, member_records, args.min_votes)]
+                items = article_items(
+                    doc, member_records, args.min_votes, pool=args.pool_specimens, table_taxa=args.table_taxa
+                )
+                records = [item["record"] for item in items]
                 written["votes"] += len(vote_values(member_records, args.min_votes))
             else:
                 records = vote_values(member_records, args.min_votes)

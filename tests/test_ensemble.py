@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from bioparser_ft.ensemble import main, vote_values
+from bioparser_ft.ensemble import main, pool_specimen_items, vote_values
 
 
 def rec(taxon: str, value: str, **more: str) -> dict[str, str]:
@@ -227,3 +228,41 @@ def test_the_vote_counts_the_forms_of_one_taxon_together() -> None:
     [voted] = drop_taxon_keys(vote_values(keyed, 2))  # Without the keys, no value has two votes
     assert voted == rec("S. uralensis", "40.1")  # The key is gone after the vote
     assert vote_values([article_form, label_form], 2) == []
+
+
+def _item(
+    value: str, n: str = "1", table: str = "T2", cell: tuple[int, int] = (1, 1), **extra: str
+) -> dict[str, Any]:
+    record = {"verbatimScientificName": "N. macrotis", "verbatimTraitName": "PC", "sex": "female", **extra}
+    record.update({"verbatimTraitValue": value, "individualCount": n})
+    return {"record": record, "page": 7, "table": table, "cells": [list(cell)], "text": value}
+
+
+def test_the_specimens_of_a_group_become_one_summary_record() -> None:
+    items = [
+        _item("3.9", cell=(12, 1)),
+        _item("12.5", n="4", cell=(3, 1)),  # A summary of the article: it does not change
+        _item("4.0", cell=(12, 2)),
+        _item("4.1", cell=(12, 3)),
+        _item("4.4", table="T3", cell=(2, 2)),  # Another table: another group
+        _item("5.0", cell=(13, 1), sex="male"),  # A group of one specimen stays as it is
+    ]
+    out = pool_specimen_items(items)
+    assert [i["record"]["verbatimTraitValue"] for i in out] == ["4.0", "12.5", "4.4", "5.0"]
+    pooled = out[0]["record"]
+    assert pooled["individualCount"] == "3" and pooled["dispersion"] == "0.1"
+    assert pooled["measurementValue_min"] == "3.9" and pooled["measurementValue_max"] == "4.1"
+    assert pooled["statisticalMethod"] == "SD" and pooled["warnings"] == "calculated from 3 specimen values"
+    assert list(out[0]["cells"]) == [(12, 1), (12, 2), (12, 3)]  # All the specimen cells as evidence
+    assert out[1]["record"]["individualCount"] == "4" and out[3]["record"]["individualCount"] == "1"
+    assert items[0]["record"]["verbatimTraitValue"] == "3.9"  # The input does not change
+
+
+def test_records_with_a_range_or_without_n_1_are_not_specimens() -> None:
+    items = [
+        _item("3.9", n=""),
+        _item("4.0", n=""),  # No n: not a specimen record of the model
+        _item("4.1", cell=(1, 2), measurementValue_min="3.9"),
+        _item("4.2", cell=(1, 3), measurementValue_min="3.9"),  # A range: a summary, not a specimen
+    ]
+    assert [i["record"] for i in pool_specimen_items(items)] == [i["record"] for i in items]
