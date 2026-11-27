@@ -42,8 +42,10 @@ the gold look (commit `736c583`; see "The gold look of plan v4").
     bioparser-extract --articles A.zip ... --models outputs/final/v4/{b4_s3408,b9_s3407,b4aug_s3407,b4_s3407,b4_s3409,b4aug_s3408,b9_s3408}/lora_adapter \
         --min-votes 4 --context-vote --cache-dir CACHE --cache-only --out-dir OUT
 
-`--context-vote` (E12, 2026-11-27) was accepted on CV after the gold look of B3; the gold scores below are of
-B3 without it and with the extract code before the review (E10). The gold set was not scored again.
+`--context-vote` (E12) and the extract code after the review (E10) were accepted on CV and checked in gold
+look 4 (2026-11-27, approved by the user): the same member outputs give gold numbers 0.679, value_lenient
+0.646, value 0.538, cell 0.510, record_lenient 0.031 (metric version 2; the old B3 output: 0.679 / 0.647 /
+0.539 / 0.507 / 0.022). No level is clearly worse, so this is the delivered form of B3 now.
 
 Gold: numbers 0.679, value_lenient 0.647, value 0.539, cell 0.507, record_lenient 0.022 (against B1: +0.011
 [-0.065, +0.082] / +0.027 [-0.045, +0.097]; no level is clearly different). CV5-nogold, delivered form:
@@ -826,3 +828,26 @@ the same fact (`selection.vote_context`). CV, B3 with the current code (x7r -> x
 0.001); the value levels and the client levels do not change. **Accepted.** With `--context-fields` too:
 record_lenient +0.046 [-0.015, +0.122] (8:1), not accepted (no interval above 0). The same vote over the 9
 samples of one model was small (+0.005, not accepted, above): the 7 members differ more in their context.
+
+**Gold look 4 (2026-11-27, approved by the user: "do it if u think its a good idea as an expert in
+fine-tuning"; `outputs/final/v6/gold_look4.sh`, the rule was in its header and in the HANDOFF before the
+look).** A. The saved gold outputs of the earlier looks with metric version 2 (bookkeeping, no choice).
+B. One new system: B3 now, the same 7 cached member outputs through the current extract code (E10) with
+`--context-vote` (E12). Metric version 2, 15 gold articles:
+
+| System | numbers | value_lenient (v1) | value | cell | record_lenient |
+|---|---|---|---|---|---|
+| B1 | 0.668 | 0.620 (0.620) | 0.531 | 0.490 | 0.025 |
+| B3, the old output | 0.679 | 0.647 (0.647) | 0.539 | 0.507 | 0.022 |
+| 4B pair | 0.727 | 0.696 (0.695) | 0.581 | 0.542 | 0.013 |
+| 9B pair | 0.687 | 0.656 (0.655) | 0.529 | 0.511 | 0.029 |
+| 4B aug pair | 0.711 | 0.669 (0.610) | 0.559 | 0.551 | 0.082 |
+| 4 models | 0.712 | 0.684 (0.684) | 0.548 | 0.529 | 0.025 |
+| **B3 now** | 0.679 | 0.646 | 0.538 | 0.510 | 0.031 |
+
+B3 now against the old B3 output: record_lenient +0.009 [-0.001, +0.025], cell +0.003 [-0.002, +0.009], value
+-0.001 [-0.002, +0.000], numbers +0.000, value_lenient -0.001 [-0.003, +0.000]. No interval below 0: by the
+rule, B3 now is the delivered form. The effects on gold are small: the CV gains of E10 (client value_lenient
++0.030) and E12 (silver record_lenient +0.036) do not show at that size on the 15 gold articles; only the
+full records go the same way. Metric version 2 changes the gold value_lenient of the 4B aug pair (0.610 ->
+0.669) and almost nothing else. No other choice was made on the gold set.
