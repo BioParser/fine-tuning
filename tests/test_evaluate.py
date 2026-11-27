@@ -114,6 +114,13 @@ def test_trait_keys() -> None:
         "name:total length of skull",
     }
     assert not trait_keys("Forearm length") & trait_keys("Tail length")
+    # Metric version 2 (review): a unit in brackets is not an abbreviation, a dash needs spaces
+    assert not trait_keys("Start frequency (kHz)") & trait_keys("End frequency (kHz)")
+    assert not trait_keys("SF: Start frequency (kHz)") & trait_keys("EF: End frequency (kHz)")
+    assert not trait_keys("Condylo-canine length") & trait_keys("Condylo-incisive length")
+    assert not trait_keys("C1-M3 length") & trait_keys("M1-M3 length")
+    assert trait_keys("HB, head-body length") == {"abbr:hb", "name:head body length"}
+    assert trait_keys("Forearm (Male)") == {"name:forearm"}
     groups = lenient_trait_groups(["ZYW", "zygomatic width (ZYW)", "zygomatic width", "BCW", ""])
     assert groups["ZYW"] == groups["zygomatic width (ZYW)"] == groups["zygomatic width"] != groups["BCW"]
     assert groups[""] != groups["BCW"]

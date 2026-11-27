@@ -116,16 +116,45 @@ def _facts(
 
 
 _PAREN = re.compile(r"\(([^()]*)\)")
-_ABBR_FIRST = re.compile(r"^(\S{1,12})\s*(?:-|–|—|:)\s*(.+)$")
+# "ZYW - zygomatic width", "ZYW: zygomatic width", "ZYW, zygomatic width". A dash needs a space on each
+# side: "Condylo-canine length" and "C1-M3 length" are names, not an abbreviation and its definition
+_ABBR_FIRST = re.compile(r"^(\S{1,12})(?:\s+[-–—]\s+|\s*:\s*|,\s+)(.+)$")
+# Words in brackets that are not an abbreviation of the trait: units, and words of the measurement
+_NOT_ABBREVIATIONS = frozenset(
+    {
+        "mm",
+        "cm",
+        "m",
+        "km",
+        "g",
+        "kg",
+        "mg",
+        "ml",
+        "l",
+        "hz",
+        "khz",
+        "mhz",
+        "ms",
+        "s",
+        "db",
+        "mm2",
+        "mm3",
+    }
+    | {"cm2", "cm3", "m2", "pc", "bp"}
+)
+_CAPITALIZED_WORD = re.compile(r"[A-Z][a-z]{2,}")  # "(Male)", "(Total)": a word, not an abbreviation
 
 
 def _is_abbreviation(token: str) -> bool:
-    """'ZYW', 'UM1M3L', 'CF2', 'HB': one word of letters and digits, with a capital letter or a digit."""
+    """'ZYW', 'UM1M3L', 'CF2', 'HB': one word of letters and digits, with a capital letter or a digit.
+    Not a unit ("kHz", "mm") and not a capitalized word ("Male")."""
     return (
         0 < len(token) <= 12
         and token.isalnum()
         and token[0].isalpha()
         and any(ch.isupper() or ch.isdigit() for ch in token)
+        and token.casefold() not in _NOT_ABBREVIATIONS
+        and not _CAPITALIZED_WORD.fullmatch(token)
     )
 
 
@@ -140,8 +169,11 @@ def trait_keys(name: str) -> frozenset[str]:
 
     "zygomatic width (ZYW)", "ZYW - zygomatic width" and "ZYW: zygomatic width" give
     {"abbr:zyw", "name:zygomatic width"}; "ZYW" gives {"abbr:zyw"}. Two names with a shared key are
-    the same trait. This is a diagnostic only: "TL: total length" and "TL: tail length" also share a
-    key. The gold labels and the strict metrics do not change.
+    the same trait ("TL: total length" and "TL: tail length" also share a key). The level value_lenient,
+    record_lenient, the rewards of GRPO and DPO, MBR and the trait match of the evidence use it; the gold
+    labels and the strict metrics do not change. Since 2026-11-27 (metric version 2, review): a unit or a
+    capitalized word in brackets is not an abbreviation ("Start frequency (kHz)" and "End frequency (kHz)"
+    shared the key "abbr:khz"), and a dash without spaces does not split ("Condylo-canine length").
     """
     text = " ".join(name.split())
     keys: set[str] = set()
