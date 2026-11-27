@@ -578,6 +578,12 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
         " (taxonnames.correct_table_taxa)",
     )
     ap.add_argument(
+        "--context-fields",
+        action="store_true",
+        help="sex, lifeStage and statisticalMethod from the evidence of each record"
+        " (contextfields.article_context_fields, the client rules)",
+    )
+    ap.add_argument(
         "--decision-threshold",
         default="auto",
         help="auto: the threshold of bioparser-calibrate of each adapter (else none); none; or a number",
@@ -668,7 +674,12 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
     for path in args.articles:
         doc = load_document(path, key=path.stem)
         items = article_items(
-            doc, runs[path], args.min_votes, pool=args.pool_specimens, table_taxa=args.table_taxa
+            doc,
+            runs[path],
+            args.min_votes,
+            pool=args.pool_specimens,
+            table_taxa=args.table_taxa,
+            context=args.context_fields,
         )
         payload = json.dumps(ets_dataset(items), ensure_ascii=False, indent=1)
         (args.out_dir / f"{path.stem}.json").write_text(payload + "\n", encoding="utf-8")

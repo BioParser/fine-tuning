@@ -25,6 +25,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from .contextfields import article_context_fields
 from .coverage import VALUE_COLUMNS
 from .document import Document, load_document
 from .evaluate import _field, _taxon
@@ -202,6 +203,7 @@ def article_items(
     *,
     pool: bool = False,
     table_taxa: bool = False,
+    context: bool = False,
 ) -> list[dict[str, Any]]:
     """The records of one article from the records of more runs of the block model, with their
     evidence ({"record", "page", "table", "cells", "text"}, as maptask.result_records):
@@ -214,7 +216,9 @@ def article_items(
     4. traitnames.article_trait_names and taxonnames.article_taxon_names: verbatimTraitName and
        verbatimScientificName as the article writes them at that place.
     5. maptask.derive_fields: scientificName and traitName from the text of the article.
-    6. with pool: pool_specimen_items, the summary of the specimens of each group (the client rule).
+    6. with context: contextfields.article_context_fields, sex, lifeStage and statisticalMethod from the
+       evidence (the client rules); with pool: pool_specimen_items, the summary of the specimens of each
+       group (the client rule).
     7. drop_repeated_items: no record two times at one place.
     8. validate.add_warnings: the warnings of the client decisions (docs/annotation.md section 6).
     """
@@ -229,6 +233,8 @@ def article_items(
     article_trait_names(items, doc, text)
     article_taxon_names(items, doc)
     derive_fields(items, text)
+    if context:
+        article_context_fields(items, doc)
     if pool:
         items = pool_specimen_items(items)
     items = drop_repeated_items(items)
@@ -306,6 +312,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         " wrote another taxon (taxonnames.correct_table_taxa)",
     )
     ap.add_argument(
+        "--context-fields",
+        action="store_true",
+        help="with --extract-form: sex, lifeStage and statisticalMethod from the evidence of each record"
+        " (contextfields.article_context_fields, the client rules)",
+    )
+    ap.add_argument(
         "--links",
         type=Path,
         default=Path("outputs/evidence/links.jsonl"),
@@ -338,7 +350,12 @@ def main(argv: Sequence[str] | None = None) -> None:
             if args.extract_form:
                 doc = load_document(paths[article], key=article)
                 items = article_items(
-                    doc, member_records, args.min_votes, pool=args.pool_specimens, table_taxa=args.table_taxa
+                    doc,
+                    member_records,
+                    args.min_votes,
+                    pool=args.pool_specimens,
+                    table_taxa=args.table_taxa,
+                    context=args.context_fields,
                 )
                 records = [item["record"] for item in items]
                 written["votes"] += len(vote_values(member_records, args.min_votes))
