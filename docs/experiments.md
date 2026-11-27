@@ -135,6 +135,9 @@ Rows are added when the runs end.
 | E6a | the species of a table value from the labels of its cells (`--table-taxa`), variant 2: only a taxon that is not in the table; the best 4B alone, delivered form | 0.739 (without 0.748) | 0.462 (0.468) | 0.811 (0.804) | not accepted: client rows -0.009 [-0.023, +0.003] / -0.006; silver numbers +0.008 [+0.001, +0.019]; see "E6" |
 | E7 | the vLLM paths force only the token "ref" after the decision, not "ref" and "=" (a fault of the review, commit `b0e5825`); the best 4B alone, raw names | 0.757 (vote; before 0.767), greedy 0.735 (0.712) | 0.569 (0.567), greedy 0.551 (0.536) | 0.814 (0.815) | **kept** (a fault fix; the rule: kept unless the vote is clearly worse): vote -0.010 [-0.020, +0.001] / +0.003; greedy **+0.022 [+0.003, +0.046]** / +0.015; see "E7" |
 | E8 | the tables of the input in the form "labeled" / "expanded" (`--table-form`, commit `880a14a`), the best 4B recipe trained again (5 folds), vote 4 of 9 | 0.768 / 0.760 (HTML 0.757) | 0.563 / 0.584 (0.569) | 0.812 / 0.810 (0.814) | **not accepted**: no interval above 0; silver record_lenient -0.043 [-0.108, -0.003] / -0.037 [-0.090, +0.000]; see "E8" |
+| E9 | metric version 2 of value_lenient (commit `7e91145`): a unit in brackets is not an abbreviation, a dash needs spaces | (no change) | B3 CV 0.494 -> 0.523 | | the scorer; all the systems +0.03 to +0.04, the same ranking; see "E9" |
+| E10 | the extract code after the review (the same 7 member outputs of B3) | 0.749 (x7m4 0.739): **+0.010 [+0.001, +0.024]** | 0.554 (0.523): **+0.030 [+0.009, +0.062]** | 0.822 (0.818) | **better** (the faults of the review); see "E10" |
+| E11 | sex, lifeStage, statisticalMethod from the evidence (`--context-fields`), best 4B / B3 | (no change) | (no change) | (no change) | not accepted: silver record_lenient -0.006 / +0.026 (no interval above 0); silver cell +0.010 / +0.007 (sign test p < 0.001); an option |
 | E5b-aug | 4B on simulated examples (augment 2.0, the recipe of B1), seeds 3407 / 3408, calibrated, vote 4 of 9 | 0.767 / 0.749 (greedy 0.712 / 0.686) | 0.567 / 0.543 (greedy 0.536 / 0.527) | | **accepted for the 4B**: the mean of 2 seeds against the 4B: +0.064 [+0.007, +0.118] (55:25) / +0.031 [-0.062, +0.108]; see "The models of B1 with the sample vote" |
 | E5b-s3409 | 4B s3409, calibrated, vote 4 of 9 | 0.679 (greedy 0.576) | 0.508 (greedy 0.430) | | a member of B1 |
 | E5b-vote7 | the 7 models (B1 + 9B s3408), each vote 4 of 9, then 4 of 7 votes, delivered form | 0.739 | 0.494 | 0.797 | **the final system of plan v4** (rule 4 of eval_b1s.sh); against the 4B pair: +0.037 [+0.005, +0.059] / +0.023 [-0.006, +0.041] |
@@ -782,3 +785,30 @@ does not (0.623 -> 0.617 / 0.647): the articles move in both directions (082 0.5
 Article 081 has no HTML table, so its input is the same in all forms, and it moves 0.45 -> 0.83: one training
 run against another moves single articles this much, so one seed cannot show a small effect of the form. The
 labeled form writes fewer sex fields (0.26 -> 0.19 of the records), a part of the loss of the full records.
+
+**E9: value_lenient version 2 (2026-11-27, a fault of the review; commit `7e91145`).** `evaluate.trait_keys`
+took a unit in brackets as the abbreviation of the trait ("Start frequency (kHz)" and "End frequency (kHz)"
+shared the key "abbr:khz") and split at a dash without spaces ("Condylo-canine length" and "Condylo-incisive
+length" shared "abbr:condylo"). Version 2: a unit or a capitalized word in brackets is not an abbreviation,
+and only a dash with a space on each side, ":" or "," splits an abbreviation from its name. The CV client
+value_lenient of the same outputs (numbers do not change): B3 (x7m4) 0.494 -> 0.523, the 4B pair 0.471 ->
+0.502, the 9B pair 0.432 -> 0.461, the 4 models 0.447 -> 0.477, the 4B aug pair 0.464 -> 0.491, the best 4B
+alone (raw names, E7) 0.569 -> 0.605. The ranking does not change. The scores before this entry use version
+1. The gold scores were not computed again with version 2 (a gold score needs the user).
+
+**E10: the extract code after the review, on B3 (2026-11-27).** The same 7 member outputs (the sample votes
+of CV), the delivered form with the code before the fixes (x7m4) and after them (x7r), both scored with
+metric version 2 (`outputs/cv5/cmp_context/x7m4_x7r.txt`): client numbers +0.010 [+0.001, +0.024],
+value_lenient **+0.030 [+0.009, +0.062]** (articles 16:4), silver cell +0.008 [+0.002, +0.016] (12:0), value
++0.004 [+0.001, +0.008], value_lenient +0.013 [+0.002, +0.032]; record_lenient the same (0.045). The
+delivered system is better with the current code. The gold outputs of B3 were made with the old code.
+
+**E11: the context fields from the evidence (2026-11-27; `contextfields.py`, `--context-fields`, commit
+`c0b776f`; `outputs/cv5/eval_context.sh`, the rule was in its header).** The client rules: sex and life stage
+only when the labels of the value cells, the caption or the sentence state them (else empty), the statistic
+in the words of the article. On CV silver (57 articles) the model writes lifeStage in 42% of the aligned
+records, the targets have it in 10%. Results (with - without; client levels do not change): the best 4B alone
+silver record_lenient -0.006 [-0.043, +0.028], cell +0.010 [-0.004, +0.025] (articles 28:4, p < 0.001); B3
+record_lenient +0.026 [-0.027, +0.097] (5:1), cell +0.007 [-0.011, +0.020] (31:6, p < 0.001). Not accepted
+(the rule asked for record_lenient above 0): the context fields are better, but the full records also fail on
+the locality, the unit and n. The option stays.
