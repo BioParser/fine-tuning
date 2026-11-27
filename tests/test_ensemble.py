@@ -277,3 +277,31 @@ def test_a_record_two_times_at_one_place_stays_one_time() -> None:
     ]
     out = drop_repeated_items(items)
     assert [i["cells"] for i in out] == [[(12, 1)], [(12, 2)]]
+
+
+def test_two_traits_with_the_same_label_are_not_one_summary() -> None:
+    # Review: the specimens of two traits with the label "L" (rows 3 and 7 of one table) became one record
+    items = [
+        _item("3.9", cell=(3, 1)),
+        _item("4.1", cell=(3, 2)),
+        _item("9.0", cell=(7, 1)),
+        _item("9.4", cell=(7, 2)),
+    ]
+    out = pool_specimen_items(items)
+    assert [i["record"]["verbatimTraitValue"] for i in out] == ["4.0", "9.2"]
+    assert all(i["record"]["individualCount"] == "2" for i in out)
+    # The traits in the columns: the specimens of one trait are in one column
+    columns = [_item("3.9", cell=(2, 4)), _item("4.1", cell=(3, 4)), _item("4.3", cell=(4, 4))]
+    (pooled,) = pool_specimen_items(columns)
+    assert pooled["record"]["individualCount"] == "3" and pooled["record"]["verbatimTraitValue"] == "4.1"
+
+
+def test_the_extract_command_refuses_a_path_two_times(tmp_path: Path) -> None:
+    from bioparser_ft import infer
+
+    article = str(parsed_article(tmp_path))
+    out = str(tmp_path / "out")
+    with pytest.raises(SystemExit):  # The vote would count the same adapter two times
+        infer.extract_main(["--articles", article, "--models", "m1", "m1", "--out-dir", out])
+    with pytest.raises(SystemExit):
+        infer.extract_main(["--articles", article, article, "--models", "m1", "--out-dir", out])

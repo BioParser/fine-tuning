@@ -116,6 +116,21 @@ def with_taxon_keys(runs: Sequence[Sequence[Record]], text: str) -> list[list[Re
     return out
 
 
+def _trait_lines(members: list[int], items: Sequence[Mapping[str, Any]]) -> list[list[int]]:
+    """The members of a group of specimen records by their trait line: by the row of their first value
+    cell, or, if each row has only one of them (the traits in the columns), by the column."""
+
+    def split(axis: int) -> list[list[int]]:
+        out: dict[int, list[int]] = {}
+        for member, item in zip(members, items, strict=True):
+            cells = list(item.get("cells") or [])
+            out.setdefault(int(cells[0][axis]) if cells else -1, []).append(member)
+        return list(out.values())
+
+    rows = split(0)
+    return rows if any(len(line) > 1 for line in rows) else split(1)
+
+
 def pool_specimen_items(items: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """The client rule for tables of specimens (docs/annotation.md section 6) on the records of the block
     model: the records of single specimens of one table with the same other fields become one summary
@@ -142,6 +157,12 @@ def pool_specimen_items(items: Sequence[Mapping[str, Any]]) -> list[dict[str, An
                 ),
             )
             groups.setdefault(key, []).append(i)
+    # A group must be on one trait line: the specimens of one trait are in one row (the traits in the
+    # rows) or in one column (the traits in the columns). Two traits with the same label stay apart.
+    lines: list[list[int]] = []
+    for members in groups.values():
+        lines += _trait_lines(members, [items[j] for j in members])
+    groups = {(n,): line for n, line in enumerate(lines)}
     first = {members[0]: members for members in groups.values()}
     grouped = {i for members in groups.values() for i in members}
     out: list[dict[str, Any]] = []
@@ -151,7 +172,7 @@ def pool_specimen_items(items: Sequence[Mapping[str, Any]]) -> list[dict[str, An
             continue
         if i not in first:
             continue
-        members = [
+        specimens = [
             CellRecord(
                 dict(items[j]["record"]),
                 items[j]["table"],
@@ -161,7 +182,7 @@ def pool_specimen_items(items: Sequence[Mapping[str, Any]]) -> list[dict[str, An
             )
             for j in first[i]
         ]
-        for rec in pool_records(members, [0] * len(members)):
+        for rec in pool_records(specimens, [0] * len(specimens)):
             out.append(
                 {
                     "record": rec.record,

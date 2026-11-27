@@ -29,7 +29,9 @@ pipeline: 0.40 on the same articles without article 053.
 
 ```bash
 # The dataset of one fold of the 5-fold cross-validation (the test articles of configs/cv_folds.json).
-uv run bioparser-build-dataset --folds 5 --fold 0 --val-fraction 0 --out-dir data/cv/v10_base_f0
+# --exclude-articles gold: the gold articles are in no split (they measure the final system one time).
+uv run bioparser-build-dataset --folds 5 --fold 0 --val-fraction 0 --exclude-articles gold \
+    --out-dir data/cv/v10_base_f0
 
 # Train on the fold (3 epochs, one GPU). Qwen3.5-9B: add --model-name Qwen/Qwen3.5-9B --load-in-4bit.
 uv run bioparser-train --config configs/rtx3090x2.toml --num-gpus 1 --epochs 3 --no-eval \

@@ -609,6 +609,10 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
     args = ap.parse_args(argv)
     if not 1 <= args.min_votes <= len(args.models):
         ap.error(f"--min-votes must be 1 to {len(args.models)}")
+    for option, values in (("--models", args.models), ("--articles", args.articles)):
+        paths = [Path(v).resolve() for v in values]
+        if len(set(paths)) < len(paths):  # The vote would count it two times
+            ap.error(f"{option} has a path two times")
     if args.cache_only and args.cache_dir is None:
         ap.error("--cache-only needs --cache-dir")
     markdowns = {path: article_markdown(path) for path in args.articles}  # Stops early for a bad file

@@ -213,8 +213,11 @@ def table_trait_name(
 
 def text_trait_name(record: Mapping[str, str], sentence: str) -> str:
     """The label of the article for a record with a sentence as its evidence: the name of the model
-    if the sentence has it, else the longest part of the name that the sentence has, else ""."""
+    if the sentence has it, else the longest part of the name that the sentence has, else "". A part
+    that is only a unit or a statistic ("g" of "Mass (g)") is not a trait name."""
     for part in sorted(name_parts(record.get("verbatimTraitName", "")), key=len, reverse=True):
+        if _qualifies(part):
+            continue
         pattern = r"\s+".join(re.escape(word) for word in part.split())
         if match := re.search(rf"(?<!\w){pattern}(?!\w)", sentence, re.IGNORECASE):
             return " ".join(match.group(0).split())  # As the sentence writes it

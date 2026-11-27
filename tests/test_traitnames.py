@@ -197,3 +197,9 @@ def test_a_value_with_a_range_word_is_not_the_trait_name_of_the_next_value() -> 
     ]
     article_trait_names(items, doc, "")
     assert items[0]["record"]["verbatimTraitName"] == "total length (TL)"
+
+
+def test_a_unit_is_not_the_trait_name_of_a_sentence() -> None:
+    # Review: "Mass (g)" with the sentence "It weighed 8.5 g." gave the trait name "g"
+    assert text_trait_name({"verbatimTraitName": "Mass (g)"}, "It weighed 8.5 g.") == ""
+    assert text_trait_name({"verbatimTraitName": "Mass (g)"}, "The mass was 8.5 g.") == "mass"
