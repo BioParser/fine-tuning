@@ -40,7 +40,10 @@ the gold look (commit `736c583`; see "The gold look of plan v4").
         --articles A.zip ... --cache-dir CACHE --samples 8 --min-votes 4
     # 2. the vote of the 7 adapters, from the cache
     bioparser-extract --articles A.zip ... --models outputs/final/v4/{b4_s3408,b9_s3407,b4aug_s3407,b4_s3407,b4_s3409,b4aug_s3408,b9_s3408}/lora_adapter \
-        --min-votes 4 --cache-dir CACHE --cache-only --out-dir OUT
+        --min-votes 4 --context-vote --cache-dir CACHE --cache-only --out-dir OUT
+
+`--context-vote` (E12, 2026-11-27) was accepted on CV after the gold look of B3; the gold scores below are of
+B3 without it and with the extract code before the review (E10). The gold set was not scored again.
 
 Gold: numbers 0.679, value_lenient 0.647, value 0.539, cell 0.507, record_lenient 0.022 (against B1: +0.011
 [-0.065, +0.082] / +0.027 [-0.045, +0.097]; no level is clearly different). CV5-nogold, delivered form:
@@ -138,6 +141,7 @@ Rows are added when the runs end.
 | E9 | metric version 2 of value_lenient (commit `7e91145`): a unit in brackets is not an abbreviation, a dash needs spaces | (no change) | B3 CV 0.494 -> 0.523 | | the scorer; all the systems +0.03 to +0.04, the same ranking; see "E9" |
 | E10 | the extract code after the review (the same 7 member outputs of B3) | 0.749 (x7m4 0.739): **+0.010 [+0.001, +0.024]** | 0.554 (0.523): **+0.030 [+0.009, +0.062]** | 0.822 (0.818) | **better** (the faults of the review); see "E10" |
 | E11 | sex, lifeStage, statisticalMethod from the evidence (`--context-fields`), best 4B / B3 | (no change) | (no change) | (no change) | not accepted: silver record_lenient -0.006 / +0.026 (no interval above 0); silver cell +0.010 / +0.007 (sign test p < 0.001); an option |
+| E12 | the vote of the context fields over the 7 members of B3 (`--context-vote`, commit `babf031`) | (no change) | (no change) | (no change) | **accepted**: silver record_lenient 0.045 -> 0.082, **+0.036 [+0.001, +0.088]** (5:0), cell **+0.009 [+0.005, +0.014]** (27:4); see "E12" |
 | E5b-aug | 4B on simulated examples (augment 2.0, the recipe of B1), seeds 3407 / 3408, calibrated, vote 4 of 9 | 0.767 / 0.749 (greedy 0.712 / 0.686) | 0.567 / 0.543 (greedy 0.536 / 0.527) | | **accepted for the 4B**: the mean of 2 seeds against the 4B: +0.064 [+0.007, +0.118] (55:25) / +0.031 [-0.062, +0.108]; see "The models of B1 with the sample vote" |
 | E5b-s3409 | 4B s3409, calibrated, vote 4 of 9 | 0.679 (greedy 0.576) | 0.508 (greedy 0.430) | | a member of B1 |
 | E5b-vote7 | the 7 models (B1 + 9B s3408), each vote 4 of 9, then 4 of 7 votes, delivered form | 0.739 | 0.494 | 0.797 | **the final system of plan v4** (rule 4 of eval_b1s.sh); against the 4B pair: +0.037 [+0.005, +0.059] / +0.023 [-0.006, +0.041] |
@@ -812,3 +816,13 @@ silver record_lenient -0.006 [-0.043, +0.028], cell +0.010 [-0.004, +0.025] (art
 record_lenient +0.026 [-0.027, +0.097] (5:1), cell +0.007 [-0.011, +0.020] (31:6, p < 0.001). Not accepted
 (the rule asked for record_lenient above 0): the context fields are better, but the full records also fail on
 the locality, the unit and n. The option stays.
+
+**E12: the vote of the context fields over the members (2026-11-27; `--context-vote`, commit `babf031`;
+`outputs/cv5/eval_cvote.sh`, the rule was in its header).** The member vote of B3 keeps the values that 4 of
+the 7 members give, and a kept record had the other fields of the first member that gives the value. Now each
+context field (unit, statistic, sex, life stage, locality, source) is the value of most member records of
+the same fact (`selection.vote_context`). CV, B3 with the current code (x7r -> x7rv): silver record_lenient
+0.045 -> 0.082, **+0.036 [+0.001, +0.088]** (articles 5:0), cell **+0.009 [+0.005, +0.014]** (27:4, p <
+0.001); the value levels and the client levels do not change. **Accepted.** With `--context-fields` too:
+record_lenient +0.046 [-0.015, +0.122] (8:1), not accepted (no interval above 0). The same vote over the 9
+samples of one model was small (+0.005, not accepted, above): the 7 members differ more in their context.
