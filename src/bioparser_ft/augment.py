@@ -346,6 +346,25 @@ def _table_spans(text: str) -> list[tuple[int, int]]:
     return sorted(spans)
 
 
+_SENTENCE_END = re.compile(r"(?<=[.;!?])\s+(?=[A-Z(\[])|\n+")
+_VALUE_TEXT = re.compile(r"\d+(?:[.,]\d+)?")
+
+
+def _stated_in_a_sentence(record: Mapping[str, str], text: str) -> bool:
+    """True if one sentence (or line) of the text has all the values of the row as the row writes them
+    ("17.0", not "17") and a word of the name of its taxon: the text states the row again."""
+    values = {v for c in SUPPORT_COLUMNS for v in _VALUE_TEXT.findall(record.get(c, ""))}
+    names = {w.casefold() for w in re.findall(r"[A-Za-z]{3,}", record.get("verbatimScientificName", ""))}
+    if not values or not names:
+        return False
+    for sentence in _SENTENCE_END.split(text):
+        found = set(_VALUE_TEXT.findall(sentence))
+        words = {w.casefold() for w in re.findall(r"[A-Za-z]{3,}", sentence)}
+        if values <= found and names & words:
+            return True
+    return False
+
+
 def negative_variant(block: Block) -> Block | str:
     """Remove the tables with the values of the rows. The target is the rows that stay in the block."""
     values: set[str] = set()
@@ -364,8 +383,9 @@ def negative_variant(block: Block) -> Block | str:
     if len(text) < MIN_NEGATIVE_CHARS:
         return "the block is too short without the tables"
     # A row with a value in a removed table came from that table: it goes, also if the text has
-    # its numbers ("17.0" is also in "part 2/4, 17 May"). A row stays only if all its values are
-    # in the text that stays, and none of them was in a removed table.
+    # its numbers ("17.0" is also in "part 2/4, 17 May"), unless one sentence of the text that stays
+    # states the row again (_stated_in_a_sentence: a footnote "A. cultrata: FA 41.2 (40.1-42.5)").
+    # Another row stays only if all its values are in the text that stays.
     removed: set[str] = set()
     for a, b in spans:
         removed |= numbers_in(block.text[a:b])
@@ -374,6 +394,8 @@ def negative_variant(block: Block) -> Block | str:
     for rec in block.rows:
         cells = [rec.get(c, "") for c in SUPPORT_COLUMNS]
         if any(numbers_in(cell) & removed for cell in cells):
+            if _stated_in_a_sentence(rec, text):
+                rows.append(rec)
             continue
         if all(numbers_in(cell, min_value=0) <= allowed for cell in cells) and in_block(
             rec, text, block.head

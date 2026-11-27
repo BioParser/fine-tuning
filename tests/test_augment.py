@@ -171,6 +171,27 @@ def test_negative_variant_removes_the_table_and_its_rows() -> None:
     assert isinstance(out, Block) and [r["verbatimTraitName"] for r in out.rows] == ["Body mass"]
 
 
+def test_negative_variant_keeps_a_row_that_a_kept_sentence_states_again() -> None:
+    # Review (097#4~negative): a footnote outside the removed table states the row again
+    note = " Note: M. ater had a forearm length of 37.42 ± 0.83 (36.5–39.1) in the second sample."
+    out = negative_variant(block(PROSE + note + "\n\n" + TABLE))
+    assert isinstance(out, Block) and len(out.rows) == 1
+    kept = out.rows[0]
+    assert (kept["verbatimTraitValue"], kept["dispersion"], kept["measurementValue_max"]) == (
+        "37.42",
+        "0.83",
+        "39.1",
+    )
+    assert kept["individualCount"] == ""  # n = 12 was only in the removed table: the target does not have it
+    # Only some values of the row in the sentence, or no name of its taxon: the row goes
+    for other in (
+        " Note: the mean was 37.42 in the second sample.",
+        " Note: 37.42 ± 0.83 (36.5–39.1) was measured.",
+    ):
+        out = negative_variant(block(PROSE + other + "\n\n" + TABLE))
+        assert isinstance(out, Block) and out.rows == ()
+
+
 def test_negative_variant_drops_blocks_with_other_tables_or_little_text() -> None:
     other = "<table><tr><td>Site</td><td>Altitude 1200 m</td></tr></table>"
     assert negative_variant(block(f"{PROSE}\n\n{TABLE}\n\n{other}")) == "a table without rows"
