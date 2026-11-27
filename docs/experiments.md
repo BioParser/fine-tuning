@@ -133,6 +133,7 @@ Rows are added when the runs end.
 | E0, folds 0-2 only | 4B (mean of 2 seeds) against 9B (mean of 2 seeds), 46 articles | 0.702 / 0.691 | 0.474 / 0.443 | 0.793 / 0.734 | 9B not better: numbers -0.011 [-0.062, +0.045], value_lenient -0.031 [-0.082, +0.012]; silver value -0.060 [-0.119, -0.016] (31 articles, sign test 12:12) |
 | E4b | GRPO on the best 4B (4B aug s3407, 5 folds): only the blocks with records, the outputs after "ref=", 8 outputs at T 1.0 / min_p 0.2, one pass, lr 1e-5; vote 4 of 9 | 0.750 (SFT 0.767) | 0.539 (SFT 0.567) | 0.794 (SFT 0.800) | **rejected**: -0.017 [-0.041, +0.009] / -0.028 [-0.099, +0.064]; silver record_lenient -0.078 [-0.164, -0.010]; see "E4b" |
 | E6a | the species of a table value from the labels of its cells (`--table-taxa`), variant 2: only a taxon that is not in the table; the best 4B alone, delivered form | 0.739 (without 0.748) | 0.462 (0.468) | 0.811 (0.804) | not accepted: client rows -0.009 [-0.023, +0.003] / -0.006; silver numbers +0.008 [+0.001, +0.019]; see "E6" |
+| E7 | the vLLM paths force only the token "ref" after the decision, not "ref" and "=" (a fault of the review, commit `b0e5825`); the best 4B alone, raw names | 0.757 (vote; before 0.767), greedy 0.735 (0.712) | 0.569 (0.567), greedy 0.551 (0.536) | 0.814 (0.815) | **kept** (a fault fix; the rule: kept unless the vote is clearly worse): vote -0.010 [-0.020, +0.001] / +0.003; greedy **+0.022 [+0.003, +0.046]** / +0.015; see "E7" |
 | E5b-aug | 4B on simulated examples (augment 2.0, the recipe of B1), seeds 3407 / 3408, calibrated, vote 4 of 9 | 0.767 / 0.749 (greedy 0.712 / 0.686) | 0.567 / 0.543 (greedy 0.536 / 0.527) | | **accepted for the 4B**: the mean of 2 seeds against the 4B: +0.064 [+0.007, +0.118] (55:25) / +0.031 [-0.062, +0.108]; see "The models of B1 with the sample vote" |
 | E5b-s3409 | 4B s3409, calibrated, vote 4 of 9 | 0.679 (greedy 0.576) | 0.508 (greedy 0.430) | | a member of B1 |
 | E5b-vote7 | the 7 models (B1 + 9B s3408), each vote 4 of 9, then 4 of 7 votes, delivered form | 0.739 | 0.494 | 0.797 | **the final system of plan v4** (rule 4 of eval_b1s.sh); against the 4B pair: +0.037 [+0.005, +0.059] / +0.023 [-0.006, +0.041] |
@@ -740,3 +741,19 @@ Variant 2 changed the taxon of 370 records in 10 articles: better in 114, 125, 0
 rows have it (the curators often write names that the article does not use). The silver targets (the names
 of the article) are better with it. The rest of the mix-up is in the outputs of the model (the votes split
 over the species); a fix there needs a change of the model input or the training.
+
+**E7: the start of the answers on the vLLM paths, and the review (2026-11-27).** The user asked for a
+`/code-review ultra` before the next training. Its faults are fixed with tests (commits `b0e5825` to
+`dcc0520`; the list is in the commit texts). Two of them change CV numbers:
+1. `select_samples.py` wrote a vote text with `complete` false when an output of the block was cut, so
+   `collect_cv.py` dropped its last record (382 of 2,108 vote blocks). With the fix, the vote of the best 4B
+   alone has the same numbers at three decimals (0.767 / 0.567).
+2. After the decision "records", the vLLM paths (`vllm_predict.py`, `vllm_extract.py`, and
+   `bioparser-grpo-vllm --records-only`) forced the tokens "ref" and "=". The tokenizer often joins "=" with
+   the next letter ("ref", "=B", ...), so for 31 of 109 record targets of fold 0 the training had no such
+   start. Now only the token "ref" is forced (`decision.records_start_tokens`). On CV (the same 5 adapters of
+   the best 4B, new samples, `outputs/cv5/start_test.sh`, `outputs/cv5/cmp_start/`): greedy numbers +0.022
+   [+0.003, +0.046], value_lenient +0.015 [-0.002, +0.036], silver numbers +0.029 [+0.005, +0.057]; the vote
+   4 of 9 -0.010 [-0.020, +0.001] (articles 23:37) / +0.003 [-0.012, +0.023]. By the rule fixed before the
+   run (a fault fix stays unless the vote is clearly worse) it stays. The gold outputs of B3 were made with
+   the old start; they do not change.
