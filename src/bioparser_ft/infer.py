@@ -584,6 +584,12 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
         " (contextfields.article_context_fields, the client rules)",
     )
     ap.add_argument(
+        "--context-vote",
+        action="store_true",
+        help="each context field of a kept record is the value of most adapters for its fact"
+        " (selection.vote_context)",
+    )
+    ap.add_argument(
         "--decision-threshold",
         default="auto",
         help="auto: the threshold of bioparser-calibrate of each adapter (else none); none; or a number",
@@ -680,6 +686,7 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
             pool=args.pool_specimens,
             table_taxa=args.table_taxa,
             context=args.context_fields,
+            context_vote=args.context_vote,
         )
         payload = json.dumps(ets_dataset(items), ensure_ascii=False, indent=1)
         (args.out_dir / f"{path.stem}.json").write_text(payload + "\n", encoding="utf-8")

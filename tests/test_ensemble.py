@@ -305,3 +305,22 @@ def test_the_extract_command_refuses_a_path_two_times(tmp_path: Path) -> None:
         infer.extract_main(["--articles", article, "--models", "m1", "m1", "--out-dir", out])
     with pytest.raises(SystemExit):
         infer.extract_main(["--articles", article, article, "--models", "m1", "--out-dir", out])
+
+
+def test_the_context_vote_takes_the_field_of_most_members() -> None:
+    from bioparser_ft.document import build_document
+    from bioparser_ft.ensemble import article_items
+
+    text = "We measured Myotis ater in the cave. The forearm length of Myotis ater was 40.1 mm in Cave X."
+    block = {"type": "text", "bbox": [0, 0, 1, 1], "content": text}
+    doc = build_document({"pages": [{"page_idx": "0", "blocks": [block]}]}, "x")
+    fact = {
+        "verbatimScientificName": "Myotis ater",
+        "verbatimTraitName": "forearm length",
+        "verbatimTraitValue": "40.1",
+    }
+    runs = [[{**fact, "sex": "Male"}], [{**fact, "sex": "Female"}], [{**fact, "sex": "Female"}]]
+    first = article_items(doc, runs, 2)
+    voted = article_items(doc, runs, 2, context_vote=True)
+    assert [i["record"].get("sex") for i in first] == ["Male"]  # The fields of the first member
+    assert [i["record"].get("sex") for i in voted] == ["Female"]  # The field of most members

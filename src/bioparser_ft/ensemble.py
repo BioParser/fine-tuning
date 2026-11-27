@@ -204,12 +204,14 @@ def article_items(
     pool: bool = False,
     table_taxa: bool = False,
     context: bool = False,
+    context_vote: bool = False,
 ) -> list[dict[str, Any]]:
     """The records of one article from the records of more runs of the block model, with their
     evidence ({"record", "page", "table", "cells", "text"}, as maptask.result_records):
 
     1. vote_values: the values that min_votes runs give, with the accepted names of the taxa
-       (with_taxon_keys), so that the forms of one name count together.
+       (with_taxon_keys), so that the forms of one name count together. With context_vote, each context
+       field of a kept record is the value of most member records of its fact (selection.vote_context).
     2. evidence.linked_records: only the records with a place in the article, with that place (the
        page, and the table cells or the sentence).
     3. with table_taxa: taxonnames.correct_table_taxa, the taxon of the labels of the value cells.
@@ -223,7 +225,13 @@ def article_items(
     8. validate.add_warnings: the warnings of the client decisions (docs/annotation.md section 6).
     """
     text = article_text(doc)
-    records = drop_taxon_keys(vote_values(with_taxon_keys(runs, text), min_votes))
+    keyed = with_taxon_keys(runs, text)
+    kept = vote_values(keyed, min_votes)
+    if context_vote:  # Each context field: the value of most member records with the same taxon, trait, value
+        from .selection import vote_context  # selection imports this module
+
+        kept = vote_context(kept, keyed)
+    records = drop_taxon_keys(kept)
     items: list[dict[str, Any]] = [
         {"record": dict(r), "page": e.page, "table": e.table, "cells": e.cells, "text": e.quote}
         for r, e in linked_records(records, index_document(doc))
@@ -318,6 +326,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         " (contextfields.article_context_fields, the client rules)",
     )
     ap.add_argument(
+        "--context-vote",
+        action="store_true",
+        help="with --extract-form: each context field (unit, statistic, sex, life stage, locality, source) of"
+        " a kept record is the value of most member records of its fact (selection.vote_context)",
+    )
+    ap.add_argument(
         "--links",
         type=Path,
         default=Path("outputs/evidence/links.jsonl"),
@@ -356,6 +370,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                     pool=args.pool_specimens,
                     table_taxa=args.table_taxa,
                     context=args.context_fields,
+                    context_vote=args.context_vote,
                 )
                 records = [item["record"] for item in items]
                 written["votes"] += len(vote_values(member_records, args.min_votes))
