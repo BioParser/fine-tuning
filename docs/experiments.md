@@ -134,6 +134,7 @@ Rows are added when the runs end.
 | E4b | GRPO on the best 4B (4B aug s3407, 5 folds): only the blocks with records, the outputs after "ref=", 8 outputs at T 1.0 / min_p 0.2, one pass, lr 1e-5; vote 4 of 9 | 0.750 (SFT 0.767) | 0.539 (SFT 0.567) | 0.794 (SFT 0.800) | **rejected**: -0.017 [-0.041, +0.009] / -0.028 [-0.099, +0.064]; silver record_lenient -0.078 [-0.164, -0.010]; see "E4b" |
 | E6a | the species of a table value from the labels of its cells (`--table-taxa`), variant 2: only a taxon that is not in the table; the best 4B alone, delivered form | 0.739 (without 0.748) | 0.462 (0.468) | 0.811 (0.804) | not accepted: client rows -0.009 [-0.023, +0.003] / -0.006; silver numbers +0.008 [+0.001, +0.019]; see "E6" |
 | E7 | the vLLM paths force only the token "ref" after the decision, not "ref" and "=" (a fault of the review, commit `b0e5825`); the best 4B alone, raw names | 0.757 (vote; before 0.767), greedy 0.735 (0.712) | 0.569 (0.567), greedy 0.551 (0.536) | 0.814 (0.815) | **kept** (a fault fix; the rule: kept unless the vote is clearly worse): vote -0.010 [-0.020, +0.001] / +0.003; greedy **+0.022 [+0.003, +0.046]** / +0.015; see "E7" |
+| E8 | the tables of the input in the form "labeled" / "expanded" (`--table-form`, commit `880a14a`), the best 4B recipe trained again (5 folds), vote 4 of 9 | 0.768 / 0.760 (HTML 0.757) | 0.563 / 0.584 (0.569) | 0.812 / 0.810 (0.814) | **not accepted**: no interval above 0; silver record_lenient -0.043 [-0.108, -0.003] / -0.037 [-0.090, +0.000]; see "E8" |
 | E5b-aug | 4B on simulated examples (augment 2.0, the recipe of B1), seeds 3407 / 3408, calibrated, vote 4 of 9 | 0.767 / 0.749 (greedy 0.712 / 0.686) | 0.567 / 0.543 (greedy 0.536 / 0.527) | | **accepted for the 4B**: the mean of 2 seeds against the 4B: +0.064 [+0.007, +0.118] (55:25) / +0.031 [-0.062, +0.108]; see "The models of B1 with the sample vote" |
 | E5b-s3409 | 4B s3409, calibrated, vote 4 of 9 | 0.679 (greedy 0.576) | 0.508 (greedy 0.430) | | a member of B1 |
 | E5b-vote7 | the 7 models (B1 + 9B s3408), each vote 4 of 9, then 4 of 7 votes, delivered form | 0.739 | 0.494 | 0.797 | **the final system of plan v4** (rule 4 of eval_b1s.sh); against the 4B pair: +0.037 [+0.005, +0.059] / +0.023 [-0.006, +0.041] |
@@ -743,7 +744,7 @@ of the article) are better with it. The rest of the mix-up is in the outputs of 
 over the species); a fix there needs a change of the model input or the training.
 
 **E7: the start of the answers on the vLLM paths, and the review (2026-11-27).** The user asked for a
-`/code-review ultra` before the next training. Its faults are fixed with tests (commits `b0e5825` to
+code-review before the next training. Its faults are fixed with tests (commits `b0e5825` to
 `dcc0520`; the list is in the commit texts). Two of them change CV numbers:
 1. `select_samples.py` wrote a vote text with `complete` false when an output of the block was cut, so
    `collect_cv.py` dropped its last record (382 of 2,108 vote blocks). With the fix, the vote of the best 4B
@@ -757,3 +758,27 @@ over the species); a fix there needs a change of the model input or the training
    4 of 9 -0.010 [-0.020, +0.001] (articles 23:37) / +0.003 [-0.012, +0.023]. By the rule fixed before the
    run (a fault fix stays unless the vote is clearly worse) it stays. The gold outputs of B3 were made with
    the old start; they do not change.
+
+**E8: the form of the tables in the input (2026-11-27; the user: "change the table input and retrain the best
+4B"; `outputs/cv5/tableform_chain.sh`, the rule was in its header before the runs).** `--table-form` of
+bioparser-build-dataset (`tableform.py`): "expanded" (a merged cell in each position of its span) and
+"labeled" (each row on one line, each cell with the labels of its column: "ToL: N. macrotis / CML1404 / F =
+128"; a labeled table over 20,000 characters gets the expanded form). The datasets `data/cv5/augl_f<k>` and
+`augx_f<k>` have the ids and the targets of `aug_f<k>`; only the input of the blocks with HTML tables
+changes. The best 4B recipe (4B LoRA on the simulated examples, seed 3407) was trained again with each form,
+and each form was scored with its own test and calibration blocks, against the same recipe on the HTML tables
+under the same evaluation (E7: `v5sqrb4aug_s3407`). 89 articles; silver 57 (`outputs/cv5/cmp_tableform/`):
+
+| Form - HTML | numbers | value_lenient | silver value | silver record_lenient |
+|---|---|---|---|---|
+| labeled, vote 4 of 9 | +0.011 [-0.012, +0.033] | -0.006 [-0.037, +0.017] | -0.003 | **-0.043 [-0.108, -0.003]** |
+| expanded, vote 4 of 9 | +0.003 [-0.025, +0.026] | +0.015 [-0.007, +0.040] | -0.005 | -0.037 [-0.090, +0.000] |
+| labeled, greedy | -0.017 [-0.060, +0.017] | -0.018 [-0.056, +0.011] | -0.041 [-0.098, +0.005] | **-0.048 [-0.113, -0.008]** |
+| expanded, greedy | -0.016 [-0.047, +0.010] | +0.001 [-0.023, +0.024] | -0.012 | **-0.049 [-0.102, -0.009]** |
+
+**Not accepted** (no interval above 0 on the client rows). On the 14 articles with 30% or more single-specimen
+client rows, the pooled numbers go up (0.634 -> 0.676 labeled, 0.648 expanded), but the mean of the articles
+does not (0.623 -> 0.617 / 0.647): the articles move in both directions (082 0.57 -> 0.76, 037 0.91 -> 0.51).
+Article 081 has no HTML table, so its input is the same in all forms, and it moves 0.45 -> 0.83: one training
+run against another moves single articles this much, so one seed cannot show a small effect of the form. The
+labeled form writes fewer sex fields (0.26 -> 0.19 of the records), a part of the loss of the full records.
