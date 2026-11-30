@@ -503,6 +503,9 @@ def table_permute_variant(block: Block, rng: random.Random) -> Block | str:
     pieces: list[str] = []
     last = 0
     changed = False
+    from .blocks import _HTML_CELL, _HTML_TAG
+    from .evidence import is_number_cell
+
     for m in _HTML_TABLE.finditer(block.text):
         table = m.group(0)
         if not (numbers_in(table) & values) or "rowspan" in table.casefold():
@@ -513,6 +516,17 @@ def table_permute_variant(block: Block, rng: random.Random) -> Block | str:
         n_head = _html_header_rows(rows)
         body = rows[n_head:]
         if len(body) < 3:
+            continue
+        # Skip tables with mid-table section headers (colspan) or multi-row records lacking leading labels/numbers
+        if any("colspan" in r.casefold() for r in body):
+            continue
+        safe_body = True
+        for row_html in body:
+            cells = [re.sub(r"\s+", " ", _HTML_TAG.sub(" ", c)).strip() for c in _HTML_CELL.findall(row_html)]
+            if len(cells) < 2 or not cells[0] or is_number_cell(cells[0]) or not any(is_number_cell(c) for c in cells[1:]):
+                safe_body = False
+                break
+        if not safe_body:
             continue
         perm = list(body)
         rng.shuffle(perm)

@@ -228,7 +228,8 @@ class _TreeNode:
 
 
 def _sigmoid_arr(z: np.ndarray) -> np.ndarray:
-    return np.where(z >= 0.0, 1.0 / (1.0 + np.exp(-z)), np.exp(z) / (1.0 + np.exp(z)))
+    zc = np.clip(z, -500.0, 500.0)
+    return np.asarray(1.0 / (1.0 + np.exp(-zc)), dtype=np.float64)
 
 
 def _fit_tree(

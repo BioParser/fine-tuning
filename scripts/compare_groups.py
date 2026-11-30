@@ -59,6 +59,8 @@ def compare(
     """The group F1 of A and B (micro-pooled, or macro mean across articles when macro=True), the
     difference, its 95% paired-bootstrap interval, P(B > A) and the article counts."""
     ids = sorted(set.intersection(*(set(s) for s in (*a, *b))))
+    if not ids:
+        raise ValueError("no shared articles between A and B")
     articles = _articles(ids)
 
     # Precompute per-article F1 once per run so macro bootstrap is O(B * N) instead of calling aggregate() B*N times

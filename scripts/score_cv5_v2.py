@@ -18,7 +18,7 @@ from typing import Any
 from bioparser_ft.document import load_document
 from bioparser_ft.ensemble import article_items
 from bioparser_ft.maprun import article_paths
-from bioparser_ft.rowformat import parse_model_text
+from bioparser_ft.postprocess import block_outputs_to_ets_records
 
 
 def build_predictions(
@@ -45,11 +45,15 @@ def build_predictions(
     for k in folds:
         test_path = data_dir / f"{data_prefix}_f{k}" / "test.jsonl"
         block_to_art: dict[str, str] = {}
+        block_order: dict[str, tuple[int, str]] = {}
         with test_path.open(encoding="utf-8") as fh:
-            for line in fh:
+            for idx, line in enumerate(fh):
                 if line.strip():
                     item = json.loads(line)
-                    block_to_art[str(item["id"])] = str(item["article_id"])
+                    bid = str(item["id"])
+                    block_to_art[bid] = str(item["article_id"])
+                    part = int(item.get("part", idx + 1))
+                    block_order[bid] = (part, bid)
 
         fold_dir = runs_dir / f"{prefix}_f{k}"
         samples_path = fold_dir / "samples_test.jsonl"
@@ -65,8 +69,8 @@ def build_predictions(
                     if "p_no" in row and row["p_no"] is not None:
                         p_no_by_block[str(row["id"])] = float(row["p_no"])
 
-        by_art_samples: dict[str, list[list[tuple[str, bool]]]] = {}
-        by_art_greedy: dict[str, list[tuple[str, bool]]] = {}
+        by_art_samples: dict[str, list[tuple[tuple[int, str], list[tuple[str, bool]]]]] = {}
+        by_art_greedy: dict[str, list[tuple[tuple[int, str], tuple[str, bool]]]] = {}
 
         if include_vote and samples_path.is_file():
             with samples_path.open(encoding="utf-8") as fh:
@@ -76,12 +80,13 @@ def build_predictions(
                     row = json.loads(line)
                     bid = str(row["id"])
                     aid = block_to_art[bid]
+                    order_key = block_order.get(bid, (0, bid))
                     if decision_threshold is not None and p_no_by_block.get(bid, 0.0) > decision_threshold:
-                        by_art_samples.setdefault(aid, []).append([("no records", True)])
+                        by_art_samples.setdefault(aid, []).append((order_key, [("no records", True)]))
                         continue
                     outs = [str(t) for t in row["outputs"]]
                     comps = [bool(c) for c in row.get("complete", [True] * len(outs))]
-                    by_art_samples.setdefault(aid, []).append(list(zip(outs, comps, strict=True)))
+                    by_art_samples.setdefault(aid, []).append((order_key, list(zip(outs, comps, strict=True))))
 
         if include_greedy and preds_path.is_file():
             with preds_path.open(encoding="utf-8") as fh:
@@ -91,20 +96,25 @@ def build_predictions(
                     row = json.loads(line)
                     bid = str(row["id"])
                     aid = block_to_art[bid]
+                    order_key = block_order.get(bid, (0, bid))
                     if decision_threshold is not None and p_no_by_block.get(bid, 0.0) > decision_threshold:
-                        by_art_greedy.setdefault(aid, []).append(("no records", True))
+                        by_art_greedy.setdefault(aid, []).append((order_key, ("no records", True)))
                         continue
                     by_art_greedy.setdefault(aid, []).append(
-                        (str(row["output"]), bool(row.get("complete", True)))
+                        (order_key, (str(row["output"]), bool(row.get("complete", True))))
                     )
 
         articles = sorted(set(by_art_samples) | set(by_art_greedy))
         for aid in articles:
             doc = load_document(paths[aid], key=aid)
             if include_greedy and aid in by_art_greedy:
-                recs = []
-                for text, comp in by_art_greedy[aid]:
-                    recs.extend(parse_model_text(text, complete=comp).records)
+                ordered_g = [pair for _, pair in sorted(by_art_greedy[aid], key=lambda x: x[0])]
+                recs = [
+                    dict(r)
+                    for r in block_outputs_to_ets_records(
+                        [t for t, _ in ordered_g], [c for _, c in ordered_g]
+                    ).records
+                ]
                 items = article_items(
                     doc,
                     [recs],
@@ -123,15 +133,15 @@ def build_predictions(
                     }
                 )
             if include_vote and aid in by_art_samples:
-                blocks = by_art_samples[aid]
+                blocks = [b for _, b in sorted(by_art_samples[aid], key=lambda x: x[0])]
                 n_s = max(len(b) for b in blocks)
                 member_recs = []
                 for si in range(n_s):
-                    recs = []
-                    for b in blocks:
-                        text, comp = b[si] if si < len(b) else b[0]
-                        recs.extend(parse_model_text(text, complete=comp).records)
-                    member_recs.append(recs)
+                    s_texts = [b[si][0] if si < len(b) else b[0][0] for b in blocks]
+                    s_comps = [b[si][1] if si < len(b) else b[0][1] for b in blocks]
+                    member_recs.append(
+                        [dict(r) for r in block_outputs_to_ets_records(s_texts, s_comps).records]
+                    )
                 items = article_items(
                     doc,
                     member_recs,

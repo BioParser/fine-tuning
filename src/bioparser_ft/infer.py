@@ -388,6 +388,7 @@ def generate_two_steps(
         prompt_tokens=gen.prompt_tokens,
         new_tokens=gen.new_tokens + step1.new_tokens,
         seconds=gen.seconds + step1.seconds,
+        p_no=gen.p_no,
     )
 
 
@@ -484,10 +485,24 @@ def main(argv: Sequence[str] | None = None) -> None:
 def stop_loop(text: str) -> tuple[str, bool]:
     """The text up to the first line where is_looping is True, and True if it stops there: the loop
     stop of generate_from_messages for the text of an engine without it (the vLLM server)."""
+    from collections import Counter
+
     lines = text.split("\n")
-    for k in range(LOOP_WINDOW, len(lines)):
-        if is_looping("\n".join(lines[:k]) + "\n"):
-            return "\n".join(lines[:k]), True
+    window: list[str] = []
+    counts: Counter[str] = Counter()
+    for idx, raw in enumerate(lines, start=1):
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        window.append(stripped)
+        counts[stripped] += 1
+        if len(window) > LOOP_WINDOW:
+            old = window.pop(0)
+            counts[old] -= 1
+            if counts[old] == 0:
+                del counts[old]
+        if len(window) == LOOP_WINDOW and len(counts) <= LOOP_MAX_DISTINCT:
+            return "\n".join(lines[:idx]), True
     return text, False
 
 
@@ -515,7 +530,7 @@ def _free_gpu_memory() -> None:
 
 
 def adapter_fingerprint(model_path: str | Path) -> str | None:
-    """Short SHA-256 of the local adapter/model weights file if present, else None."""
+    """Short SHA-256 of the local adapter/model weights file(s) if present, else None."""
     folder = Path(model_path)
     for filename in ("adapter_model.safetensors", "adapter_model.bin", "model.safetensors"):
         path = folder / filename
@@ -525,6 +540,16 @@ def adapter_fingerprint(model_path: str | Path) -> str | None:
                 for chunk in iter(lambda: fh.read(1 << 20), b""):
                     digest.update(chunk)
             return digest.hexdigest()[:16]
+    index_path = folder / "model.safetensors.index.json"
+    if index_path.is_file():
+        digest = hashlib.sha256()
+        digest.update(index_path.read_bytes())
+        for shard in sorted(folder.glob("model-*.safetensors")):
+            digest.update(shard.name.encode("utf-8"))
+            with shard.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    digest.update(chunk)
+        return digest.hexdigest()[:16]
     return None
 
 
@@ -702,8 +727,8 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
             if args.expand_samples and entries and all(len(e) >= 4 for e in entries):
                 width = max(len(e[2]) for e in entries)
                 for sample_idx in range(width):
-                    s_texts = [e[2][0] if len(e[2]) == 1 else e[2][sample_idx] for e in entries]
-                    s_comps = [e[3][0] if len(e[3]) == 1 else e[3][sample_idx] for e in entries]
+                    s_texts = [e[2][sample_idx if sample_idx < len(e[2]) else 0] for e in entries]
+                    s_comps = [e[3][sample_idx if sample_idx < len(e[3]) else 0] for e in entries]
                     result = block_outputs_to_ets_records(s_texts, s_comps)
                     runs[path].append([dict(r) for r in result.records])
                 print(

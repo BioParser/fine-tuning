@@ -85,20 +85,20 @@ def gspo_token_weights(
     logp_rollout: Sequence[float],
     advantage: float,
     *,
-    eps_low: float = 0.20,
-    eps_high: float = 0.28,
+    eps_low: float = 3e-4,
+    eps_high: float = 4e-4,
     max_log_ratio: float = 5.0,
 ) -> tuple[list[float], float]:
-    """Sequence-level geometric-mean GSPO gradient weights + sequence importance ratio s_i."""
+    """Sequence-level geometric-mean GSPO gradient weights (-A * s_i / |y_i|) + sequence ratio s_i."""
     n = max(1, len(logp_policy))
     mean_diff = sum(
         max(-max_log_ratio, min(max_log_ratio, lp - lr))
         for lp, lr in zip(logp_policy, logp_rollout, strict=True)
     ) / n
     s_i = math.exp(max(-max_log_ratio, min(max_log_ratio, mean_diff)))
-    # Clipped PPO/DAPO objective stops gradient when ratio exceeds trust region in advantage direction
+    # Clipped sequence-level PPO/GSPO objective stops gradient when ratio exceeds trust region
     clipped = (advantage > 0.0 and s_i > 1.0 + eps_high) or (advantage < 0.0 and s_i < 1.0 - eps_low)
-    w = 0.0 if clipped else (-advantage * s_i)
+    w = 0.0 if clipped else (-advantage * s_i / n)
     return [w] * len(logp_policy), s_i
 
 
@@ -225,6 +225,8 @@ def _sample_groups_with_logprobs(
     def one(i: int) -> list[Sample]:
         row = batch[i]
         max_tokens = min(max_seq_length - len(row["prompt"]), int(row["n_target"] * 1.5) + 256)
+        if max_tokens <= 0:
+            return [Sample(text="", tokens=[], cut=True) for _ in range(samples)]
         return server.sample(
             adapter,
             row["prompt"],
@@ -289,11 +291,20 @@ def main(argv: Sequence[str] | None = None) -> None:
     meta = without_decision(meta)
     tok = text_tokenizer(processor)
     with (args.dataset_dir / "train.jsonl").open(encoding="utf-8") as fh:
-        rows = eligible_rows(
-            [json.loads(line) for line in fh], processor, args.max_prompt_tokens, args.max_target_tokens
-        )
+        raw_train = [json.loads(line) for line in fh if line.strip()]
+    test_path = args.dataset_dir / "test.jsonl"
+    if test_path.is_file():
+        train_ids = {str(r.get("article_id", "")) for r in raw_train if r.get("article_id")}
+        with test_path.open(encoding="utf-8") as fh:
+            test_ids = {str(json.loads(line).get("article_id", "")) for line in fh if line.strip()}
+        leak = train_ids & test_ids
+        if leak:
+            raise SystemExit(f"fold leakage in {args.dataset_dir}: shared articles {sorted(leak)[:5]}")
+    rows = eligible_rows(raw_train, processor, args.max_prompt_tokens, args.max_target_tokens)
     if args.records_only:
         rows = records_only_rows(rows, RECORDS_START, records_start_tokens(tok))
+    if not rows:
+        raise SystemExit(f"{args.dataset_dir}: no eligible blocks fit max_prompt/max_target token limits")
     rng = random.Random(args.seed)
     rng.shuffle(rows)
     steps = args.steps or math.ceil(len(rows) / args.prompts)
@@ -345,6 +356,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             sample_seconds = time.perf_counter() - t0
 
             groups = []
+            trained: list[tuple[Mapping[str, Any], Sample, float]] = []
             for row, samples in zip(batch, drawn, strict=True):
                 rewards = [
                     score_block_full(
@@ -352,17 +364,21 @@ def main(argv: Sequence[str] | None = None) -> None:
                     ).total
                     for s in samples
                 ]
-                groups.append((row, samples, rewards, group_advantages(rewards, scale=args.scale_advantages)))
-
-            trained = [
-                (row, s, a)
-                for row, samples, _, advantages in groups
-                if advantages is not None
-                for s, a in zip(samples, advantages, strict=True)
-                if not s.cut and a != 0.0
-            ]
+                # Compute zero-mean group baseline strictly over non-cut completions that enter the update
+                kept_pairs = [(s, r) for s, r in zip(samples, rewards, strict=True) if not s.cut]
+                kept_advs = (
+                    group_advantages([r for _, r in kept_pairs], scale=args.scale_advantages)
+                    if len(kept_pairs) >= 2
+                    else None
+                )
+                groups.append((row, samples, rewards, kept_advs))
+                if kept_advs is not None:
+                    for (s, _), a in zip(kept_pairs, kept_advs, strict=True):
+                        if a != 0.0:
+                            trained.append((row, s, a))
             responses = [response_tokens(s, tok) for _, s, _ in trained]
             total_tokens = max(1, sum(len(r) for r in responses))
+            n_trained = max(1, len(trained))
             kl_values: list[float] = []
             mean_is_ratios: list[float] = []
 
@@ -419,8 +435,9 @@ def main(argv: Sequence[str] | None = None) -> None:
                 else:
                     kl_w = [0.0] * len(resp)
 
+                pg_denom = total_tokens if args.loss_type == "sapo" else n_trained
                 combined_w = torch.tensor(
-                    [(pw + kw) / total_tokens for pw, kw in zip(pg_w, kl_w, strict=True)],
+                    [pw / pg_denom + kw / total_tokens for pw, kw in zip(pg_w, kl_w, strict=True)],
                     device=device,
                     dtype=torch.float32,
                 )
@@ -468,6 +485,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         log.close()
         with contextlib.suppress(Exception):
             server.unload_adapter(current)
+        shutil.rmtree(work, ignore_errors=True)
 
     out = args.output_dir / "lora_adapter"
     save_adapter(model, args.adapter, out, {**meta, "rlvr": {**rl_info, "steps": steps}})

@@ -105,7 +105,7 @@ def chunked_topk_jsd_loss(
         t_mass = t_lps.exp().sum(dim=-1, keepdim=True).clamp(max=1.0 - eps)
         t_tail_lp = torch.log((1.0 - t_mass).clamp(min=eps))
         t_dist = torch.cat([t_lps.float(), t_tail_lp], dim=-1)
-        return generalized_jsd_topk(s_dist, t_dist, beta=beta).sum()
+        return generalized_jsd_topk(s_dist, t_dist, beta=beta).sum() * (temperature * temperature)
 
     n_tok = teacher_topk_ids.shape[0]
     if n_tok == 0:

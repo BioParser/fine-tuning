@@ -220,15 +220,21 @@ def load_trainable_adapter(adapter_dir: Path, max_seq_length: int) -> tuple[Any,
     if meta is None:
         raise SystemExit(f"{adapter_dir} has no bioparser_ft.json: it is not an adapter of bioparser-train")
     saved = meta["config"]
+    acfg_path = adapter_dir / "adapter_config.json"
+    acfg: dict[str, Any] = json.loads(acfg_path.read_text(encoding="utf-8")) if acfg_path.is_file() else {}
+    raw_alpha = acfg.get("lora_alpha", saved["lora_alpha"])
+    lora_alpha: int | float = int(raw_alpha) if float(raw_alpha).is_integer() else float(raw_alpha)
+    raw_targets = acfg.get("target_modules", saved["target_modules"])
+    target_modules = tuple(raw_targets) if isinstance(raw_targets, (list, tuple)) else tuple(saved["target_modules"])
     cfg = replace(
         TrainConfig(),
         model_name=saved["model_name"],
         model_revision=meta.get("base_model_commit") or saved.get("model_revision"),
         max_seq_length=max_seq_length,
-        lora_r=int(saved["lora_r"]),
-        lora_alpha=int(saved["lora_alpha"]),
-        use_rslora=bool(saved.get("use_rslora", False)),
-        target_modules=tuple(saved["target_modules"]),
+        lora_r=int(acfg.get("r", saved["lora_r"])),
+        lora_alpha=lora_alpha,
+        use_rslora=bool(acfg.get("use_rslora", saved.get("use_rslora", False))),
+        target_modules=target_modules,
         tiled_mlp=bool(saved.get("tiled_mlp", True)),
         load_in_4bit=bool(saved.get("load_in_4bit", False)),  # As in the SFT: 16-bit LoRA or QLoRA
     )
@@ -238,9 +244,11 @@ def load_trainable_adapter(adapter_dir: Path, max_seq_length: int) -> tuple[Any,
 
     result = set_peft_model_state_dict(model, load_file(str(adapter_dir / "adapter_model.safetensors")))
     unexpected = getattr(result, "unexpected_keys", []) or []
-    if unexpected:
+    missing = [k for k in (getattr(result, "missing_keys", []) or []) if "lora_" in k]
+    if unexpected or missing:
         raise SystemExit(
-            f"{adapter_dir}: {len(unexpected)} adapter weights do not fit the model, e.g. {unexpected[:3]}"
+            f"{adapter_dir}: adapter weight mismatch (unexpected={len(unexpected)} e.g. {unexpected[:3]}, "
+            f"missing_lora={len(missing)} e.g. {missing[:3]})"
         )
     return model, processor, meta
 

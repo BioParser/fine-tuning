@@ -82,7 +82,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise SystemExit(f"{args.adapter}: missing bioparser_ft.json")
     cfg = meta.get("config") or {}
     base_name = str(cfg["model_name"])
-    revision = cfg.get("model_revision") or meta.get("base_model_commit")
+    revision = meta.get("base_model_commit") or cfg.get("model_revision")
     torch_dtype = torch.bfloat16 if args.dtype == "bf16" else torch.float16
 
     base = AutoModelForImageTextToText.from_pretrained(
@@ -103,6 +103,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         "merged_from_adapter": str(args.adapter),
         "merged_lora_modules": n_merged,
     }
+    if cfg.get("load_in_4bit"):
+        out_meta.pop("decision", None)
     (args.out / "bioparser_ft.json").write_text(
         json.dumps(out_meta, indent=2, ensure_ascii=False), encoding="utf-8"
     )

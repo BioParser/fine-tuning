@@ -21,6 +21,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from .coverage import numbers_in
 from .document import Document
@@ -68,6 +69,7 @@ def diagnose_block_output(
     complete: bool = True,
     p_no: float | None = None,
     doc: Document | None = None,
+    doc_index: Any | None = None,
     min_records_for_taxon_check: int = 4,
     min_line_taxon_rate: float = 0.50,
     min_table_cells: int = 10,
@@ -96,12 +98,12 @@ def diagnose_block_output(
     else:
         cov = 1.0 if n_table_cells == 0 else 0.0
 
-    # Document evidence check if Document is supplied
+    # Document evidence check if Document or pre-built DocumentIndex is supplied
     ev_rate = 1.0
     line_rate = 1.0
-    if doc is not None and n_rec > 0:
-        doc_idx = index_document(doc)
-        evs = link_records(records, doc_idx)
+    if (doc_index is not None or doc is not None) and n_rec > 0:
+        idx = doc_index if doc_index is not None else index_document(doc)  # type: ignore[arg-type]
+        evs = link_records(records, idx)
         linked = sum(1 for ev in evs if ev.kind != "none")
         line_ok = sum(1 for ev in evs if ev.kind != "none" and ev.taxon == "line")
         ev_rate = linked / n_rec
@@ -110,7 +112,7 @@ def diagnose_block_output(
     flags: list[str] = []
     if not complete:
         flags.append("truncated_or_looped")
-    if doc is not None and n_rec >= min_records_for_taxon_check and line_rate < min_line_taxon_rate:
+    if (doc_index is not None or doc is not None) and n_rec >= min_records_for_taxon_check and line_rate < min_line_taxon_rate:
         flags.append("low_line_taxon_rate")
     if n_table_cells >= min_table_cells and n_rec > 0 and cov < min_table_coverage:
         flags.append("low_table_coverage")
@@ -145,11 +147,15 @@ def build_table_zoom_messages(messages: Sequence[Mapping[str, str]]) -> list[dic
     if not tables:
         return None
     # Keep up to 1,200 chars before each table (title, species names, caption, footnotes) + table HTML
-    snippets: list[str] = []
-    for m in tables:
-        pre_start = max(0, m.start() - 1200)
-        post_end = min(len(block), m.end() + 400)
-        snippets.append(block[pre_start:post_end].strip())
+    # Merge overlapping spans first so adjacent tables are never duplicated or sliced mid-tag
+    raw_spans = sorted((max(0, m.start() - 1200), min(len(block), m.end() + 400)) for m in tables)
+    merged_spans: list[tuple[int, int]] = []
+    for s, e in raw_spans:
+        if merged_spans and s <= merged_spans[-1][1]:
+            merged_spans[-1] = (merged_spans[-1][0], max(merged_spans[-1][1], e))
+        else:
+            merged_spans.append((s, e))
+    snippets = [block[s:e].strip() for s, e in merged_spans]
     zoomed = "\n\n---\n\n".join(snippets)
     if len(zoomed) >= int(0.85 * len(block)):
         return None  # Already essentially a pure table block; zooming wouldn't reduce noise
@@ -158,11 +164,10 @@ def build_table_zoom_messages(messages: Sequence[Mapping[str, str]]) -> list[dic
     return out
 
 
-def merge_continuation_output(prefix_text: str, continuation_text: str) -> str:
-    """Cleanly stitch a truncated Pass-1 output (dropping its incomplete tail line) with Pass-2."""
+def merge_continuation_output(prefix_text: str, continuation_text: str, *, drop_tail: bool = True) -> str:
+    """Cleanly stitch a Pass-1 output (optionally dropping a cut tail line) with Pass-2."""
     lines = [ln for ln in prefix_text.splitlines() if ln.strip()]
-    # Drop the final line if it was cut mid-record
-    if lines:
+    if drop_tail and lines:
         lines = lines[:-1]
     cont_lines = [ln for ln in continuation_text.splitlines() if ln.strip() and ln.strip() != NO_RECORDS]
     merged = [*lines, *cont_lines]

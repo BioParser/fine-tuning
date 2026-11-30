@@ -121,7 +121,7 @@ def _json_objects(line: str) -> list[list[tuple[str, str]]] | None:
     ]
 
 
-def parse_model_text(text: str, *, complete: bool = True) -> ParsedTsv:
+def parse_model_text(text: str, *, complete: bool = True, dedupe: bool = True) -> ParsedTsv:
     """Parse the model output into records with the MODEL_COLUMNS keys. Never raises.
 
     complete=False means that the generation stopped at the token budget: then the text after the
@@ -211,16 +211,17 @@ def parse_model_text(text: str, *, complete: bool = True) -> ParsedTsv:
             above[col] = rec[col]
     # The labels have no repeated record in a block (build_dataset removes them). A repeated record
     # comes from a loop of the model, and it is a false positive.
-    unique: list[Record] = []
-    seen: set[tuple[str, ...]] = set()
-    for rec in records:
-        record_key = tuple(rec[c] for c in MODEL_COLUMNS)
-        if record_key not in seen:
-            seen.add(record_key)
-            unique.append(rec)
-    if len(unique) < len(records):
-        warnings.append(f"{len(records) - len(unique)} repeated records removed")
-        records = unique
+    if dedupe:
+        unique: list[Record] = []
+        seen: set[tuple[str, ...]] = set()
+        for rec in records:
+            record_key = tuple(rec[c] for c in MODEL_COLUMNS)
+            if record_key not in seen:
+                seen.add(record_key)
+                unique.append(rec)
+        if len(unique) < len(records):
+            warnings.append(f"{len(records) - len(unique)} repeated records removed")
+            records = unique
     if skipped:
         warnings.append(f"{skipped} lines without a known key are not records; skipped")
     if first_dittos:

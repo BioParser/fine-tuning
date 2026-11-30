@@ -136,9 +136,9 @@ def join_math_digits(text: str) -> str:
 
 def clean_markdown(text: str, *, drop_images: bool = True, drop_back_matter: bool = True) -> str:
     """Normalise Unicode/newlines, drop image links (keep alt text) and the back matter, squeeze blank lines."""
-    t = unicodedata.normalize("NFC", text)
-    t = t.replace("\r\n", "\n").replace("\r", "\n")
+    t = text.replace("\r\n", "\n").replace("\r", "\n")
     t = _ZERO_WIDTH.sub("", _CONTROL.sub("", t))
+    t = unicodedata.normalize("NFC", t)
     if drop_images:
         t = _IMAGE.sub(lambda m: m.group(1).strip(), t)
     # Remove the spaces and TABs at the end of each line. Do not use a regex such as [ \t]+\n:

@@ -87,7 +87,8 @@ def score_block_full(
 ) -> BlockReward:
     """Score one candidate block completion against the gold target and input block text."""
     want = parse_model_text(target).records
-    got = parse_model_text(output, complete=complete).records
+    raw_got = parse_model_text(output, complete=complete, dedupe=False).records
+    got = parse_model_text(output, complete=complete, dedupe=True).records
     tags: list[str] = []
 
     if not want:
@@ -149,7 +150,7 @@ def score_block_full(
         if ungrounded_taxa > 0:
             taxon_pen = -0.30 * (ungrounded_taxa / len(got))
             tags.append("ungrounded_taxon")
-        excess_dup = _excess_duplicate_fraction(got, want)
+        excess_dup = _excess_duplicate_fraction(raw_got, want)
         if excess_dup > 0.0:
             dup_pen = -0.25 * excess_dup
             tags.append("duplicate_spam")

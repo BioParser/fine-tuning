@@ -193,9 +193,25 @@ def merge_lora_adapters(
         merged_sd[key] = (sum(w * t for w, t in present) / ws).to(target_dtype).contiguous()
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    # Copy tokenizer/processor files from first adapter
+    # Copy tokenizer/processor/README metadata files from first adapter (never trainer/optimizer state)
+    _SKIP_COPY = {
+        "adapter_model.safetensors",
+        "adapter_model.bin",
+        "adapter_config.json",
+        "bioparser_ft.json",
+        "optimizer.pt",
+        "scheduler.pt",
+        "scaler.pt",
+        "trainer_state.json",
+        "training_args.bin",
+    }
     for item in adapters[0].iterdir():
-        if item.is_file() and item.name not in ("adapter_model.safetensors", "adapter_config.json", "bioparser_ft.json"):
+        if (
+            item.is_file()
+            and item.name not in _SKIP_COPY
+            and not item.name.startswith("rng_state")
+            and item.suffix not in (".pt", ".pth", ".bin")
+        ):
             shutil.copy2(item, out_dir / item.name)
     all_targets = sorted({t for c in configs for t in c.get("target_modules", [])})
     if all_targets:
@@ -216,6 +232,12 @@ def merge_lora_adapters(
     if meta_path.is_file():
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         meta.pop("decision", None)  # Merged adapter must be re-calibrated fresh
+        if isinstance(meta.get("config"), dict):
+            meta["config"]["lora_r"] = int(first_cfg["r"])
+            meta["config"]["lora_alpha"] = first_cfg["lora_alpha"]
+            meta["config"]["use_rslora"] = bool(first_cfg.get("use_rslora", False))
+            if all_targets:
+                meta["config"]["target_modules"] = all_targets
         meta["soup"] = report
         (out_dir / "bioparser_ft.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     return report

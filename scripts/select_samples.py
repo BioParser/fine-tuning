@@ -88,7 +88,7 @@ def main() -> None:
                 "output": text,
                 # A vote text is a new text of whole records (rowformat.to_model_text): it is complete, as
                 # in scripts/vllm_extract.py, also if one of the outputs was cut
-                "complete": complete[index] if index >= 0 else True,
+                "complete": True if args.method == "vote" else (complete[index] if index >= 0 else True),
                 "selected": index,
                 "candidates": len(texts),
             }

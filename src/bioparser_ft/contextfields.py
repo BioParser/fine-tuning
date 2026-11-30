@@ -39,7 +39,7 @@ _STAGE_WORDS = (
     (re.compile(r"\badults?\b|\bad\.", re.I), "Adult"),
 )
 _STATISTIC = re.compile(
-    r"\b(?:standard deviations?|standard errors? of the mean|standard errors?|S\.?E\.?M\.?|S\.?D\.?|S\.?E\.?)(?!\w)"
+    r"\b(?:(?i:standard deviations?|standard errors?(?: of the mean)?)|S\.?E\.?M\.?|S\.?D\.?|S\.?E\.?)(?!\w)"
 )
 
 

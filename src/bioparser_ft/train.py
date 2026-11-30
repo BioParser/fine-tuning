@@ -101,7 +101,7 @@ class TrainConfig:
     # gives 1. If you change r, also change alpha to keep the scale. A higher rank is not always
     # better: with a small dataset, it can learn the noise of the labels.
     lora_r: int = 16
-    lora_alpha: int = 16  # The scale alpha / r is 1
+    lora_alpha: int | float = 16  # The scale alpha / r is 1
     lora_dropout: float = 0.0  # 0 enables the fast LoRA kernels of Unsloth
     use_rslora: bool = False  # Rank-stabilized LoRA scaling (alpha / sqrt(r))
     target_modules: tuple[str, ...] = LORA_TARGET_MODULES
@@ -116,7 +116,8 @@ class TrainConfig:
     weight_decay: float = 0.01
     seed: int = 3407
     # Modern SFT v2 options (losses.py & soup.py; defaults preserve legacy behavior)
-    loss_type: str = "nll"  # "nll" or "dft" (Dynamic Fine-Tuning, arXiv:2508.05629)
+    loss_type: str = "nll"  # "nll" or "dft" (floored Dynamic Fine-Tuning)
+    dft_floor: float = 0.35  # Minimum probability weight for DFT (prevents p -> 0 dead zone)
     length_alpha: float = 1.0  # 1.0 = token average; 0.5 = sqrt length balancing
     boilerplate_weight: float = 1.0  # < 1.0 down-weights key=/TAB syntax boilerplate
     salient_weight: float = 1.0  # > 1.0 up-weights digits & EOS
@@ -159,6 +160,17 @@ class TrainConfig:
             raise ValueError(f"loraplus_lr_ratio must be positive, not {self.loraplus_lr_ratio}")
         if self.neftune_noise_alpha < 0 or self.swa_last < 0:
             raise ValueError("neftune_noise_alpha and swa_last must be 0 or more")
+        if not 0.0 <= self.dft_floor <= 1.0:
+            raise ValueError(f"dft_floor must be in [0, 1], not {self.dft_floor}")
+        if self.packing and (
+            self.loss_type == "dft"
+            or self.length_alpha != 1.0
+            or self.boilerplate_weight != 1.0
+            or self.salient_weight != 1.0
+            or self.decision_boost != 1.0
+            or self.decision_weight > 0.0
+        ):
+            raise ValueError("packing=True is incompatible with custom per-example SFT/decision loss weighting")
 
 
 # A profile value has the type of the default of its TrainConfig field. These fields have the
@@ -364,7 +376,8 @@ def build_trainer(
     # gradient (DDP warns that it found none without one), so the search only costs time.
     extra = ({"ddp_find_unused_parameters": False} if cfg.num_gpus > 1 else {}) | cfg.extra
     use_weighted_loss = (
-        cfg.length_alpha != 1.0
+        cfg.loss_type == "dft"
+        or cfg.length_alpha != 1.0
         or cfg.boilerplate_weight != 1.0
         or cfg.salient_weight != 1.0
         or cfg.decision_boost != 1.0
@@ -374,7 +387,9 @@ def build_trainer(
         dataset_text_field="text",
         max_length=cfg.max_seq_length,  # The default of TRL is 1024, and TRL cuts longer texts without a warning
         packing=cfg.packing,
-        loss_type=cfg.loss_type,
+        # Always keep SFTConfig loss_type="nll" so eval_loss is true NLL cross-entropy;
+        # floored DFT runs strictly during training via attach_weighted_sft_loss.
+        loss_type="nll",
         neftune_noise_alpha=cfg.neftune_noise_alpha if cfg.neftune_noise_alpha > 0 else None,
         dataset_num_proc=1,
         per_device_train_batch_size=cfg.batch_size,
@@ -392,7 +407,7 @@ def build_trainer(
         logging_steps=1,
         eval_strategy="epoch" if has_eval else "no",
         save_strategy="epoch",
-        save_total_limit=max(2, cfg.swa_last),
+        save_total_limit=(cfg.swa_last + 1) if (has_eval and cfg.swa_last >= 2) else max(2, cfg.swa_last),
         load_best_model_at_end=has_eval,
         metric_for_best_model="eval_loss" if has_eval else None,
         greater_is_better=False if has_eval else None,
@@ -415,6 +430,7 @@ def build_trainer(
 
         lcfg = SftLossConfig(
             dft=cfg.loss_type == "dft",
+            dft_floor=cfg.dft_floor,
             length_alpha=cfg.length_alpha,
             boilerplate_weight=cfg.boilerplate_weight,
             salient_weight=cfg.salient_weight,

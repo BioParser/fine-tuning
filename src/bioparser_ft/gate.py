@@ -49,7 +49,10 @@ FEATURE_NAMES: tuple[str, ...] = (
 
 
 def _logit(p: float, eps: float = 1e-6) -> float:
-    q = min(max(float(p), eps), 1.0 - eps)
+    pf = float(p)
+    if math.isnan(pf):
+        pf = 0.5
+    q = min(max(pf, eps), 1.0 - eps)
     return math.log(q / (1.0 - q))
 
 
@@ -162,7 +165,8 @@ def fit_block_gate(
     reg[-1, -1] = 1e-6  # Tiny stabilizer on bias only
 
     def _sigmoid_vec(z: np.ndarray) -> np.ndarray:
-        return np.where(z >= 0, 1.0 / (1.0 + np.exp(-z)), np.exp(z) / (1.0 + np.exp(z)))
+        zc = np.clip(z, -500.0, 500.0)
+        return np.asarray(1.0 / (1.0 + np.exp(-zc)), dtype=np.float64)
 
     for _ in range(max_iter):
         z = xb @ theta

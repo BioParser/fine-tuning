@@ -215,6 +215,8 @@ def sample_groups(
     def one(i: int) -> list[Sample]:
         row = batch[i]
         max_tokens = min(max_seq_length - len(row["prompt"]), int(row["n_target"] * 1.5) + 256)
+        if max_tokens <= 0:
+            return [Sample(text="", tokens=[], cut=True) for _ in range(samples)]
         return server.sample(
             adapter,
             row["prompt"],
@@ -334,11 +336,20 @@ def main(argv: Sequence[str] | None = None) -> None:
     meta = without_decision(meta)  # The GRPO adapter is calibrated again
     tok = text_tokenizer(processor)
     with (args.dataset_dir / "train.jsonl").open(encoding="utf-8") as fh:
-        rows = eligible_rows(
-            [json.loads(line) for line in fh], processor, args.max_prompt_tokens, args.max_target_tokens
-        )
+        raw_train = [json.loads(line) for line in fh if line.strip()]
+    test_path = args.dataset_dir / "test.jsonl"
+    if test_path.is_file():
+        train_ids = {str(r.get("article_id", "")) for r in raw_train if r.get("article_id")}
+        with test_path.open(encoding="utf-8") as fh:
+            test_ids = {str(json.loads(line).get("article_id", "")) for line in fh if line.strip()}
+        leak = train_ids & test_ids
+        if leak:
+            raise SystemExit(f"fold leakage in {args.dataset_dir}: shared articles {sorted(leak)[:5]}")
+    rows = eligible_rows(raw_train, processor, args.max_prompt_tokens, args.max_target_tokens)
     if args.records_only:
         rows = records_only_rows(rows, RECORDS_START, records_start_tokens(tok))
+    if not rows:
+        raise SystemExit(f"{args.dataset_dir}: no eligible blocks fit max_prompt/max_target token limits")
     rng = random.Random(args.seed)
     rng.shuffle(rows)
     steps = args.steps or math.ceil(len(rows) / args.prompts)
@@ -371,73 +382,82 @@ def main(argv: Sequence[str] | None = None) -> None:
             )
         },
     }
-    for step in range(steps):
-        batch = [rows[(step * args.prompts + i) % len(rows)] for i in range(args.prompts)]
-        model.eval()
-        sample_seconds = time.perf_counter()
-        drawn = sample_groups(
-            server,
-            current,
-            batch,
-            samples=args.samples,
-            temperature=args.temperature,
-            max_seq_length=args.max_seq_length,
-            seed=args.seed + 1000 * step,
-            min_p=args.min_p,
-        )
-        groups = []
-        for row, samples in zip(batch, drawn, strict=True):
-            rewards = [verify(row.get("prefix", "") + s.text, row["target"], row["block"]) for s in samples]
-            groups.append((row, samples, rewards, group_advantages(rewards, scale=args.scale_advantages)))
-        sample_seconds = time.perf_counter() - sample_seconds
-        model.train()
-        trained = [
-            (row, s, a)
-            for row, samples, _, advantages in groups
-            if advantages is not None
-            for s, a in zip(samples, advantages, strict=True)
-            if not s.cut and a != 0.0
-        ]
-        responses = [response_tokens(s, tok) for _, s, _ in trained]
-        total_tokens = sum(len(r) for r in responses)
-        for (row, _, a), response in zip(trained, responses, strict=True):
-            logp = _sequence_logps(model, row["prompt"], response, args.chunk)
-            (-a * logp / total_tokens).backward()
-        norm = float(torch.nn.utils.clip_grad_norm_(params, 1.0)) if trained else 0.0
-        if trained:
-            optimizer.step()
-        optimizer.zero_grad(set_to_none=True)
-        all_rewards = [r for _, _, rewards, _ in groups for r in rewards]
-        all_samples = [s for _, samples, _, _ in groups for s in samples]
-        entry = {
-            "step": step + 1,
-            "of": steps,
-            "reward": round(sum(all_rewards) / len(all_rewards), 4),
-            "best_of_group": round(sum(max(r) for _, _, r, _ in groups) / len(groups), 4),
-            "groups_skipped": sum(a is None for *_, a in groups),
-            "cut": sum(s.cut for s in all_samples),
-            "tokens": round(sum(len(s.tokens) for s in all_samples) / len(all_samples)),
-            "trained": len(trained),
-            "grad_norm": round(norm, 4),
-            "sample_seconds": round(sample_seconds),
-            "seconds": round(time.perf_counter() - start),
-        }
-        log.write(json.dumps(entry) + "\n")
-        log.flush()
-        print(entry, flush=True)
-        if trained:  # The server gets the new adapter for the next step
-            new = f"step{step + 1}"
-            model.save_pretrained(str(work / new))
-            shutil.copy2(args.adapter / "adapter_config.json", work / new / "adapter_config.json")
-            server.load_adapter(new, work / new)
-            server.unload_adapter(current)
-            if current != "sft":
-                shutil.rmtree(work / current, ignore_errors=True)
-            current = new
-        if args.save_every and (step + 1) % args.save_every == 0 and step + 1 < steps:
-            keep = args.output_dir / f"lora_adapter_step{step + 1}"
-            save_adapter(model, args.adapter, keep, {**meta, "grpo": {**grpo_info, "steps": step + 1}})
-    log.close()
+    try:
+        for step in range(steps):
+            batch = [rows[(step * args.prompts + i) % len(rows)] for i in range(args.prompts)]
+            model.eval()
+            sample_seconds = time.perf_counter()
+            drawn = sample_groups(
+                server,
+                current,
+                batch,
+                samples=args.samples,
+                temperature=args.temperature,
+                max_seq_length=args.max_seq_length,
+                seed=args.seed + 1000 * step,
+                min_p=args.min_p,
+            )
+            groups = []
+            trained: list[tuple[Mapping[str, Any], Sample, float]] = []
+            for row, samples in zip(batch, drawn, strict=True):
+                rewards = [
+                    verify(row.get("prefix", "") + s.text, row["target"], row["block"]) for s in samples
+                ]
+                kept_pairs = [(s, r) for s, r in zip(samples, rewards, strict=True) if not s.cut]
+                kept_advs = (
+                    group_advantages([r for _, r in kept_pairs], scale=args.scale_advantages)
+                    if len(kept_pairs) >= 2
+                    else None
+                )
+                groups.append((row, samples, rewards, kept_advs))
+                if kept_advs is not None:
+                    for (s, _), a in zip(kept_pairs, kept_advs, strict=True):
+                        if a != 0.0:
+                            trained.append((row, s, a))
+            sample_seconds = time.perf_counter() - sample_seconds
+            model.train()
+            responses = [response_tokens(s, tok) for _, s, _ in trained]
+            total_tokens = max(1, sum(len(r) for r in responses))
+            for (row, _, a), response in zip(trained, responses, strict=True):
+                logp = _sequence_logps(model, row["prompt"], response, args.chunk)
+                (-a * logp / total_tokens).backward()
+            norm = float(torch.nn.utils.clip_grad_norm_(params, 1.0)) if trained else 0.0
+            if trained:
+                optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
+            all_rewards = [r for _, _, rewards, _ in groups for r in rewards]
+            all_samples = [s for _, samples, _, _ in groups for s in samples]
+            entry = {
+                "step": step + 1,
+                "of": steps,
+                "reward": round(sum(all_rewards) / len(all_rewards), 4),
+                "best_of_group": round(sum(max(r) for _, _, r, _ in groups) / len(groups), 4),
+                "groups_skipped": sum(a is None for *_, a in groups),
+                "cut": sum(s.cut for s in all_samples),
+                "tokens": round(sum(len(s.tokens) for s in all_samples) / len(all_samples)),
+                "trained": len(trained),
+                "grad_norm": round(norm, 4),
+                "sample_seconds": round(sample_seconds),
+                "seconds": round(time.perf_counter() - start),
+            }
+            log.write(json.dumps(entry) + "\n")
+            log.flush()
+            print(entry, flush=True)
+            if trained:  # The server gets the new adapter for the next step
+                new = f"step{step + 1}"
+                model.save_pretrained(str(work / new))
+                shutil.copy2(args.adapter / "adapter_config.json", work / new / "adapter_config.json")
+                server.load_adapter(new, work / new)
+                server.unload_adapter(current)
+                if current != "sft":
+                    shutil.rmtree(work / current, ignore_errors=True)
+                current = new
+            if args.save_every and (step + 1) % args.save_every == 0 and step + 1 < steps:
+                keep = args.output_dir / f"lora_adapter_step{step + 1}"
+                save_adapter(model, args.adapter, keep, {**meta, "grpo": {**grpo_info, "steps": step + 1}})
+    finally:
+        log.close()
+        shutil.rmtree(work, ignore_errors=True)
     out = args.output_dir / "lora_adapter"
     save_adapter(model, args.adapter, out, {**meta, "grpo": {**grpo_info, "steps": steps}})
     print(f"saved {out}")

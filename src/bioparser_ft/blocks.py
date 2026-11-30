@@ -453,6 +453,28 @@ _VOCABULARY_EVIDENCE: Mapping[str, re.Pattern[str]] = {
     "subadult": re.compile(r"\bsub-?adults?\b"),
 }
 _TEXT_WORD = re.compile(r"[a-zà-ÿ]{3,}")
+_SEX_CELL_CODES = {
+    "male": re.compile(r"<t[dh]\b[^>]*>\s*(?:m|♂+)\s*</t[dh]>", re.IGNORECASE),
+    "female": re.compile(r"<t[dh]\b[^>]*>\s*(?:f|♀+)\s*</t[dh]>", re.IGNORECASE),
+}
+
+
+def _has_vocab_evidence(value: str, lower: str, raw_text: str) -> bool:
+    if not any(c.isalpha() for c in value):
+        return False
+    key = value.casefold()
+    evidence = _VOCABULARY_EVIDENCE.get(key)
+    if evidence is None:
+        return True
+    if evidence.search(lower) is not None:
+        return True
+    if key == "mixed":
+        has_m = _VOCABULARY_EVIDENCE["male"].search(lower) is not None or _SEX_CELL_CODES["male"].search(raw_text) is not None
+        has_f = _VOCABULARY_EVIDENCE["female"].search(lower) is not None or _SEX_CELL_CODES["female"].search(raw_text) is not None
+        return has_m and has_f
+    if key in _SEX_CELL_CODES:
+        return _SEX_CELL_CODES[key].search(raw_text) is not None
+    return False
 MIN_TEXT_SHARE = 0.5  # A text cell is in the block if this share of its words and numbers is in it
 
 
@@ -489,8 +511,7 @@ def prune_cells(record: Mapping[str, str], block: str, head: str = "") -> tuple[
             if ok and not cell_numbers:  # A text value, e.g. "AEI, aerial insectivores"
                 ok = _text_share(value, words, numbers) >= MIN_TEXT_SHARE
         elif col in ("sex", "lifeStage"):
-            evidence = _VOCABULARY_EVIDENCE.get(value.casefold())
-            ok = any(c.isalpha() for c in value) and (evidence is None or evidence.search(lower) is not None)
+            ok = _has_vocab_evidence(value, lower, text)
         elif col == "associatedReferences" and value.casefold() in _OWN_STUDY:
             ok = True
         else:

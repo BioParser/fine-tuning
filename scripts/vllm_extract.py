@@ -153,6 +153,8 @@ def main() -> None:
                 return [NO_RECORDS, True, [NO_RECORDS], [True]]
             prompt = prompt + ref
             budget = min(args.max_new_tokens, args.max_seq_length - len(prompt))
+            if budget <= 0:
+                return ["", False, [""], [False]]
             outputs = server.sample(name, prompt, 1, temperature=0.0, max_tokens=budget, seed=0)
             if args.samples:
                 outputs += server.sample(

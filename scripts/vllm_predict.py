@@ -142,6 +142,9 @@ def main() -> None:
                 return Sample(NO_RECORDS, [], cut=False), time.perf_counter() - start, []
             prompt, prefix = prompt + ref, RECORDS_START
         budget = min(args.max_tokens, args.max_seq_length - len(prompt))
+        if budget <= 0:
+            empty_others = [Sample(prefix, [], cut=True) for _ in range(args.samples)]
+            return Sample(prefix, [], cut=True), time.perf_counter() - start, empty_others
         sample = server.sample(name, prompt, 1, temperature=0.0, max_tokens=budget, seed=0, logit_bias=bias)[
             0
         ]

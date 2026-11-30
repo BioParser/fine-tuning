@@ -720,7 +720,7 @@ def pool_records(records: Sequence[CellRecord], lines: Sequence[int]) -> list[Ce
     """
     groups: dict[tuple[int, tuple[tuple[str, str], ...]], list[CellRecord]] = {}
     for line, rec in zip(lines, records, strict=True):
-        fields = tuple(sorted((k, v) for k, v in rec.record.items() if k not in _SPECIMEN_NUMBERS))
+        fields = tuple(sorted((k, v) for k, v in rec.record.items() if v and k not in _SPECIMEN_NUMBERS))
         groups.setdefault((line, fields), []).append(rec)
     out: list[CellRecord] = []
     for (_, key), members in groups.items():
@@ -729,8 +729,8 @@ def pool_records(records: Sequence[CellRecord], lines: Sequence[int]) -> list[Ce
         poolable = (
             len(members) > 1
             and len(values) == len(members)
-            and all(m.record.get("individualCount", "1") == "1" for m in members)
-            and not any(column in dict(key) for column in _SUMMARY_FIELDS)
+            and all((m.record.get("individualCount") or "1") == "1" for m in members)
+            and not any(dict(key).get(column) for column in _SUMMARY_FIELDS)
         )
         if not poolable:
             out.extend(members)

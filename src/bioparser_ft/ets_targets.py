@@ -131,9 +131,12 @@ def _has_unit(unit: str, texts: Sequence[str], *, methods_text: str = "") -> boo
     forms = _UNIT_SYNONYMS.get(cleaned.casefold(), (cleaned,))
     if any(_unit_pattern(form).search(haystack) for form in forms):
         return True
-    # Compound units like "mm^2", "g/cm3", "calls/min": accept if primary unit token appears
+    # Compound units like "mm^2", "g/cm3", "calls/min": accept if all alphabetic components appear
     parts = [p for p in re.split(r"[\s/^·]+", cleaned.translate(_SUPERSCRIPT_TRANSLATE)) if p]
-    return bool(parts) and all(_unit_pattern(p).search(haystack) for p in parts if any(c.isalpha() for c in p))
+    alpha_parts = [p for p in parts if any(c.isalpha() for c in p)]
+    if alpha_parts:
+        return all(_unit_pattern(p).search(haystack) for p in alpha_parts)
+    return cleaned in haystack
 
 
 def _has_individual_count(
@@ -179,7 +182,7 @@ def _has_individual_count(
             if target != "1":
                 # Value cell itself holds n alongside mean/range (e.g. "40.1 ± 1.2 (38-42) 12")
                 val_nums = {x for col in SUPPORT_COLUMNS for x in numbers_in(record.get(col, ""), min_value=0)}
-                if target not in val_nums or len(ev.cells) > 1:
+                if target not in val_nums:
                     return True
         return bool(target == "1" and _SINGLE_SPECIMEN_CUE.search(joined))
     # Text sentence evidence
