@@ -1,0 +1,41 @@
+# Modern Phase 2 Qwen3.5-4B SFT v2 profile for RTX 3090 (24 GiB).
+#   uv run bioparser-train --config configs/rtx3090x2_4b_v2.toml --dataset-dir data/cv5/etsaug_f0 --num-gpus 1 --no-eval
+#
+# Key upgrades over configs/rtx3090x2.toml (empirically gated after diagnosing pure-DFT p->0 collapse):
+# - Full Gated DeltaNet LoRA (+ in_proj_a decay gate & in_proj_b write gate; verified on vLLM v0.33.0)
+# - rsLoRA (r=32, alpha=16 -> scale 2.83) + LoRA+ differential LR (lora_B 2x lora_A) + cosine decay
+# - Fused-LM-head NLL (strict -log p, immune to p->0 delimiter collapse) + exact macro-batch L^0.5
+#   length balancing + mild salient/key= weighting (preserving TAB/newline at 1.0) + decision_boost=3.0
+# - NEFTune (alpha=5.0) regularization + 5 epochs + exact thin QR-SVD checkpoint SWA over last 3 epochs
+
+model_name = "Qwen/Qwen3.5-4B"
+model_revision = "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a"
+output_dir = "outputs/cv5/b4v2_sft"
+max_seq_length = 32768
+num_gpus = 2
+grad_accum = 8
+tiled_mlp = false
+
+lora_r = 32
+lora_alpha = 16
+use_rslora = true
+target_modules = [
+  "q_proj", "k_proj", "v_proj", "o_proj",
+  "in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "out_proj",
+  "gate_proj", "up_proj", "down_proj",
+]
+
+epochs = 5.0
+learning_rate = 8e-5
+lr_scheduler_type = "cosine"
+warmup_fraction = 0.06
+weight_decay = 0.01
+
+loss_type = "nll"
+length_alpha = 0.5
+boilerplate_weight = 0.85
+salient_weight = 1.25
+decision_boost = 3.0
+loraplus_lr_ratio = 2.0
+neftune_noise_alpha = 5.0
+swa_last = 3

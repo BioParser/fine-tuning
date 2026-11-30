@@ -26,6 +26,7 @@ run, 0.95 (0.48) for the other, and 0.97 (0.45) for the vote of the final member
 
 from __future__ import annotations
 
+import itertools
 import re
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
@@ -91,19 +92,29 @@ def name_pattern(name: str, *, subspecies: bool = False) -> re.Pattern[str] | No
         return None
     genus, epithets = words[0], words[1:]
     if re.fullmatch(r"[A-Z][a-z]?\.", genus):  # The model abbreviated the genus too ("T. indica")
-        start = rf"{re.escape(genus[:-1])}[a-z]*\.?"
+        dotted = rf"{re.escape(genus[:-1])}[a-z]*\."
+        plain = rf"{re.escape(genus[:-1])}[a-z]+"
     elif re.fullmatch(r"[A-Z][a-z]+", genus):
-        start = rf"(?:{re.escape(genus)}|{re.escape(genus[0])}[a-z]{{0,2}}\.?)"
+        dotted = rf"{re.escape(genus[0])}[a-z]{{0,2}}\."
+        plain = rf"(?:{re.escape(genus)}|{re.escape(genus[0])}[a-z]{{0,2}})"
     else:
         return None
     if not epithets:
         return re.compile(rf"(?<!\w){re.escape(genus)}(?!\w)")
-    tail = "".join(rf"\s*{re.escape(word)}" for word in epithets)
+    # Only a dotted genus abbreviation ("O.jumandi", "V.foramena") may omit space before the epithet;
+    # a full genus requires whitespace so OCR-glued tokens ("Hylomyscuswalterverheyeni") never match.
+    genus_sep = rf"(?:{dotted}\s*|{plain}\s+)"
+    mid = rf"(?:{_SUBGENUS.pattern}\s+)?(?:(?:cf|aff)\.\s*)?"
+    tail_parts = [re.escape(epithets[0])]
+    for prev, word in itertools.pairwise(epithets):
+        sep = r"\s*" if prev.endswith(".") else r"\s+"
+        tail_parts.append(f"{sep}{re.escape(word)}")
+    tail = "".join(tail_parts)
     extra = ""
     if subspecies and len(epithets) == 1:
         stop = "|".join(sorted(_NOT_EPITHETS))
         extra = rf"(?:\s+(?!(?:{stop})\b)[a-z]{{3,}}(?=\s*(?:$|[(\[^*†‡§,;:])))?"
-    return re.compile(rf"(?<!\w){start}(?:\s*{_SUBGENUS.pattern})?(?:\s*(?:cf|aff)\.)?{tail}{extra}(?!\w)")
+    return re.compile(rf"(?<!\w){genus_sep}{mid}{tail}{extra}(?!\w)")
 
 
 def _find(pattern: re.Pattern[str] | None, texts: Sequence[str]) -> str:
@@ -129,19 +140,24 @@ def text_taxon_name(record: Mapping[str, str], sentence: str) -> str:
     return _find(name_pattern(record.get("verbatimScientificName", "")), [sentence])
 
 
-def article_taxon_names(items: Sequence[dict[str, Any]], doc: Document) -> None:
+def article_taxon_names(items: Sequence[dict[str, Any]], doc: Document) -> dict[int, str]:
     """Set verbatimScientificName of the records of an article to the form of the article at their
     evidence. items: the records with their evidence ({"record", "table", "cells", "text"}, as
     ensemble.article_items). Call this before maptask.derive_fields, which gives scientificName and
-    taxonRank from the new form."""
-    for item in items:
+    taxonRank from the new form. Returns {item_index: previous_name} for replaced names as hints."""
+    hints: dict[int, str] = {}
+    for i, item in enumerate(items):
         record = item["record"]
+        previous = record.get("verbatimScientificName", "")
         if item.get("table") and item.get("cells"):
             name = table_taxon_name(record, doc.table(item["table"]), item["cells"])
         else:
             name = text_taxon_name(record, item.get("text", ""))
         if name:
+            if previous and previous != name:
+                hints[i] = previous
             record["verbatimScientificName"] = name
+    return hints
 
 
 _GENUS = re.compile(r"[A-Z][a-z]{2,}")
@@ -165,9 +181,10 @@ def _taxa_pattern(genera: frozenset[str]) -> re.Pattern[str] | None:
     if not genera:
         return None
     stop = "|".join(sorted(_NOT_EPITHETS))
-    starts = "|".join(rf"{re.escape(g)}|{re.escape(g[0])}[a-z]{{0,2}}\." for g in sorted(genera))
+    full = "|".join(re.escape(g) for g in sorted(genera))
+    abbr = "|".join(rf"{re.escape(g[0])}[a-z]{{0,2}}\." for g in sorted(genera))
     word = rf"(?!(?:{stop})\b)[a-z]{{3,}}"
-    return re.compile(rf"(?<!\w)(?:{starts})\s*{word}(?:\s+{word}{_MARK_AFTER})?(?!\w)")
+    return re.compile(rf"(?<!\w)(?:(?:{full})\s+|(?:{abbr})\s*){word}(?:\s+{word}{_MARK_AFTER})?(?!\w)")
 
 
 def label_taxa(labels: Sequence[str], genera: set[str] | frozenset[str]) -> list[str]:

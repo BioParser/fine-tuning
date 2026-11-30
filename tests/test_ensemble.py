@@ -324,3 +324,32 @@ def test_the_context_vote_takes_the_field_of_most_members() -> None:
     voted = article_items(doc, runs, 2, context_vote=True)
     assert [i["record"].get("sex") for i in first] == ["Male"]  # The fields of the first member
     assert [i["record"].get("sex") for i in voted] == ["Female"]  # The field of most members
+
+
+def test_vote_values_normalizes_sp_nov_and_article_items_uses_taxon_hint() -> None:
+    from bioparser_ft.document import build_document
+    from bioparser_ft.ensemble import article_items
+
+    # Regression (146#1): "sp. nov." and "sp. nov" must vote together
+    a = [rec("Oecomys jamari sp. nov.", "40.1")]
+    b = [rec("Oecomys jamari sp. nov", "40.1")]
+    assert len(vote_values([a, b], min_votes=2)) == 1
+    # Regression (027): model's pre-replacement full genus disambiguates a 1:1 synonym tie
+    html = "<table><tr><td>Species</td><td>FA</td></tr><tr><td>T. cirrhosus cirrhosus</td><td>60.5</td></tr></table>"
+    doc = build_document(
+        {
+            "pages": [
+                {
+                    "page_idx": "0",
+                    "blocks": [
+                        {"type": "text", "bbox": [0, 0, 1, 1], "content": "Trachops cirrhosus (syn. Trachyops cirrhosus)."},
+                        {"type": "table", "bbox": [0, 0, 1, 1], "content": html, "captions": [], "footnotes": []},
+                    ],
+                }
+            ]
+        },
+        "x",
+    )
+    [item] = article_items(doc, [[rec("Trachops cirrhosus", "60.5")]], min_votes=1)
+    assert item["record"]["verbatimScientificName"] == "T. cirrhosus cirrhosus"
+    assert item["record"]["scientificName"] == "Trachops cirrhosus cirrhosus"

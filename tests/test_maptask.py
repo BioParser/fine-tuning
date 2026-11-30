@@ -247,7 +247,15 @@ def test_accepted_name() -> None:
     assert accepted_name("Ch. p. hilgerti", text) == "Chlorocebus pygerythrus hilgerti"
     assert accepted_name("Myotis nigricans sp. nov.", text) == "Myotis nigricans"
     assert accepted_name("X. ater", text) == ""  # No full form in the text
-    assert accepted_name("M. ater", text + " Mormopterus ater is a name too.") == ""  # Two full forms
+    assert accepted_name("M. ater", text + " Mormopterus ater is a name too.") == ""  # Equal tie stays empty
+    # Regression (article 027): hint or >=3x dominance disambiguates an historical synonymy mention
+    assert accepted_name("M. ater", text + " Mormopterus ater is a name too.", hint="Myotis ater") == "Myotis ater"
+    synonym_text = " ".join(["Trachops cirrhosus"] * 10) + " (syn. Trachyops cirrhosus)."
+    assert accepted_name("T. cirrhosus cirrhosus", synonym_text) == "Trachops cirrhosus cirrhosus"
+    assert (
+        accepted_name("T. cirrhosus cirrhosus", "Trachops cirrhosus and Trachyops cirrhosus.", hint="Trachops cirrhosus")
+        == "Trachops cirrhosus cirrhosus"
+    )
 
 
 def test_defined_trait_name() -> None:

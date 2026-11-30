@@ -239,8 +239,8 @@ def article_items(
     if table_taxa:
         correct_table_taxa(items, doc)
     article_trait_names(items, doc, text)
-    article_taxon_names(items, doc)
-    derive_fields(items, text)
+    taxon_hints = article_taxon_names(items, doc)
+    derive_fields(items, text, hints=taxon_hints)
     if context:
         article_context_fields(items, doc)
     if pool:

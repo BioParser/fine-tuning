@@ -43,7 +43,7 @@ def test_numbers_that_do_not_agree() -> None:
     assert "the minimum is larger than the maximum" in record_warnings(swapped, ARTICLE)
     outside = item("50.1 (38.0-42.3)", verbatimTraitValue="50.1")
     assert record_warnings(outside, ARTICLE) == ["the value is outside its range"]
-    for n in ("0", "2.5", "12a"):
+    for n in ("0", "2.5", "12a", "12¹"):
         assert record_warnings(item(individualCount=n), ARTICLE) == [
             f"individualCount {n!r} is not a whole number of 1 or more"
         ]

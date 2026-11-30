@@ -201,19 +201,36 @@ def chunked_logps(hidden: Any, weight: Any, targets: Any, chunk: int = 1024) -> 
 
 
 def dpo_weights(
-    policy: tuple[float, float], reference: tuple[float, float], n_chosen: int, beta: float, alpha: float
+    policy: tuple[float, float],
+    reference: tuple[float, float],
+    n_chosen: int,
+    beta: float,
+    alpha: float,
+    *,
+    n_rejected: int | None = None,
+    length_norm: bool = False,
+    gamma: float = 0.0,
 ) -> tuple[float, float, float]:
     """The loss of one pair and the derivatives of the loss for the two sums of log-probabilities.
 
-    policy and reference: (log p(chosen), log p(rejected)). The loss is
-    -log sigmoid(beta * z) + alpha * (-log p(chosen) / n_chosen), with z = (policy chosen - reference
-    chosen) - (policy rejected - reference rejected). Returns (loss, d loss / d log p(chosen),
+    policy and reference: (log p(chosen), log p(rejected)). With length_norm=False (legacy), z uses
+    raw sums. With length_norm=True (SimPO / LN-DPO), log-probs are divided by sequence length
+    (n_chosen, n_rejected) with optional target margin gamma, preventing gradient explosion and
+    short-sequence collapse on long extraction outputs. Returns (loss, d loss / d log p(chosen),
     d loss / d log p(rejected))."""
-    z = (policy[0] - reference[0]) - (policy[1] - reference[1])
+    nc = max(1, n_chosen)
+    if length_norm:
+        nr = max(1, n_rejected if n_rejected is not None else nc)
+        z = (policy[0] - reference[0]) / nc - (policy[1] - reference[1]) / nr - gamma
+        log_sigmoid = -math.log1p(math.exp(-beta * z)) if beta * z > -30 else beta * z
+        loss = -log_sigmoid + alpha * (-policy[0] / nc)
+        s = 1.0 / (1.0 + math.exp(beta * z)) if beta * z < 30 else 0.0
+        return loss, (-beta * s - alpha) / nc, (beta * s) / nr
+    z = (policy[0] - reference[0]) - (policy[1] - reference[1]) - gamma
     log_sigmoid = -math.log1p(math.exp(-beta * z)) if beta * z > -30 else beta * z
-    loss = -log_sigmoid + alpha * (-policy[0] / max(1, n_chosen))
+    loss = -log_sigmoid + alpha * (-policy[0] / nc)
     s = 1.0 / (1.0 + math.exp(beta * z)) if beta * z < 30 else 0.0  # sigmoid(-beta * z)
-    return loss, -beta * s - alpha / max(1, n_chosen), beta * s
+    return loss, -beta * s - alpha / nc, beta * s
 
 
 # ---------------------------------------------------------------- the training (GPU) ---------------
@@ -262,8 +279,15 @@ def train_main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--adapter", type=Path, required=True, help="the SFT lora_adapter (also the reference)")
     ap.add_argument("--pairs", type=Path, required=True, help="the file of bioparser-dpo-pairs")
     ap.add_argument("--output-dir", type=Path, required=True)
-    ap.add_argument("--beta", type=float, default=0.1)
-    ap.add_argument("--alpha", type=float, default=1.0, help="the weight of the NLL of the chosen output")
+    ap.add_argument("--beta", type=float, default=2.0)
+    ap.add_argument("--alpha", type=float, default=0.5, help="the weight of the NLL of the chosen output")
+    ap.add_argument("--gamma", type=float, default=0.2, help="target margin for length-normalized DPO")
+    ap.add_argument(
+        "--length-norm",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="normalize log-probs by completion token count (SimPO/LN-DPO; prevents length collapse)",
+    )
     ap.add_argument("--learning-rate", type=float, default=5e-6)
     ap.add_argument("--epochs", type=float, default=1.0)
     ap.add_argument("--grad-accum", type=int, default=8)
@@ -287,6 +311,9 @@ def train_main(argv: Sequence[str] | None = None) -> None:
     if not encoded:
         raise SystemExit(f"{args.pairs}: no pair fits {args.max_seq_length} tokens")
     print(f"{len(encoded)} of {len(pairs)} pairs fit {args.max_seq_length} tokens")
+    out = args.output_dir / "lora_adapter"
+    if out.resolve() == args.adapter.resolve():
+        raise ValueError(f"output adapter path {out} must differ from input adapter {args.adapter}")
     args.output_dir.mkdir(parents=True, exist_ok=True)
     log = (args.output_dir / "dpo_log.jsonl").open("w", encoding="utf-8")
 
@@ -320,13 +347,26 @@ def train_main(argv: Sequence[str] | None = None) -> None:
         p = encoded[index]
         with torch.no_grad():
             now = (float(logps(p, "chosen")), float(logps(p, "rejected")))
-        loss, d_chosen, d_rejected = dpo_weights(now, p["ref"], len(p["chosen"]), args.beta, args.alpha)
+        loss, d_chosen, d_rejected = dpo_weights(
+            now,
+            p["ref"],
+            len(p["chosen"]),
+            args.beta,
+            args.alpha,
+            n_rejected=len(p["rejected"]),
+            length_norm=args.length_norm,
+            gamma=args.gamma,
+        )
         (d_chosen * logps(p, "chosen") / args.grad_accum).backward()
         (d_rejected * logps(p, "rejected") / args.grad_accum).backward()
-        z = (now[0] - p["ref"][0]) - (now[1] - p["ref"][1])
-        window.append(
-            {"loss": loss, "z": z, "chosen": now[0] - p["ref"][0], "rejected": now[1] - p["ref"][1]}
-        )
+        if args.length_norm:
+            c_diff = (now[0] - p["ref"][0]) / max(1, len(p["chosen"]))
+            r_diff = (now[1] - p["ref"][1]) / max(1, len(p["rejected"]))
+        else:
+            c_diff = now[0] - p["ref"][0]
+            r_diff = now[1] - p["ref"][1]
+        z = c_diff - r_diff - args.gamma
+        window.append({"loss": loss, "z": z, "chosen": c_diff, "rejected": r_diff})
         if n % args.grad_accum == 0 or n == len(order):
             for group in optimizer.param_groups:
                 group["lr"] = lr_at(step)
@@ -359,7 +399,10 @@ def train_main(argv: Sequence[str] | None = None) -> None:
         "sft_adapter": str(args.adapter),
         "pairs": str(args.pairs),
         "pairs_used": len(encoded),
-        **{k: getattr(args, k) for k in ("beta", "alpha", "learning_rate", "epochs", "grad_accum", "seed")},
+        **{
+            k: getattr(args, k)
+            for k in ("beta", "alpha", "gamma", "length_norm", "learning_rate", "epochs", "grad_accum", "seed")
+        },
     }
     (out / "bioparser_ft.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"saved {out}")

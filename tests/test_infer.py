@@ -151,6 +151,13 @@ def test_extract_cache_key_and_path(tmp_path: Path) -> None:
     b = extract_cache_path(tmp_path / "cache", tmp_path, article, "text", with_threshold)
     c = extract_cache_path(tmp_path / "cache", tmp_path, article, "other text", key)
     assert a.name.startswith("001.") and a.parent == b.parent and len({a, b, c}) == 3
+    # Weights SHA-256 and extra decoding settings invalidate stale caches
+    (tmp_path / "adapter_model.safetensors").write_bytes(b"weights-v1")
+    k1 = extract_cache_key(tmp_path, None, max_new_tokens=20000, max_seq_length=32768, extra={"samples": 8})
+    (tmp_path / "adapter_model.safetensors").write_bytes(b"weights-v2")
+    k2 = extract_cache_key(tmp_path, None, max_new_tokens=20000, max_seq_length=32768, extra={"samples": 8})
+    k3 = extract_cache_key(tmp_path, None, max_new_tokens=20000, max_seq_length=32768, extra={"samples": 0})
+    assert k1["weights_sha256"] != k2["weights_sha256"] and k2["samples"] != k3["samples"]
 
 
 def test_stop_loop_cuts_at_the_first_looping_line() -> None:

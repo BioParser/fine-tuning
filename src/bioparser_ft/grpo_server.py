@@ -52,6 +52,7 @@ class Sample:
     text: str
     tokens: list[int]
     cut: bool  # The length limit stopped the output
+    token_logprobs: tuple[float, ...] = ()  # Behavior-policy log p_vllm(y_t) when logprobs=True
 
 
 class VllmServer:
@@ -135,11 +136,13 @@ class VllmServer:
         seed: int,
         min_p: float = 0.0,
         logit_bias: Mapping[int, float] | None = None,
+        return_logprobs: bool = False,
     ) -> list[Sample]:
         """n outputs for the token ids of a prompt. min_p: a token with a probability under min_p times
         the probability of the most probable token is not sampled (0: no limit). logit_bias: a value
-        added to the logits of these tokens at each step (-100 forbids a token)."""
-        body = {
+        added to the logits of these tokens at each step (-100 forbids a token). return_logprobs: request
+        exact per-token behavior log-probabilities for IS-corrected RLVR (SAPO/GSPO)."""
+        body: dict[str, Any] = {
             "model": model,
             "prompt": prompt,
             "n": n,
@@ -154,12 +157,21 @@ class VllmServer:
             body["min_p"] = min_p
         if logit_bias:
             body["logit_bias"] = {str(token): bias for token, bias in logit_bias.items()}
+        if return_logprobs:
+            body["logprobs"] = 1
         reply = self._post("/v1/completions", body)
         out = []
         for choice in sorted(reply["choices"], key=lambda c: c["index"]):
             tokens = choice.get("token_ids") or []
+            raw_lps = (choice.get("logprobs") or {}).get("token_logprobs") or []
+            token_lps = tuple(float(lp) if lp is not None else 0.0 for lp in raw_lps)
             out.append(
-                Sample(text=choice["text"], tokens=list(tokens), cut=choice.get("finish_reason") == "length")
+                Sample(
+                    text=choice["text"],
+                    tokens=list(tokens),
+                    cut=choice.get("finish_reason") == "length",
+                    token_logprobs=token_lps,
+                )
             )
         return out
 
@@ -259,6 +271,8 @@ def records_only_rows(
 def save_adapter(model: Any, sft_adapter: Path, out: Path, meta: Mapping[str, Any]) -> None:
     """A complete adapter folder for bioparser-predict: the files of the SFT adapter (tokenizer,
     adapter_config.json), the trained LoRA weights, and bioparser_ft.json with the GRPO settings."""
+    if out.resolve() == sft_adapter.resolve():
+        raise ValueError(f"output adapter path {out} must differ from input adapter {sft_adapter}")
     if out.exists():
         shutil.rmtree(out)
     shutil.copytree(sft_adapter, out)

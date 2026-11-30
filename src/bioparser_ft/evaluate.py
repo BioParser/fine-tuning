@@ -86,9 +86,14 @@ def _field(record: Mapping[str, str], column: str) -> str:
     return _norm(canonical_field(column, record.get(column, "")))
 
 
+_NEW_NAME_SUFFIX = re.compile(r"\s+(?:sp\.?\s*nov\.?|n\.\s*sp\.?|sp\.\s*n\.?)$", re.IGNORECASE)
+
+
 def _taxon(record: Mapping[str, str]) -> str:
-    """The taxon of the levels numbers and value_lenient: the accepted name, else the name as written."""
-    return _norm(record.get("scientificName", "") or record.get(TAXON, ""))
+    """The taxon of the levels numbers and value_lenient: the accepted name, else the name as written.
+    Strips trailing open-nomenclature markers ("sp. nov.", "sp. nov") so punctuation variants agree."""
+    name = record.get("scientificName", "") or record.get(TAXON, "")
+    return _norm(_NEW_NAME_SUFFIX.sub("", " ".join(name.split())))
 
 
 def _scores(tp: int, n_pred: int, n_gold: int) -> dict[str, float]:

@@ -21,6 +21,7 @@ only: the cache key has the settings of the generation, not the method.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -31,6 +32,7 @@ from bioparser_ft.chat import render_prompt, text_tokenizer
 from bioparser_ft.decision import RECORDS_START, calibrated_threshold, records_start_tokens
 from bioparser_ft.grpo_server import VllmServer
 from bioparser_ft.infer import (
+    _write_atomic,
     article_markdown,
     extract_cache_key,
     extract_cache_path,
@@ -72,9 +74,7 @@ def calibrate(
         "method": "platt",
         "probe": {"p_no": [round(p, 6) for p in p_no], "empty": empty},
     }
-    (adapter / "bioparser_ft.json").write_text(
-        json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
+    _write_atomic(adapter / "bioparser_ft.json", json.dumps(meta, indent=2, ensure_ascii=False))
     print(
         f"{adapter}: threshold {threshold:.4f} (fitted {fitted:.4f}; {accuracy:.3f} right on {len(rows)} blocks)"
     )
@@ -92,6 +92,17 @@ def main() -> None:
     ap.add_argument("--min-votes", type=int, default=4, help="of the greedy output and the samples")
     ap.add_argument("--temperature", type=float, default=1.0)
     ap.add_argument("--min-p", type=float, default=0.2)
+    ap.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="sampling seed (default: deterministic per-adapter hash so ensemble members decorrelate)",
+    )
+    ap.add_argument(
+        "--decision-threshold",
+        default="auto",
+        help="auto: adapter bioparser_ft.json threshold (or Platt-calibrate); or a float P(no) threshold (e.g. 0.50)",
+    )
     ap.add_argument("--max-new-tokens", type=int, default=20000)
     ap.add_argument("--max-seq-length", type=int, default=32768)
     ap.add_argument("--workers", type=int, default=6)
@@ -115,21 +126,31 @@ def main() -> None:
     server.load_adapter(name, args.adapter)
     ref = records_start_tokens(tok)
     try:
-        decision = meta.get("decision")
-        threshold = (
-            float(decision["threshold"])
-            if decision
-            else calibrate(server, name, args.adapter, meta, tok, processor)
-        )
-        key = extract_cache_key(
+        if args.decision_threshold == "auto":
+            decision = meta.get("decision")
+            threshold = (
+                float(decision["threshold"])
+                if decision
+                else calibrate(server, name, args.adapter, meta, tok, processor)
+            )
+        else:
+            threshold = float(args.decision_threshold)
+            print(f"{args.adapter}: using explicit decision threshold {threshold:.4f}", flush=True)
+        base_key = extract_cache_key(
             args.adapter, threshold, max_new_tokens=args.max_new_tokens, max_seq_length=args.max_seq_length
         )
+        seed_basis = f"{name}:{base_key.get('weights_sha256', str(args.adapter.resolve()))}"
+        sample_seed = (
+            args.seed if args.seed is not None else 1 + int(hashlib.sha256(seed_basis.encode()).hexdigest()[:7], 16)
+        )
+        # Keep default cache key compatible with bioparser-extract --cache-only!
+        key = base_key
 
         def block_output(messages: list[dict[str, str]]) -> list[Any]:
-            """[text, complete] of one block, as in the cache of bioparser-extract."""
+            """[text, complete, raw_texts, raw_completes] of one block for bioparser-extract."""
             prompt = tok(render_prompt(processor, messages), add_special_tokens=False)["input_ids"]
             if server.first_token_probability(name, prompt, "no") > threshold:
-                return [NO_RECORDS, True]
+                return [NO_RECORDS, True, [NO_RECORDS], [True]]
             prompt = prompt + ref
             budget = min(args.max_new_tokens, args.max_seq_length - len(prompt))
             outputs = server.sample(name, prompt, 1, temperature=0.0, max_tokens=budget, seed=0)
@@ -140,7 +161,7 @@ def main() -> None:
                     args.samples,
                     temperature=args.temperature,
                     max_tokens=budget,
-                    seed=1,
+                    seed=sample_seed,
                     min_p=args.min_p,
                 )
             texts, complete = [], []
@@ -149,8 +170,8 @@ def main() -> None:
                 texts.append(text)
                 complete.append(not s.cut and not looped)
             if len(texts) == 1:
-                return [texts[0], complete[0]]
-            return [select_text(texts, complete, "vote", args.min_votes), True]
+                return [texts[0], complete[0], texts, complete]
+            return [select_text(texts, complete, "vote", args.min_votes), True, texts, complete]
 
         # All the blocks of all the articles go to one pool (most articles have one or two blocks); the
         # cache of an article is written when its last block is done
@@ -187,10 +208,7 @@ def main() -> None:
                 if left[j]:
                     continue
                 path, cache, blocks = jobs[j]
-                cache.parent.mkdir(parents=True, exist_ok=True)
-                tmp = cache.with_name(f".{cache.name}.tmp")
-                tmp.write_text(json.dumps(results[j], ensure_ascii=False), encoding="utf-8")
-                tmp.replace(cache)
+                _write_atomic(cache, json.dumps(results[j], ensure_ascii=False))
                 empty = sum(o[0].strip() == NO_RECORDS for o in results[j])
                 print(
                     f"{path.name}: {len(blocks)} blocks ({empty} NO_RECORDS); "

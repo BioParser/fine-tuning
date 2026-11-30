@@ -95,3 +95,19 @@ def test_the_dpo_weights_are_the_gradient_of_the_loss(chosen: float, rejected: f
     value, d_chosen, d_rejected = dpo_weights((chosen, rejected), reference, n, beta, alpha)
     assert value == pytest.approx(float(loss.detach()))
     assert (d_chosen, d_rejected) == pytest.approx((float(pc.grad), float(pr.grad)))
+
+
+@pytest.mark.parametrize(("chosen", "rejected", "nc", "nr"), [(-800.0, -30.0, 2000, 10), (-40.0, -400.0, 50, 500)])
+def test_dpo_weights_length_normalized_matches_autograd(chosen: float, rejected: float, nc: int, nr: int) -> None:
+    torch = pytest.importorskip("torch")
+    ref, beta, alpha, gamma = (-820.0, -25.0), 2.0, 0.5, 0.2
+    pc = torch.tensor(chosen, dtype=torch.float64, requires_grad=True)
+    pr = torch.tensor(rejected, dtype=torch.float64, requires_grad=True)
+    z = (pc - ref[0]) / nc - (pr - ref[1]) / nr - gamma
+    loss = -torch.nn.functional.logsigmoid(beta * z) + alpha * (-pc / nc)
+    loss.backward()
+    value, d_chosen, d_rejected = dpo_weights(
+        (chosen, rejected), ref, nc, beta, alpha, n_rejected=nr, length_norm=True, gamma=gamma
+    )
+    assert value == pytest.approx(float(loss.detach()))
+    assert (d_chosen, d_rejected) == pytest.approx((float(pc.grad), float(pr.grad)))

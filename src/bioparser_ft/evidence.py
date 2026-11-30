@@ -111,9 +111,24 @@ def _words(text: str) -> set[str]:
     return set(_WORD.findall(text.casefold()))
 
 
+_CODE_CELL = re.compile(
+    r"^\s*(?:(?:PC|DF|CV|LD|CA|FA|IC|CF|PCo|NMDS)\s*_?\d+(?:\s*\([^)]*%[^)]*\))?|"
+    r"[A-Za-z]{1,2}_?\d+[A-Za-z]?(?:\s*[-–—/]\s*[A-Za-z]{1,2}_?\d+[A-Za-z]?)?|"
+    r"\d+[A-Za-z]{1,2}\d*[*†‡§]?)\s*$",
+    re.IGNORECASE,
+)
+_STANDALONE_NUMBER = re.compile(r"(?<![A-Za-z_])\d+(?:[.,]\d+)?(?![A-Za-z]{2})")
+
+
 def is_number_cell(text: str) -> bool:
-    """A cell with a number and almost no letters: "40.1 ± 1.2", "12 (3)", "n = 5"."""
-    marks = re.sub(r"\^\S*", "", text)  # Footnote marks ("41.3^a") are not letters of the value
+    """A cell with a number and almost no letters: "40.1 ± 1.2", "12 (3)", "n = 5".
+
+    Excludes morphometric/dental codes ("CM3", "M2-M2", "M1L", "C-M3"), ordination headers
+    ("PC1", "PC 2", "DF1", "CF 1"), chromosome counts ("2n") and voucher/gene IDs ("ND2", "G09248").
+    """
+    marks = re.sub(r"\^\S*", "", text).strip()  # Footnote marks ("41.3^a") are not letters of the value
+    if not marks or _CODE_CELL.fullmatch(marks) or not _STANDALONE_NUMBER.search(marks):
+        return False
     return bool(numbers_in(marks, min_value=0)) and len(_LETTER.findall(marks)) <= MAX_LETTERS_IN_NUMBER_CELL
 
 

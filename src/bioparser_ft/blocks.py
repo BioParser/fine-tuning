@@ -74,17 +74,40 @@ def _table_rows(table: str) -> tuple[str, list[str], str]:
     return table[: starts[0]], rows, table[end:]
 
 
+_HTML_CELL = re.compile(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", re.IGNORECASE | re.DOTALL)
+_HTML_TAG = re.compile(r"<[^>]+>")
+_MAX_HTML_HEADER_ROWS = 4
+
+
+def _html_header_rows(rows: Sequence[str]) -> int:
+    """Number of leading header rows (1.._MAX_HTML_HEADER_ROWS) without numeric data cells."""
+    from .evidence import is_number_cell
+
+    limit = min(_MAX_HTML_HEADER_ROWS, len(rows) - 1)
+    n_head = 0
+    for r in range(limit):
+        cells = [re.sub(r"\s+", " ", _HTML_TAG.sub(" ", c)).strip() for c in _HTML_CELL.findall(rows[r])]
+        if any(is_number_cell(c) for c in cells):
+            break
+        n_head += 1
+    return max(1, n_head)
+
+
 def _split_html_table(table: str, max_chars: int) -> list[str]:
-    """Split an HTML table between its rows. Each part repeats the first row (the column names)."""
+    """Split an HTML table between its rows. Each part repeats its leading header rows."""
     start, rows, end = _table_rows(table)  # start is "<table>" or "<table><tbody>"
     if len(rows) < 2:
         return _split_text(table, max_chars)
-    header = rows[0]
+    n_head = _html_header_rows(rows)
+    header = "".join(rows[:n_head])
     end = end or "</table>"
+    if len(start) + len(header) + len(end) > max_chars // 2:
+        n_head = 1
+        header = rows[0]
     parts: list[str] = []
     current: list[str] = []
     size = len(start) + len(header) + len(end)
-    for row in rows[1:]:
+    for row in rows[n_head:]:
         if current and size + len(row) > max_chars:
             parts.append(start + header + "".join(current) + end)
             current, size = [], len(start) + len(header) + len(end)
@@ -423,6 +446,8 @@ _OWN_STUDY = frozenset({"original study", "this study"})
 _VOCABULARY_EVIDENCE: Mapping[str, re.Pattern[str]] = {
     "male": re.compile(r"\bmales?\b|♂"),
     "female": re.compile(r"\bfemales?\b|♀"),
+    "mixed": re.compile(r"\b(?:both sexes|sexes (?:combined|pooled)|(?:combined|pooled) sexes|mixed)\b"),
+    "unknown": re.compile(r"\bunknown\b"),
     "adult": re.compile(r"\badults?\b"),
     "juvenile": re.compile(r"\bjuveniles?\b|\byoung\b"),
     "subadult": re.compile(r"\bsub-?adults?\b"),

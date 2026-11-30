@@ -83,6 +83,15 @@ def test_a_long_table_is_split_between_rows_and_repeats_the_header() -> None:
         assert block.startswith("<table><tr><td>Taxon</td>") and block.endswith("</table>")
         assert TABLE_WEIGHT * len(block) <= 4_000  # A table counts TABLE_WEIGHT times
     assert sum(b.count("Myotis sp") for b in blocks) == 400  # Each row is in one block
+    # Multi-row header (colspan/sub-header): both header rows repeat in every split chunk
+    multi_head = (
+        "<tr><td rowspan='2'>Taxon</td><td colspan='2'>Forearm (mm)</td></tr>"
+        "<tr><td>Mean</td><td>SD</td></tr>"
+    )
+    multi_rows = "".join(f"<tr><td>Myotis sp{i}</td><td>{30 + i}.5</td><td>1.2</td></tr>" for i in range(300))
+    multi_blocks = split_blocks(f"<table>{multi_head}{multi_rows}</table>", 4_000)
+    assert len(multi_blocks) > 2
+    assert all(b.startswith(f"<table>{multi_head}") for b in multi_blocks)
 
 
 def test_a_long_markdown_table_repeats_the_header() -> None:
@@ -405,6 +414,9 @@ def test_prune_cells_empties_what_the_block_does_not_contain() -> None:
     assert pruned["verbatimLocality"] == "Cave X" and pruned["associatedReferences"] == "Original study"
     assert pruned["references"] == "Doe 2020" and pruned["author"] == row["author"]
     assert prune_cells({"sex": "Female"}, "1 ♀ caught")[1] == []
+    assert prune_cells({"sex": "Mixed"}, "Myotis ater measured 37.4 mm")[1] == ["sex"]
+    assert prune_cells({"sex": "Mixed"}, "Myotis ater (both sexes): 37.4 mm")[1] == []
+    assert prune_cells({"sex": "Unknown"}, "Myotis ater measured 37.4 mm")[1] == ["sex"]
     assert prune_cells({"associatedReferences": "Smith 1999"}, "text", head="as in Smith (1999)")[1] == []
 
 

@@ -183,13 +183,56 @@ def test_negative_variant_keeps_a_row_that_a_kept_sentence_states_again() -> Non
         "39.1",
     )
     assert kept["individualCount"] == ""  # n = 12 was only in the removed table: the target does not have it
-    # Only some values of the row in the sentence, or no name of its taxon: the row goes
-    for other in (
-        " Note: the mean was 37.42 in the second sample.",
-        " Note: 37.42 ± 0.83 (36.5–39.1) was measured.",
-    ):
-        out = negative_variant(block(PROSE + other + "\n\n" + TABLE))
-        assert isinstance(out, Block) and out.rows == ()
+    # Only some values of the row in the sentence without units/±: empty; with ± measurements: rejected!
+    out = negative_variant(block(PROSE + " Note: the mean was 37.42 in the second sample.\n\n" + TABLE))
+    assert isinstance(out, Block) and out.rows == ()
+    leaked = negative_variant(block(PROSE + " Note: 37.42 ± 0.83 (36.5–39.1) was measured.\n\n" + TABLE))
+    assert leaked == "remaining text still contains measurements"
+    leaked_unit = negative_variant(block(PROSE + " Forearm measured 37.42 mm in males.\n\n" + TABLE))
+    assert leaked_unit == "remaining text still contains measurements"
+
+
+def test_negative_table_table_permute_trinomial_and_caps() -> None:
+    from bioparser_ft.augment import is_non_measurement_table, table_permute_variant
+
+    # Hard-negative non-measurement table classifier
+    pca_block = "Table 2. PCA loadings and eigenvalues.\n\n<table><tr><td>Trait</td><td>PC1</td><td>p-value</td></tr><tr><td>X</td><td>0.45</td><td>0.01</td></tr></table>"
+    meas_block = "Table 1. Forearm length (mm).\n\n<table><tr><td>Species</td><td>FA (mm)</td></tr><tr><td>M. ater</td><td>37.4 ± 0.8</td></tr></table>"
+    assert is_non_measurement_table(pca_block)
+    assert not is_non_measurement_table(meas_block)
+
+    # HTML row permutation preserves targets and changes row order
+    multi_table = (
+        "<table><tr><td>Species</td><td>FA</td></tr>"
+        "<tr><td>M. ater</td><td>37.42 ± 0.83 (36.5–39.1), n = 12</td></tr>"
+        "<tr><td>M. nigra</td><td>40.10 ± 0.50 (39.0–41.0), n = 8</td></tr>"
+        "<tr><td>M. alba</td><td>35.20 ± 0.40 (34.0–36.0), n = 5</td></tr></table>"
+    )
+    perm = table_permute_variant(block(PROSE + "\n\n" + multi_table), random.Random(3))
+    assert isinstance(perm, Block) and perm.text != PROSE + "\n\n" + multi_table
+    assert perm.rows == (ROW,)
+
+    # Trinomial + sp. nov. support in taxon_variant
+    tri_row = {**ROW, "verbatimScientificName": "Myotis ater ater sp. nov."}
+    tri_text = PROSE.replace("Myotis ater", "Myotis ater ater").replace("M. ater", "M. ater ater") + "\n\n" + TABLE.replace("M. ater", "M. ater ater")
+    tri_out = taxon_variant(block(tri_text, (tri_row,)), POOL, {"Myotis"}, random.Random(0))
+    assert isinstance(tri_out, Block)
+    assert tri_out.rows[0]["verbatimScientificName"].endswith(" sp. nov.")
+    assert len(tri_out.rows[0]["verbatimScientificName"].removesuffix(" sp. nov.").split()) == 3
+
+    # Percentage values are not scaled past bounds
+    pct_row = {**ROW, "verbatimTraitUnit": "%", "verbatimTraitValue": "95.5", "measurementValue_min": "", "measurementValue_max": "", "dispersion": "", "statisticalMethod": ""}
+    assert value_variant(block(PROSE + " 95.5 %, n = 12.", (pct_row,)), random.Random(0)) == "no decimal value in the rows"
+
+    # Per-article cap in _select prevents one article from monopolizing variants
+    cands = {
+        "cut": [
+            *[Variant(f"big{i}", "big", "cut", Block("big", 1, 1, "t", "", (ROW,))) for i in range(10)],
+            *[Variant(f"a{i}", f"a{i}", "cut", Block(f"a{i}", 1, 1, "t", "", (ROW,))) for i in range(8)],
+        ]
+    }
+    chosen = _select(cands, 10, "s", max_per_article=2)
+    assert sum(v.block.article_id == "big" for v in chosen) == 2
 
 
 def test_negative_variant_drops_blocks_with_other_tables_or_little_text() -> None:

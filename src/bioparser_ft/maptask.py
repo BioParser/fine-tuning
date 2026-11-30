@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -425,16 +426,32 @@ def result_records(mapping: TableMapping, table: Table) -> list[dict[str, Any]]:
 _QUALIFIERS = frozenset({"cf.", "aff.", "sp.", "spp.", "ssp.", "nov.", "nr."})
 _ABBREVIATED_WORD = re.compile(r"[A-Z][a-z]?\.|[a-z]\.")  # "M." "Ch." (a genus), "p." (a species)
 NEW_NAME = re.compile(
-    r"\s+(?:sp\.?\s*nov\.?|n\.\s*sp\.?|sp\.\s*n\.)$", re.IGNORECASE
+    r"\s+(?:sp\.?\s*nov\.?|n\.\s*sp\.?|sp\.\s*n\.?)$", re.IGNORECASE
 )  # "sp. nov." after a new name
+_DOMINANCE_RATIO = 3  # Dominant candidate ratio in article text when disambiguating synonyms
 
 
-def accepted_name(verbatim: str, text: str) -> str:
+def _pick_candidate(counts: Counter[str], hint_word: str = "") -> str:
+    if not counts:
+        return ""
+    if len(counts) == 1:
+        return next(iter(counts))
+    if hint_word and hint_word in counts:
+        return hint_word
+    (first, n1), (_, n2) = counts.most_common(2)
+    if n1 >= _DOMINANCE_RATIO * n2:
+        return first
+    return ""
+
+
+def accepted_name(verbatim: str, text: str, *, hint: str = "") -> str:
     """scientificName for a verbatim name: each abbreviated word in full ("M. ater" -> "Myotis ater").
-    The full words come from the text of the article. The result is "" if the text has no full form
-    of a word, or more than one. A new name loses "sp. nov.", but the other words of open nomenclature
-    stay ("cf.")."""
+    The full words come from the text of the article. When multiple full words match (e.g., an
+    historical synonym mentioned once in synonymy), `hint` (e.g. the model's pre-replacement full
+    name) or a >=3x frequency dominance in `text` disambiguates; true ties still return "". A new
+    name loses "sp. nov.", while other open-nomenclature qualifiers ("cf.") stay."""
     words = verbatim.split()
+    hint_words = NEW_NAME.sub("", " ".join(hint.split())).split() if hint else []
     out = list(words)
     for i, word in enumerate(words):
         if not _ABBREVIATED_WORD.fullmatch(word):
@@ -442,21 +459,31 @@ def accepted_name(verbatim: str, text: str) -> str:
         stem = re.escape(word[:-1])
         after = next((w for w in words[i + 1 :] if w.casefold() not in _QUALIFIERS), "")
         skip = r"(?:(?:cf|aff)\.\s+)?"
-        found: set[str] = set()
+        found: Counter[str] = Counter()
         if after and not _ABBREVIATED_WORD.fullmatch(after):
-            found = {m.group(1) for m in re.finditer(rf"\b({stem}[a-z]+)\s+{skip}{re.escape(after)}\b", text)}
+            found = Counter(
+                m.group(1) for m in re.finditer(rf"\b({stem}[a-z]+)\s+{skip}{re.escape(after)}\b", text)
+            )
         if not found and after:  # The next word is abbreviated too ("Ch. p. hilgerti"), or not in the text
-            found = {
+            found = Counter(
                 m.group(1)
                 for m in re.finditer(
                     rf"\b({stem}[a-z]+)\s+{skip}{re.escape(after.rstrip('.'))}[a-z]*\b", text
                 )
-            }
+            )
         if not found and i > 0:  # A species after its genus: "Chlorocebus p." -> "Chlorocebus pygerythrus"
-            found = {m.group(1) for m in re.finditer(rf"\b{re.escape(out[i - 1])}\s+({stem}[a-z]+)\b", text)}
-        if len(found) != 1:
+            found = Counter(
+                m.group(1) for m in re.finditer(rf"\b{re.escape(out[i - 1])}\s+({stem}[a-z]+)\b", text)
+            )
+        hint_word = (
+            hint_words[i]
+            if i < len(hint_words) and not _ABBREVIATED_WORD.fullmatch(hint_words[i])
+            else ""
+        )
+        chosen = _pick_candidate(found, hint_word)
+        if not chosen:
             return ""
-        out[i] = found.pop()
+        out[i] = chosen
     return NEW_NAME.sub("", " ".join(out))
 
 
@@ -500,6 +527,14 @@ def _label_pattern(label: str) -> str:
     return "".join(out)
 
 
+_PAREN_NAME_BEFORE = re.compile(r"([A-Za-z][A-Za-z\- ]{2,80}?)\s*$")
+_LIST_DELIM_BEFORE = re.compile(r"(?:^|[;\n.(]\s*|,\s+)$")
+
+
+def _word_boundary_before(text: str, pos: int) -> bool:
+    return pos == 0 or not (text[pos - 1].isascii() and text[pos - 1].isalnum())
+
+
 def defined_trait_name(label: str, text: str) -> str:
     """traitName for a verbatim trait name: the name that the article defines for the label.
 
@@ -512,18 +547,38 @@ def defined_trait_name(label: str, text: str) -> str:
         return ""
     lab = _label_pattern(label)
     candidates: list[tuple[int, int, str]] = []  # (rank, position, name)
-    patterns = (
-        (0, rf"(?<![A-Za-z0-9]){lab}\s*[=:]\s*([A-Za-z][^;.\n(),]*)"),
-        (0, rf"(?:^|[;\n.(]\s*|,\s+)(?<![A-Za-z0-9]){lab}\s*(?:–|—|-|,)\s*([A-Za-z][^;.\n(),]*)"),
-        (1, rf"(?<![A-Za-z0-9]){lab}\s*\(\s*([a-z][^)]{{2,60}})\)"),
-        (1, rf"([A-Za-z][A-Za-z\- ]{{2,80}}?)\s*\(\s*{lab}\s*\)"),
-    )
-    for rank, pattern in patterns:
-        for match in re.finditer(pattern, text):
+    if re.search(lab, text):
+        # Start each regex with a literal prefix (no leading lookbehind) so CPython's re engine
+        # uses fast C-level prefix scanning on multi-MB compilation articles.
+        for rank, pattern in (
+            (0, rf"{lab}\s*[=:]\s*([A-Za-z][^;.\n(),]*)"),
+            (1, rf"{lab}\s*\(\s*([a-z][^)]{{2,60}})\)"),
+        ):
+            for match in re.finditer(pattern, text):
+                if not _word_boundary_before(text, match.start()):
+                    continue
+                name = _trim_name(match.group(1))
+                if name and not is_abbreviation(name.split()[0]):
+                    measured = 0 if _MEASUREMENT_WORD.search(name) else 2
+                    candidates.append((rank + measured, match.start(), name))
+        for match in re.finditer(rf"{lab}\s*(?:–|—|-|,)\s*([A-Za-z][^;.\n(),]*)", text):
+            if not _word_boundary_before(text, match.start()):
+                continue
+            prefix = text[max(0, match.start() - 8) : match.start()]
+            if not (match.start() == 0 or _LIST_DELIM_BEFORE.search(prefix)):
+                continue
             name = _trim_name(match.group(1))
             if name and not is_abbreviation(name.split()[0]):
                 measured = 0 if _MEASUREMENT_WORD.search(name) else 2
-                candidates.append((rank + measured, match.start(), name))
+                candidates.append((0 + measured, match.start(), name))
+        for match in re.finditer(rf"\(\s*{lab}\s*\)", text):
+            lo = max(0, match.start() - 85)
+            prefix = text[lo : match.start()]
+            if pm := _PAREN_NAME_BEFORE.search(prefix):
+                name = _trim_name(pm.group(1))
+                if name and not is_abbreviation(name.split()[0]):
+                    measured = 0 if _MEASUREMENT_WORD.search(name) else 2
+                    candidates.append((1 + measured, lo + pm.start(), name))
     if candidates:
         return min(candidates)[2]
     if not is_abbreviation(label.split()[0]) and re.search(r"[a-z]{3}", label):
@@ -543,42 +598,53 @@ def article_text(doc: Document) -> str:
 _GLUED_ABBREVIATION = re.compile(r"^([A-Z][a-z]{0,2}\.)(?=[a-z])")  # "V.foramena", "Ch.pygerythrus"
 
 
-def derive_fields(items: Sequence[dict[str, Any]], text: str) -> None:
+def derive_fields(
+    items: Sequence[dict[str, Any]],
+    text: str,
+    *,
+    hints: Mapping[int, str] | None = None,
+) -> None:
     """Add scientificName (accepted_name), its taxonRank, and traitName (defined_trait_name) to the
-    records that do not have them. text: article_text of the document."""
-    names: dict[str, str] = {}
+    records that do not have them. text: article_text of the document. hints: optional mapping of
+    item index -> pre-replacement full taxon name for disambiguating abbreviated genera."""
+    names: dict[tuple[str, str], str] = {}
     traits: dict[str, str] = {}
-    for item in items:
+    for i, item in enumerate(items):
         verbatim = item["record"].get("verbatimScientificName", "")
-        if verbatim and verbatim not in names:
+        hint = (hints or {}).get(i, "")
+        key = (verbatim, hint)
+        if verbatim and key not in names:
             # "V.foramena" as the table writes it: the words of the name are "V." and "foramena"
-            names[verbatim] = accepted_name(_GLUED_ABBREVIATION.sub(r"\1 ", verbatim), text)
+            names[key] = accepted_name(_GLUED_ABBREVIATION.sub(r"\1 ", verbatim), text, hint=hint)
     # A second pass: the abbreviated words at the start of a resolved name ("Ch. p." of "Ch. p.
     # hilgerti") have the same full words in the other names of the article ("Ch. p. pygerythrus")
     prefixes: dict[tuple[str, ...], set[tuple[str, ...]]] = {}
-    for verbatim, name in names.items():
+    for (verbatim, _), name in names.items():
         words, full = verbatim.split(), name.split()
         k = 0
         while k < min(len(words), len(full)) and _ABBREVIATED_WORD.fullmatch(words[k]):
             k += 1
             prefixes.setdefault(tuple(words[:k]), set()).add(tuple(full[:k]))
-    for verbatim, name in names.items():
+    for key, name in list(names.items()):
+        verbatim, hint = key
         words = verbatim.split()
         for k in range(len(words), 0, -1):
             known = prefixes.get(tuple(words[:k]), set())
             if not name and len(known) == 1:
                 rest = " ".join([*next(iter(known)), *words[k:]])
-                names[verbatim] = (
+                names[key] = (
                     rest
                     if not any(_ABBREVIATED_WORD.fullmatch(w) for w in words[k:])
-                    else accepted_name(rest, text)
+                    else accepted_name(rest, text, hint=hint)
                 )
                 break
-    for item in items:
+    for i, item in enumerate(items):
         record = item["record"]
         verbatim = record.get("verbatimScientificName", "")
-        if verbatim and not record.get("scientificName") and names.get(verbatim):
-            record["scientificName"] = NEW_NAME.sub("", names[verbatim])
+        hint = (hints or {}).get(i, "")
+        resolved = names.get((verbatim, hint), "")
+        if verbatim and not record.get("scientificName") and resolved:
+            record["scientificName"] = NEW_NAME.sub("", resolved)
             record["taxonRank"] = infer_taxon_rank(record["scientificName"])
         label = record.get("verbatimTraitName", "")
         if label and not record.get("traitName"):

@@ -465,7 +465,8 @@ def main(argv: Sequence[str] | None = None) -> None:
                 if ex["id"] not in traits_of_block:
                     raise SystemExit(f"{ex['id']}: no step-1 example before it in {args.dataset}")
                 messages = with_traits(messages, traits_of_block[ex["id"]])
-            gen = generate_from_messages(model, processor, messages, **kw)
+            step_kw = kw | {"decision_threshold": None} if ex.get("task") == "traits" else kw
+            gen = generate_from_messages(model, processor, messages, **step_kw)
             if ex.get("task") == "traits":
                 traits_of_block[ex["id"].removesuffix(":traits")] = gen.text
             row = {"id": ex["id"], "output": gen.text} | {k: v for k, v in asdict(gen).items() if k != "text"}
@@ -513,18 +514,41 @@ def _free_gpu_memory() -> None:
         torch.cuda.empty_cache()
 
 
+def adapter_fingerprint(model_path: str | Path) -> str | None:
+    """Short SHA-256 of the local adapter/model weights file if present, else None."""
+    folder = Path(model_path)
+    for filename in ("adapter_model.safetensors", "adapter_model.bin", "model.safetensors"):
+        path = folder / filename
+        if path.is_file():
+            digest = hashlib.sha256()
+            with path.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    digest.update(chunk)
+            return digest.hexdigest()[:16]
+    return None
+
+
 def extract_cache_key(
-    model_path: str | Path, threshold: float | None, *, max_new_tokens: int, max_seq_length: int
+    model_path: str | Path,
+    threshold: float | None,
+    *,
+    max_new_tokens: int,
+    max_seq_length: int,
+    extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The settings of the outputs of one adapter in the cache of bioparser-extract: the prompt
-    version, the settings of the training (prompt_settings), the generation limits and the decision
-    threshold. scripts/vllm_extract.py writes outputs of another engine with the same key."""
+    version, the settings of the training (prompt_settings), the generation limits, the decision
+    threshold, the adapter weights fingerprint (when local weights exist), and optional decoding
+    extras (e.g. vLLM engine/sampling params)."""
+    fingerprint = adapter_fingerprint(model_path)
     return {
         "prompt_version": PROMPT_VERSION,
         **prompt_settings(model_path),
         "max_new_tokens": max_new_tokens,
         "max_seq_length": max_seq_length,
         **({"decision_threshold": threshold} if threshold is not None else {}),
+        **({"weights_sha256": fingerprint} if fingerprint is not None else {}),
+        **(dict(extra) if extra else {}),
     }
 
 
@@ -618,8 +642,14 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
         "the digest of the article text and the settings), and use them again: an adapter with the "
         "outputs of all the articles does not load. Two processes can share the folder",
     )
+    ap.add_argument(
+        "--expand-samples",
+        action="store_true",
+        help="when cache entries contain raw multi-sample outputs (from scripts/vllm_extract.py --samples), "
+        "expand them into separate runs for article-level with_taxon_keys voting (recommended for single-model deployment)",
+    )
     args = ap.parse_args(argv)
-    if not 1 <= args.min_votes <= len(args.models):
+    if not args.expand_samples and not 1 <= args.min_votes <= len(args.models):
         ap.error(f"--min-votes must be 1 to {len(args.models)}")
     for option, values in (("--models", args.models), ("--articles", args.articles)):
         paths = [Path(v).resolve() for v in values]
@@ -668,21 +698,35 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
             del model, processor
             _free_gpu_memory()
         for path in args.articles:
-            texts = [text for text, _ in outputs[path]]
-            result = block_outputs_to_ets_records(texts, [complete for _, complete in outputs[path]])
-            runs[path].append([dict(r) for r in result.records])
-            print(
-                f"{model_path} {path.name}: {len(texts)} blocks, {len(result.records)} records",
-                file=sys.stderr,
-            )
+            entries = outputs[path]
+            if args.expand_samples and entries and all(len(e) >= 4 for e in entries):
+                width = max(len(e[2]) for e in entries)
+                for sample_idx in range(width):
+                    s_texts = [e[2][0] if len(e[2]) == 1 else e[2][sample_idx] for e in entries]
+                    s_comps = [e[3][0] if len(e[3]) == 1 else e[3][sample_idx] for e in entries]
+                    result = block_outputs_to_ets_records(s_texts, s_comps)
+                    runs[path].append([dict(r) for r in result.records])
+                print(
+                    f"{model_path} {path.name}: {len(entries)} blocks x {width} samples (article-level vote)",
+                    file=sys.stderr,
+                )
+            else:
+                texts = [entry[0] for entry in entries]
+                result = block_outputs_to_ets_records(texts, [entry[1] for entry in entries])
+                runs[path].append([dict(r) for r in result.records])
+                print(
+                    f"{model_path} {path.name}: {len(texts)} blocks, {len(result.records)} records",
+                    file=sys.stderr,
+                )
     args.out_dir.mkdir(parents=True, exist_ok=True)
     lines = []
     for path in args.articles:
         doc = load_document(path, key=path.stem)
+        eff_min_votes = min(args.min_votes, max(1, len(runs[path])))
         items = article_items(
             doc,
             runs[path],
-            args.min_votes,
+            eff_min_votes,
             pool=args.pool_specimens,
             table_taxa=args.table_taxa,
             context=args.context_fields,

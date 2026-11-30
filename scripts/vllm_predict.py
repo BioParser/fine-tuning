@@ -84,6 +84,17 @@ def main() -> None:
         "(decision.choose_threshold); a test block is NO_RECORDS if its P(no) is above the threshold, "
         'else its answer starts with the token "ref" (decision.records_start_tokens)',
     )
+    ap.add_argument(
+        "--skip-augment",
+        action="store_true",
+        help="skip augmented rows (row.get('augment')) when predicting on a train.jsonl for RFT/SimPO rollouts",
+    )
+    ap.add_argument(
+        "--seed-offset",
+        type=int,
+        default=0,
+        help="added to per-block sampling seed (useful for drawing extra independent RFT rollouts)",
+    )
     args = ap.parse_args()
     if args.prefix and args.calibrate_on is not None:
         ap.error("--prefix and --calibrate-on do not go together (the calibrated decision sets the start)")
@@ -102,7 +113,9 @@ def main() -> None:
         name = args.name or args.adapter.resolve().parent.name
         server.load_adapter(name, args.adapter)
     with args.dataset.open(encoding="utf-8") as fh:
-        rows = [json.loads(line) for line in fh]
+        rows = [json.loads(line) for line in fh if line.strip()]
+    if args.skip_augment:
+        rows = [r for r in rows if not r.get("augment")]
     prompts = [
         tok(render_prompt(processor, r["messages"]) + args.prefix, add_special_tokens=False)["input_ids"]
         for r in rows
@@ -143,7 +156,7 @@ def main() -> None:
                     args.samples,
                     temperature=args.temperature,
                     max_tokens=budget,
-                    seed=1 + i,
+                    seed=1 + i + args.seed_offset,
                     min_p=args.min_p,
                     logit_bias=bias,
                 )

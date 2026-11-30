@@ -30,6 +30,7 @@ import importlib.metadata
 import json
 import os
 import re
+import shutil
 import sys
 import tomllib
 from collections import Counter
@@ -60,6 +61,10 @@ LORA_TARGET_MODULES: tuple[str, ...] = (
         "q_proj", "k_proj", "v_proj", "o_proj",  # Full attention (6 of 24 layers)
         "in_proj_qkv", "in_proj_z", "out_proj",  # Gated DeltaNet (18 of 24 layers)
         "gate_proj", "up_proj", "down_proj",     # MLP (all the layers)
+        )
+LORA_TARGET_MODULES_FULL_DELTANET: tuple[str, ...] = (
+        *LORA_TARGET_MODULES,
+        "in_proj_a", "in_proj_b",                # Gated DeltaNet decay (alpha) & write (beta) gates
         )
 # fmt: on
 
@@ -98,16 +103,28 @@ class TrainConfig:
     lora_r: int = 16
     lora_alpha: int = 16  # The scale alpha / r is 1
     lora_dropout: float = 0.0  # 0 enables the fast LoRA kernels of Unsloth
+    use_rslora: bool = False  # Rank-stabilized LoRA scaling (alpha / sqrt(r))
     target_modules: tuple[str, ...] = LORA_TARGET_MODULES
 
     # Training
     epochs: float = 3.0
     learning_rate: float = 2e-4
+    lr_scheduler_type: str = "linear"
     batch_size: int = 1  # Use grad_accum for the effective batch
     grad_accum: int = 8
     warmup_fraction: float = 0.05
     weight_decay: float = 0.01
     seed: int = 3407
+    # Modern SFT v2 options (losses.py & soup.py; defaults preserve legacy behavior)
+    loss_type: str = "nll"  # "nll" or "dft" (Dynamic Fine-Tuning, arXiv:2508.05629)
+    length_alpha: float = 1.0  # 1.0 = token average; 0.5 = sqrt length balancing
+    boilerplate_weight: float = 1.0  # < 1.0 down-weights key=/TAB syntax boilerplate
+    salient_weight: float = 1.0  # > 1.0 up-weights digits & EOS
+    decision_boost: float = 1.0  # > 1.0 up-weights first answer (decision) token
+    loraplus_lr_ratio: float = 1.0  # > 1.0 applies LoRA+ differential LR (lr * ratio) on lora_B
+    neftune_noise_alpha: float = 0.0  # > 0 enables NEFTune embedding noise (e.g. 5.0)
+    packing: bool = False  # Sequence packing in SFTConfig
+    swa_last: int = 0  # >= 2 saves last N epoch checkpoints & builds exact Delta-SVD SWA adapter
     # The weight of the loss on the first answer token, the decision between records and NO_RECORDS
     # (decision.py). 0: only the SFT loss (the runs before 2026-11-25).
     decision_weight: float = 0.0
@@ -134,6 +151,14 @@ class TrainConfig:
             raise ValueError("early_stopping_patience and early_stopping_threshold must be 0 or more")
         if self.decision_weight < 0:
             raise ValueError(f"decision_weight must be 0 or more, not {self.decision_weight}")
+        if self.loss_type not in ("nll", "dft"):
+            raise ValueError(f"loss_type must be 'nll' or 'dft', not {self.loss_type!r}")
+        if not 0.0 <= self.length_alpha <= 1.0:
+            raise ValueError(f"length_alpha must be in [0, 1], not {self.length_alpha}")
+        if self.loraplus_lr_ratio <= 0:
+            raise ValueError(f"loraplus_lr_ratio must be positive, not {self.loraplus_lr_ratio}")
+        if self.neftune_noise_alpha < 0 or self.swa_last < 0:
+            raise ValueError("neftune_noise_alpha and swa_last must be 0 or more")
 
 
 # A profile value has the type of the default of its TrainConfig field. These fields have the
@@ -305,6 +330,7 @@ def load_model(cfg: TrainConfig) -> tuple[Any, Any]:
         r=cfg.lora_r,
         lora_alpha=cfg.lora_alpha,
         lora_dropout=cfg.lora_dropout,
+        use_rslora=cfg.use_rslora,
         bias="none",
         target_modules=list(cfg.target_modules),
         finetune_vision_layers=False,  # A text task: the vision layers do not change
@@ -337,11 +363,19 @@ def build_trainer(
     # pass if find_unused_parameters is on. Unsloth turns it on, but all the LoRA weights get a
     # gradient (DDP warns that it found none without one), so the search only costs time.
     extra = ({"ddp_find_unused_parameters": False} if cfg.num_gpus > 1 else {}) | cfg.extra
+    use_weighted_loss = (
+        cfg.length_alpha != 1.0
+        or cfg.boilerplate_weight != 1.0
+        or cfg.salient_weight != 1.0
+        or cfg.decision_boost != 1.0
+    )
     args = SFTConfig(
         output_dir=str(cfg.output_dir / "checkpoints"),
         dataset_text_field="text",
         max_length=cfg.max_seq_length,  # The default of TRL is 1024, and TRL cuts longer texts without a warning
-        packing=False,
+        packing=cfg.packing,
+        loss_type=cfg.loss_type,
+        neftune_noise_alpha=cfg.neftune_noise_alpha if cfg.neftune_noise_alpha > 0 else None,
         dataset_num_proc=1,
         per_device_train_batch_size=cfg.batch_size,
         per_device_eval_batch_size=1,
@@ -352,13 +386,13 @@ def build_trainer(
         # transformers 5 reads a value below 1 as a fraction of the optimizer steps. The Trainer knows the
         # real number of steps, also when more than one GPU gives the examples of one step.
         warmup_steps=cfg.warmup_fraction,
-        lr_scheduler_type="linear",
+        lr_scheduler_type=cfg.lr_scheduler_type,
         weight_decay=cfg.weight_decay,
         optim="adamw_8bit",
         logging_steps=1,
         eval_strategy="epoch" if has_eval else "no",
         save_strategy="epoch",
-        save_total_limit=2,
+        save_total_limit=max(2, cfg.swa_last),
         load_best_model_at_end=has_eval,
         metric_for_best_model="eval_loss" if has_eval else None,
         greater_is_better=False if has_eval else None,
@@ -376,6 +410,26 @@ def build_trainer(
     # The loss is only on the target (the mapping). Without this, the prompt tokens (the table) give
     # most of the loss.
     trainer = train_on_responses_only(trainer, instruction_part=INSTRUCTION_PART, response_part=RESPONSE_PART)
+    if use_weighted_loss:
+        from .losses import SftLossConfig, attach_weighted_sft_loss
+
+        lcfg = SftLossConfig(
+            dft=cfg.loss_type == "dft",
+            length_alpha=cfg.length_alpha,
+            boilerplate_weight=cfg.boilerplate_weight,
+            salient_weight=cfg.salient_weight,
+            decision_boost=cfg.decision_boost,
+        )
+        attach_weighted_sft_loss(trainer, text_tokenizer(processor), lcfg)
+        _info(
+            f"weighted fused SFT loss: dft={lcfg.dft}, length_alpha={lcfg.length_alpha}, "
+            f"boilerplate={lcfg.boilerplate_weight}, salient={lcfg.salient_weight}, decision_boost={lcfg.decision_boost}"
+        )
+    if cfg.loraplus_lr_ratio != 1.0:
+        from .losses import attach_loraplus_optimizer
+
+        attach_loraplus_optimizer(trainer, lr_ratio=cfg.loraplus_lr_ratio)
+        _info(f"LoRA+ optimizer enabled: lora_B lr_ratio={cfg.loraplus_lr_ratio}x")
     if cfg.decision_weight > 0:
         from .decision import add_decision_loss
 
@@ -530,6 +584,40 @@ def save_artifacts(
     (adapter_dir / "bioparser_ft.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     print(f"adapter saved to {adapter_dir}")
 
+    if cfg.swa_last >= 2:
+        ckpt_root = cfg.output_dir / "checkpoints"
+        if ckpt_root.is_dir():
+            numbered: list[tuple[int, Path]] = []
+            for p in ckpt_root.iterdir():
+                if (
+                    p.is_dir()
+                    and (m := re.fullmatch(r"checkpoint-(\d+)", p.name))
+                    and (p / "adapter_model.safetensors").is_file()
+                ):
+                    numbered.append((int(m[1]), p))
+            selected = [path for _, path in sorted(numbered)][-cfg.swa_last :]
+            if len(selected) >= 2:
+                from .soup import merge_lora_adapters
+
+                swa_dir = cfg.output_dir / "lora_adapter_swa"
+                swa_report = merge_lora_adapters(selected, swa_dir, method="svd")
+                # Copy tokenizer files and bioparser_ft.json from adapter_dir (checkpoints lack metadata)
+                for item in adapter_dir.iterdir():
+                    if item.is_file() and item.name not in (
+                        "adapter_model.safetensors",
+                        "adapter_config.json",
+                        "bioparser_ft.json",
+                    ):
+                        shutil.copy2(item, swa_dir / item.name)
+                swa_meta = {**meta, "soup": swa_report}
+                (swa_dir / "bioparser_ft.json").write_text(
+                    json.dumps(swa_meta, indent=2, ensure_ascii=False), encoding="utf-8"
+                )
+                print(
+                    f"SWA adapter saved to {swa_dir} ({len(selected)} checkpoints, "
+                    f"mean SVD energy {swa_report['mean_svd_energy_retained']:.4f})"
+                )
+
     if cfg.merge_16bit:  # Weights without an adapter, for vLLM or transformers
         merged = cfg.output_dir / "merged_16bit"
         model.save_pretrained_merged(str(merged), processor, save_method="merged_16bit")
@@ -583,8 +671,35 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     ap.add_argument("--lora-r", type=int, default=d.lora_r)
     ap.add_argument("--lora-alpha", type=int, default=d.lora_alpha)
+    ap.add_argument(
+        "--use-rslora",
+        action=argparse.BooleanOptionalAction,
+        default=d.use_rslora,
+        help="use rank-stabilized LoRA scaling (alpha / sqrt(r))",
+    )
+    ap.add_argument(
+        "--full-deltanet",
+        action="store_true",
+        default=False,
+        help="also adapt Gated DeltaNet in_proj_a (decay) and in_proj_b (write) gates",
+    )
     ap.add_argument("--epochs", type=float, default=d.epochs)
     ap.add_argument("--learning-rate", type=float, default=d.learning_rate)
+    ap.add_argument("--lr-scheduler-type", default=d.lr_scheduler_type)
+    ap.add_argument("--loss-type", choices=("nll", "dft"), default=d.loss_type)
+    ap.add_argument("--length-alpha", type=float, default=d.length_alpha)
+    ap.add_argument("--boilerplate-weight", type=float, default=d.boilerplate_weight)
+    ap.add_argument("--salient-weight", type=float, default=d.salient_weight)
+    ap.add_argument("--decision-boost", type=float, default=d.decision_boost)
+    ap.add_argument("--loraplus-lr-ratio", type=float, default=d.loraplus_lr_ratio)
+    ap.add_argument("--neftune-noise-alpha", type=float, default=d.neftune_noise_alpha)
+    ap.add_argument("--packing", action=argparse.BooleanOptionalAction, default=d.packing)
+    ap.add_argument(
+        "--swa-last",
+        type=int,
+        default=d.swa_last,
+        help="save last N epoch checkpoints and merge into lora_adapter_swa via exact Delta-SVD (0 disables)",
+    )
     ap.add_argument(
         "--decision-weight",
         type=float,
@@ -671,8 +786,20 @@ def main(argv: Sequence[str] | None = None) -> None:
             load_in_4bit=a.load_in_4bit,
             lora_r=a.lora_r,
             lora_alpha=a.lora_alpha,
+            use_rslora=a.use_rslora,
+            target_modules=LORA_TARGET_MODULES_FULL_DELTANET if a.full_deltanet else d.target_modules,
             epochs=a.epochs,
             learning_rate=a.learning_rate,
+            lr_scheduler_type=a.lr_scheduler_type,
+            loss_type=a.loss_type,
+            length_alpha=a.length_alpha,
+            boilerplate_weight=a.boilerplate_weight,
+            salient_weight=a.salient_weight,
+            decision_boost=a.decision_boost,
+            loraplus_lr_ratio=a.loraplus_lr_ratio,
+            neftune_noise_alpha=a.neftune_noise_alpha,
+            packing=a.packing,
+            swa_last=a.swa_last,
             grad_accum=a.grad_accum,
             seed=a.seed,
             decision_weight=a.decision_weight,

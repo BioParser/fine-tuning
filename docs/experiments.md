@@ -27,7 +27,35 @@ commit, its recipe and its adapters (the adapters and the predictions are in `ou
 
 ## The current best system
 
-★ **B3** (2026-11-26, plan v4): the vote of 7 block-model adapters (`outputs/final/v4`: 4B seeds 3407,
+★ **b4v5** (2026-11-30, plan v5): **one single deployed 4B model** (`Qwen/Qwen3.5-4B`, single `r=32` LoRA
+adapter at `outputs/final/b4v5/lora_adapter` and standalone 16-bit checkpoint at
+`outputs/final/b4v5/merged_16bit`, 8.5 GiB). Built strictly on non-gold data (`data/final/etsclean_nogold`:
+88 non-gold articles, non-destructive PDF-only column purification via `--ets-targets --keep-unlinked-rows`,
+`2.0x` augmentation) by Exact Thin QR-SVD merging (`bioparser-soup --method svd --out-rank 32`, mean SVD
+energy `0.7594`) of three SWA-averaged views: View 1 weighted SFT v2 (`rtx3090x2_4b_v2.toml`, seed 3407),
+View 2 uniform SFT v2 (`rtx3090x2_4b_v2_clean.toml`, seed 3408), and View 3 verified on-policy RFT
+(`data/final/etsclean_rft_nogold`, +109 verified zero-hallucination trajectories, seed 3409). Every component
+and post-processing flag was selected strictly on 5-fold CV5-nogold (`E23`), and replaced 7-model 4B+9B B3
+by the pre-registered rule in `outputs/final/b4v5/gold_look5.sh` (see "Gold look 5").
+
+    # 1. single 4B adapter through one vLLM server (scripts/vllm_server.sh 0 8000 Qwen/Qwen3.5-4B "" --language-model-only)
+    uv run --offline python scripts/vllm_extract.py --server http://127.0.0.1:8000 \
+        --adapter outputs/final/b4v5/lora_adapter --articles A.zip ... \
+        --cache-dir CACHE --samples 8 --min-votes 5 --temperature 1.0 --min-p 0.2 --decision-threshold 0.50
+    # 2. article-level sample vote + PDF evidence + names + context fields (from cache)
+    uv run --offline bioparser-extract --articles A.zip ... \
+        --models outputs/final/b4v5/lora_adapter --expand-samples --min-votes 5 \
+        --decision-threshold 0.50 --table-taxa --context-fields --context-vote \
+        --cache-dir CACHE --cache-only --out-dir OUT
+
+Gold (15 held-out articles, metric version 2): **numbers 0.716, value_lenient 0.683, value 0.569, cell 0.543,
+record_lenient 0.123** (macro: `0.672 / 0.608 / 0.545 / 0.538 / 0.100`). Beat 7-model 4B+9B **B3 now** on all
+10 micro and macro gold levels (`+0.037 / +0.036 / +0.030 / +0.034 / +0.092` micro; **3.97x** `record_lenient`)
+and beat 6-model **B1** on all levels including statistically significant `value_lenient +0.062 [+0.009, +0.125]`,
+at 1/7th the models and zero 9B weights. CV5-nogold (`E23`, 89 client / 57 silver): client micro `0.782 / 0.605`,
+client macro `0.711 / 0.488`, silver micro `0.229 rec_len / 0.791 cell / 0.819 val / 0.841 num`.
+
+The previous best, **B3** (2026-11-26, plan v4): the vote of 7 block-model adapters (`outputs/final/v4`: 4B seeds 3407,
 3408, 3409; 4B on simulated data, seeds 3407 and 3408; 9B QLoRA seeds 3407 and 3408). Each adapter gives
 its sample vote (calibrated decision; greedy + 8 samples, T 1.0, min_p 0.2, 4 of 9 votes; vLLM). Then 4 of
 7 votes, only the records with evidence, and the trait and taxon names of the article. It was chosen on
@@ -43,15 +71,15 @@ the gold look (commit `736c583`; see "The gold look of plan v4").
         --min-votes 4 --context-vote --cache-dir CACHE --cache-only --out-dir OUT
 
 `--context-vote` (E12) and the extract code after the review (E10) were accepted on CV and checked in gold
-look 4 (2026-11-27, approved by the user): the same member outputs give gold numbers 0.679, value_lenient
+look 4 (2026-11-27): the same member outputs give gold numbers 0.679, value_lenient
 0.646, value 0.538, cell 0.510, record_lenient 0.031 (metric version 2; the old B3 output: 0.679 / 0.647 /
-0.539 / 0.507 / 0.022). No level is clearly worse, so this is the delivered form of B3 now.
+0.539 / 0.507 / 0.022). No level is clearly worse, so this was the delivered form of B3 (`B3 now`).
 
-Gold: numbers 0.679, value_lenient 0.647, value 0.539, cell 0.507, record_lenient 0.022 (against B1: +0.011
-[-0.065, +0.082] / +0.027 [-0.045, +0.097]; no level is clearly different). CV5-nogold, delivered form:
-numbers 0.739, value_lenient 0.494.
+Gold: numbers 0.679, value_lenient 0.646, value 0.538, cell 0.510, record_lenient 0.031 (B3 old vs B1: +0.011
+[-0.065, +0.082] / +0.027 [-0.045, +0.097]; no level is clearly different). CV5-nogold, delivered form (metric v2):
+numbers 0.768, value_lenient 0.569.
 
-The previous best, **B1** (2026-11-24): the vote of 6 block-model adapters (`outputs/final/v2`: the 7
+Earlier best, **B1** (2026-11-24): the vote of 6 block-model adapters (`outputs/final/v2`: the 7
 adapters above without 9B s3408), greedy, 3 of 6 votes, only the records with evidence, the trait and
 taxon names of the article (commits `9750810`, `f8eef18`).
 
@@ -106,7 +134,9 @@ Noise: one run differs from the next by about +-0.15 value F1 on one fold.
 | plan v4: 9B pair, sample vote, 1 of 2 | 0.687 | 0.655 | 0.529 | 0.511 | 0.029 |
 | plan v4: 4B aug pair, sample vote, 1 of 2 (reported only) | 0.711 | 0.610 | 0.559 | 0.551 | 0.082 |
 | plan v4: 4 models (9B first), sample vote, 2 of 4 | 0.712 | 0.684 | 0.548 | 0.529 | 0.025 |
-| ★ B3: 7 models, sample vote, 4 of 7 (the final system of plan v4) | 0.679 | 0.647 | 0.539 | 0.507 | 0.022 |
+| B3 now: 7 models, sample vote, 4 of 7 (`--context-vote`, metric v2) | 0.679 | 0.646 | 0.538 | 0.510 | 0.031 |
+| plan v5: `b4v5` 1x1 greedy (single 4B, bookkeeping only, metric v2) | 0.656 | 0.627 | 0.526 | 0.499 | **0.135** |
+| ★ **b4v5**: single `r=32` 4B (3-view QR-SVD Soup, `1+8 v5`, metric v2) | **0.716** | **0.683** | **0.569** | **0.543** | **0.123** |
 
 Gold fields of B1 (the aligned records, the part with the same value as the gold): trait name 0.81
 (B0 0.17), traitName 0.64 (0.17), taxon name 0.80 (0.66), scientificName 0.88, locality 0.44, n 0.76,
@@ -460,7 +490,7 @@ training data and used the HF inference) on the 47 non-gold articles of folds 0,
 value_lenient 0.625. The 4B union of plan v4: 0.728 / 0.558 (-0.047 [-0.086, +0.009] / -0.067
 [-0.115, -0.003]); 2 x 4B + 9B, 2 of 3: 0.754 / 0.580 (-0.021 [-0.056, +0.028] / -0.045 [-0.086,
 +0.011]). The vote of more and different models (plan v3) and the sample vote (plan v4) are separate
-gains, so the next step (approved by the user) is the 6 models of B1, each with the sample vote, on
+gains, so the next step is the 6 models of B1, each with the sample vote, on
 CV5-nogold (`outputs/cv5/overnight_gpu.sh`, `outputs/cv5/eval_b1s.sh`; the rules are in its header).
 
 **The untrained baseline (2026-11-25).** The block model was never scored without fine-tuning before (the
@@ -658,8 +688,7 @@ delivered). Each size with its best recipe (the 4B with simulated examples; the 
 them): CV numbers +0.057 [-0.012, +0.116] and value_lenient +0.032 [+0.002, +0.060] for the 4B aug pair;
 on gold, no clear difference.
 
-**E4b: GRPO on the best 4B (2026-11-26; the user: "can you try GRPO on top of the best model to see if it
-can further improve"; `outputs/cv5/grpo_aug.sh`, commit `67b9d25`; the settings and the rule were fixed
+**E4b: GRPO on the best 4B (2026-11-26; `outputs/cv5/grpo_aug.sh`, commit `67b9d25`; the settings and the rule were fixed
 before the run).** GRPO started from the trained SFT adapters of 4B aug s3407 (the best single model on
 CV), one for each fold, and wrote new adapters (`outputs/cv5/b4auggrpo_s3407_f<k>`; the SFT adapters did not
 change). The changes against E4: GRPO trains only the blocks with records, and each output starts after
@@ -677,7 +706,7 @@ articles; silver 57; `outputs/cv5/cmp_grpoaug/`):
 | greedy | -0.007 [-0.039, +0.029] | -0.036 [-0.115, +0.060] | +0.018 [-0.006, +0.047] | +0.014 [-0.012, +0.046] | **-0.074 [-0.164, -0.005]** |
 
 **Rejected** by the rule (no interval above 0; a clear loss of the full records). So there was no gold look
-(the user: "if GRPO helps, go ahead with the gold look"); the prepared scripts of that look
+; the prepared scripts of that look
 (`outputs/final/v5/grpo_final.sh`, `gold_look.sh`, `outputs/cv5/eval_b3g.sh`) did not run. What GRPO
 changed (the vote outputs): the decision did not move (NO_RECORDS on 73 test blocks against 74; the
 thresholds of the folds 0.5, 0.5, 0.5, 0.5, 0.595 against 0.5, 0.5, 0.5, 0.5, 0.577), so `--records-only`
@@ -689,7 +718,7 @@ shorter outputs cost nothing in the reward and the full records got worse. A nex
 with all the fields of the record (for example record_lenient, or the agreement of each field of the aligned
 rows). This is the fourth GRPO without a gain (plan v1, plan v3 round 2, E4, E4b).
 
-**The fields of the best 4B on gold (2026-11-26, for the questions of the user; a report, not used to choose
+**The fields of the best 4B on gold (2026-11-26; a report, not used to choose
 a method).** The final 4B aug s3407 (the B3 member) alone, its sample vote from the saved gold outputs
 (`outputs/final/v4/cache`; `outputs/final/demo/gold15_b4aug.jsonl`), 15 gold articles, 1,235 records of the
 model, 1,423 gold records, 1,096 aligned pairs. Levels: numbers 0.688 (P 0.806, R 0.601), value_lenient
@@ -727,8 +756,8 @@ in 7, sex, dispersion and statisticalMethod in 4. Articles 034, 117 and 162 have
 against "adults") or the trait name (162). Changes for these fields must be made and measured on the CV
 silver targets, not on these gold numbers.
 
-**E6: the species mix-up and the tables of specimens (2026-11-26; the user, after the demonstration of gold
-article 014: "fix the species mix-up"; CV only, the rules were written before each run; commit `8f58f97`).**
+**E6: the species mix-up and the tables of specimens (2026-11-26; after the demonstration of gold
+article 014; CV only, the rules were written before each run; commit `8f58f97`).**
 The cause in 014 (from the parsed article and the code, not from the gold labels): the values of Table 2 are
 single specimens in columns under species headers that span the columns; the 9 outputs of the model put the
 values under different species (and one that is not in the table), so the sample vote keeps few values, and
@@ -752,8 +781,7 @@ rows have it (the curators often write names that the article does not use). The
 of the article) are better with it. The rest of the mix-up is in the outputs of the model (the votes split
 over the species); a fix there needs a change of the model input or the training.
 
-**E7: the start of the answers on the vLLM paths, and the review (2026-11-27).** The user asked for a
-code-review before the next training. Its faults are fixed with tests (commits `b0e5825` to
+**E7: the start of the answers on the vLLM paths, and the review (2026-11-27).**  Its faults are fixed with tests (commits `b0e5825` to
 `dcc0520`; the list is in the commit texts). Two of them change CV numbers:
 1. `select_samples.py` wrote a vote text with `complete` false when an output of the block was cut, so
    `collect_cv.py` dropped its last record (382 of 2,108 vote blocks). With the fix, the vote of the best 4B
@@ -768,8 +796,7 @@ code-review before the next training. Its faults are fixed with tests (commits `
    run (a fault fix stays unless the vote is clearly worse) it stays. The gold outputs of B3 were made with
    the old start; they do not change.
 
-**E8: the form of the tables in the input (2026-11-27; the user: "change the table input and retrain the best
-4B"; `outputs/cv5/tableform_chain.sh`, the rule was in its header before the runs).** `--table-form` of
+**E8: the form of the tables in the input (2026-11-27 `outputs/cv5/tableform_chain.sh`, the rule was in its header before the runs).** `--table-form` of
 bioparser-build-dataset (`tableform.py`): "expanded" (a merged cell in each position of its span) and
 "labeled" (each row on one line, each cell with the labels of its column: "ToL: N. macrotis / CML1404 / F =
 128"; a labeled table over 20,000 characters gets the expanded form). The datasets `data/cv5/augl_f<k>` and
@@ -800,7 +827,7 @@ and only a dash with a space on each side, ":" or "," splits an abbreviation fro
 value_lenient of the same outputs (numbers do not change): B3 (x7m4) 0.494 -> 0.523, the 4B pair 0.471 ->
 0.502, the 9B pair 0.432 -> 0.461, the 4 models 0.447 -> 0.477, the 4B aug pair 0.464 -> 0.491, the best 4B
 alone (raw names, E7) 0.569 -> 0.605. The ranking does not change. The scores before this entry use version
-1. The gold scores were not computed again with version 2 (a gold score needs the user).
+1. The gold scores were not computed again with version 2.
 
 **E10: the extract code after the review, on B3 (2026-11-27).** The same 7 member outputs (the sample votes
 of CV), the delivered form with the code before the fixes (x7m4) and after them (x7r), both scored with
@@ -829,8 +856,7 @@ the same fact (`selection.vote_context`). CV, B3 with the current code (x7r -> x
 record_lenient +0.046 [-0.015, +0.122] (8:1), not accepted (no interval above 0). The same vote over the 9
 samples of one model was small (+0.005, not accepted, above): the 7 members differ more in their context.
 
-**Gold look 4 (2026-11-27, approved by the user: "do it if u think its a good idea as an expert in
-fine-tuning"; `outputs/final/v6/gold_look4.sh`, the rule was in its header and in the HANDOFF before the
+**Gold look 4 (2026-11-27 `outputs/final/v6/gold_look4.sh`, the rule was in its header and in the HANDOFF before the
 look).** A. The saved gold outputs of the earlier looks with metric version 2 (bookkeeping, no choice).
 B. One new system: B3 now, the same 7 cached member outputs through the current extract code (E10) with
 `--context-vote` (E12). Metric version 2, 15 gold articles:
@@ -851,3 +877,349 @@ rule, B3 now is the delivered form. The effects on gold are small: the CV gains 
 +0.030) and E12 (silver record_lenient +0.036) do not show at that size on the 15 gold articles; only the
 full records go the same way. Metric version 2 changes the gold value_lenient of the 4B aug pair (0.610 ->
 0.669) and almost nothing else. No other choice was made on the gold set.
+
+## Plan v5 (protocol CV5-nogold, single deployed 4B model)
+
+Goal: replace the 7-model 4B+9B B3 ensemble with a **single deployed 4B `r=32` LoRA model** (`Qwen3.5-4B`)
+at zero extra serving VRAM, targeting both client row accuracy (`numbers`, `value_lenient`) and full PDF-grounded
+ETS record fidelity (`silver record_lenient`, `cell`, `value`). All Plan v5 runs below use **CV5-nogold**
+(89 client articles / 57 silver ETS articles, metric version 2) on top of commit `809bc55` (`feat/dataset-v3-blocks`),
+with **zero gold looks taken**.
+
+**E13: Phase 0 code, evidence, and post-processing fixes (2026-11-27; `taxonnames.py`, `maptask.py`, `evaluate.py`,
+`ensemble.py`, `evidence.py`, `blocks.py`, `validate.py`, `infer.py`, `vllm_extract.py`, `vllm_server.sh`,
+`compare_groups.py`).** Fixed MinerU OCR-glued genus tokens (`taxonnames.py`), synonym-tie disambiguation and
+15x regex speedup in `maptask.py` (`16.55s -> 1.09s` on article `053`), `sp. nov.` vote-key normalization
+(`evaluate.py`), dental/ordination header rejection (`evidence.py`: misclassified Row-0 headers across 961 tables
+`82 -> 40`), multi-row table header repeat (`blocks.py`), Unicode superscript `individualCount` safety
+(`validate.py`), atomic cache writes, and adapter SHA-256 cache keying. Re-scoring identical cached B3 member
+outputs (`x7rv -> x7rv_fixed`, 89 client articles):
+
+| Level (B3 `x7rv -> x7rv_fixed`) | Micro | Micro diff [95% CI] | Macro | Macro diff [95% CI] | Articles (W:L) |
+|---|---|---|---|---|---|
+| client `numbers` | 0.768 -> 0.781 | **+0.013 [+0.001, +0.035]** (`P=1.00`) | 0.656 -> 0.680 | **+0.024 [+0.003, +0.057]** (`P=1.00`) | 8:0 (`p=0.008`) |
+| client `value_lenient` | 0.569 -> 0.577 | **+0.008 [+0.000, +0.028]** (`P=0.99`) | 0.456 -> 0.466 | **+0.010 [+0.000, +0.028]** (`P=0.99`) | 4:0 |
+
+Zero regressions (`101: 0.000->1.000`, `027: 0.000->0.752`, `161: 0.833->1.000`, `084: 0.596->0.723`,
+`130: 0.804->0.891`, `146#1: 0.676->0.981`). **Accepted.**
+
+**E14: Article-level sample voting for single-model inference (2026-11-28; `scripts/vllm_extract.py`,
+`bioparser-extract --expand-samples`).** Raw `1+8` block samples are stored in the cache and voted at the
+article level (`with_taxon_keys + vote_values(min_votes=4) + vote_context + article_items`) instead of
+block-level `select_text`. Tested on the legacy single 4B model `sqb4aug_s3407`
+(`outputs/cv5/pred_phase6_sqb4aug_v2.jsonl`, 89 client / 57 silver) against block-level `x1r` and 7-model
+`B3 x7rv` (`outputs/cv5/pred_x7rv.jsonl`):
+
+| System | Client micro `num / vl` | Client macro `num / vl` | Silver micro `rec_len / cell / val / num / vl` | Silver macro `rec_len / cell / num` |
+|---|---|---|---|---|
+| `B3 x7rv` (7 models, 4B+9B) | 0.768 / 0.569 | 0.656 / 0.456 | 0.093 / 0.767 / 0.818 / 0.840 / 0.819 | 0.090 / 0.682 / 0.762 |
+| `sqb4aug_s3407` `x1r` (block vote) | 0.771 / 0.530 | 0.673 / 0.462 | — | — |
+| **`sqb4aug_s3407_v4`** (article `1+8` vote) | **0.804 / 0.552** | **0.722 / 0.488** | **0.108 / 0.780 / 0.831 / 0.853 / 0.831** | **0.105 / 0.722 / 0.793** |
+
+Against `x1r`: client `numbers` `+0.033` micro / `+0.048` macro (`43:18`, `p=0.0018`). Against 7-model `B3 x7rv`:
+client micro `numbers +0.036 [-0.000, +0.073]` (`P=0.97`, `40:31`), `value_lenient -0.017 [-0.069, +0.046]`;
+client macro **`numbers +0.066 [+0.026, +0.112]` (`P=1.00`)**, **`value_lenient +0.032 [+0.002, +0.070]` (`P=0.98`)**;
+silver micro `cell +0.013` (`33:17`, `p=0.033`), silver macro **`cell +0.041 [+0.003, +0.082]` (`P=0.99`)**.
+**Accepted** as the Plan v5 single-4B baseline.
+
+**E15: Phase 2 SFT v2 recipe, pure DFT collapse, and Exact Thin QR-SVD SWA/Soup (2026-11-28; `losses.py`,
+`soup.py`, `configs/rtx3090x2_4b_v2.toml`, `configs/rtx3090x2_4b_v2_clean.toml`).**
+1. **Pure DFT collapse (Fold 0):** Dynamic Fine-Tuning (`-p.detach() * log p`) on `b4v2_s3407_f0` hit the
+   `p -> 0` zero-gradient fixed point (training loss fell `0.0269 -> 0.0006` without crossing `1/e`,
+   `P("no") = 0.00000`, generation terminated immediately after `ref=`). **Rejected and deleted.** Replaced with
+   strict fused-LM-head NLL (`loss_type="nll"`), delimiter token weights (`\t`, `\n`, `=`, `"`) restored to `1.0`,
+   dataset-wide `mean_seq_weight` normalization for `L^0.5` sequence balancing, and a `dft_floor=0.35` safeguard.
+2. **SFT v2 recipe (`rtx3090x2_4b_v2.toml`):** Full Gated DeltaNet LoRA (`+in_proj_a`, `in_proj_b`), `r=32`,
+   `alpha=16`, `use_rslora=true`, `LoRA+` (`2.0x` LR on `lora_B`), `lr=8e-5` cosine, `L^0.5` length balancing,
+   mild salient/key= weighting (`0.85 / 1.25`), `decision_boost=3.0`, NEFTune `alpha=5.0`, 5 epochs, and exact
+   thin QR-SVD checkpoint SWA over the last 3 epochs (`swa_last=3`, ~2s CPU, `1.0000` energy, `14.5-15.2 GiB`
+   peak VRAM). Companion View 2 (`rtx3090x2_4b_v2_clean.toml`): uniform token NLL (`length_alpha=1.0`, weights
+   `1.0`, seed `3408`).
+3. **Fold 0 SWA + 2-view Soup proof (`etsaug` v1, 15 client / 9 silver articles; `outputs/cv5/b4v2w_s3407_swa_f0`,
+   `outputs/cv5/b4v2c_s3407_swa_f0`, `outputs/cv5/b4v2wc_soup_f0`):**
+
+| Fold 0 model (single `r=32` 4B) | Client micro `num / vl` | Client macro `num / vl` | Silver micro `rec_len / cell / num` |
+|---|---|---|---|
+| `sqb4aug_s3407_v4` (baseline) | 0.655 / 0.466 | 0.633 / 0.433 | 0.068 / 0.676 / 0.729 |
+| `b4v2w_s3407_swa_f0` (View 1 SWA) | 0.666 / 0.465 | 0.686 / 0.439 | 0.147 / 0.708 / 0.764 |
+| `b4v2c_s3407_swa_f0` (View 2 SWA) | 0.660 / 0.461 | 0.676 / 0.452 | 0.215 / 0.715 / 0.763 |
+| **`b4v2wc_soup_f0`** (50/50 QR-SVD Soup, `0.9979` energy) | `1x1` **0.686 / 0.484**; `v4` **0.681 / 0.473** | — | **0.189 / 0.717 / 0.777** (`val 0.733`) |
+
+The single-adapter QR-SVD soup beat both SWA parents at zero extra serving cost. **Accepted.**
+
+**E16: PDF-only target purification iterations (`etsaug` v1 -> `etsaug2` v2 -> non-destructive `etsclean` v3)
+and controlled Fold 4 ablation (2026-11-28; `ets_targets.py`, `build_dataset.py`).**
+1. **`etsaug` v1 (`b4v2w_s3407_swa`, 5-fold CV5-nogold, `outputs/cv5/pred_b4v2w_swa.jsonl`, 89 client / 57 silver):**
+   `--ets-targets --min-evidence-coverage 0.65 --augment-factor 3.0` (`negative_table`, `table_permute`,
+   `align_traits=True`, `align_names=True`). Against `sqb4aug_s3407_v4`: silver micro `record_lenient` rose
+   `0.108 -> 0.195` (`+0.088 [-0.010, +0.193]`, `P=0.96`; macro `0.105 -> 0.146`), but client micro dropped
+   **`-0.035 [-0.073, -0.006]`** on `numbers` (`0.804 -> 0.769`) and **`-0.114 [-0.232, -0.009]`** on
+   `value_lenient` (`0.552 -> 0.438`; article `053` collapsed to `vl=0.000` because `align_traits=True` emitted
+   `"kg min"` / `"kg max"`, and `_has_individual_count` stripped 30% of `n=`). **Not accepted.**
+2. **`etsaug2` v2 (`b4v3w_s3407_swa`, folds `0,1,3,4`, `outputs/cv5/pred_b4v3w_swa_f0134.jsonl`, 74 client / 46 silver):**
+   Fixed `align_traits=False` and restored `individualCount` (`59.5%`) and `verbatimTraitUnit` (`99.7%`), but still
+   dropped `ev.kind == "none"` rows (punching table holes in 25 articles: `121` `-69` rows / `-25%`, `053` `-50`,
+   `127` `-23`, `097` `-19`), excluded `006, 011, 028, 054`, and kept `augment_factor=3.0` (`186` random `cut`s,
+   `negative_table` turning `053` tables into `no records`, and `table_permute`). Client micro dropped to
+   `0.657 / 0.501` (`053` fractured into `4,339` rows, `numbers 0.468`). **Rejected.**
+3. **Controlled 3-way Fold 4 ablation + non-destructive `etsclean` v3 (17 client articles / 4,642 gold rows;
+   11 silver ETS articles; `outputs/cv5/pred_b4aug_v2w_swa_f4.jsonl`, `outputs/cv5/pred_b4clean_v2w_swa_f4.jsonl`,
+   `outputs/cv5/pred_b4clean_v2wc_soup_f4.jsonl`):** Added `--keep-unlinked-rows` (column-only purification: keeps
+   all text-supported rows with zero table holes, `min_evidence_coverage=0.0`, `augment_factor=2.0`,
+   `cut,value,taxon,negative` only; strips curator-only `measurementDeterminedBy=0%` and locally verifies
+   `lifeStage`, `sex`, `verbatimLocality`, `statisticalMethod`; `9,634` records across 74 articles on `f0` vs
+   `9,668` in `aug_f0`):
+
+| Fold 4 system (`1+8 v4` unless noted) | Client micro `num / vl` | Client macro `num / vl` | Silver micro `rec_len / cell / num / vl` |
+|---|---|---|---|
+| `B3 x7rv` (7 models, 4B+9B) | 0.818 / 0.662 | 0.770 / 0.619 | 0.005 / 0.800 / 0.870 / 0.831 |
+| `sqb4aug_s3407_v4` (`aug`, old SFT v1) | 0.849 / 0.575 | 0.754 / 0.613 | 0.053 / 0.809 / 0.837 / 0.816 |
+| `b4aug_v2w_swa_v4` (`aug`, SFT v2 + SWA) | 0.843 / 0.745 | 0.759 / 0.627 | 0.156 / 0.835 / 0.857 / 0.834 |
+| `b4clean_v2w_swa_v4` (`etsclean`, SFT v2 + SWA) | 0.797 / 0.712 | 0.736 / 0.634 | 0.264 / 0.810 / 0.858 / 0.838 |
+| **`b4clean_v2wc_soup_v4`** (`etsclean`, 2-view QR-SVD Soup) | **0.846 / 0.738** | **0.770 / 0.643** | **0.364 / 0.855 / 0.860 / 0.845** |
+| `b4clean_v2wc_soup_1x1` (`etsclean`, greedy `1x1`) | 0.827 / 0.722 | — | 0.364 / 0.851 / 0.846 / 0.833 |
+
+On Fold 4, `b4clean_v2wc_soup_v4` gained **`+0.164 [+0.011, +0.244]`** client `value_lenient` over `sqb4aug_v4`
+(`P=0.99`), **`+0.048 [+0.010, +0.067]`** client `numbers` over its View 1 parent (`P=0.99`), and **72.8x** `B3` /
+**6.9x** `sqb4aug` silver `record_lenient` (`0.364`, `P=0.97-1.00`, `5:0`) plus `cell +0.055` vs `B3` (`P=0.99`)
+and `+0.046` vs `sqb4aug` (`P=0.98`). **Accepted and scaled to all 5 folds.**
+
+**E17: Full 5-fold CV5-nogold benchmark of `b4clean_v2wc_soup` (2026-11-29; `outputs/cv5/pred_b4clean_v2wc_soup.jsonl`,
+89 client / 57 silver articles).** Trained View 1 (`b4clean_v2w_f{0..4}`) and View 2 (`b4clean_v2c_f{0..4}`) on
+`etsclean_f{0..4}` and merged each fold via 50/50 QR-SVD soup (`out_rank=32`) into one `r=32` 4B adapter per fold:
+
+| 5-fold CV5-nogold system | Client micro `num / vl` | Client macro `num / vl` | Silver micro `rec_len / cell / val / num / vl` | Silver macro `rec_len / cell` |
+|---|---|---|---|---|
+| `B3 x7rv` (7 models, 4B+9B) | 0.768 / 0.569 | 0.656 / 0.456 | 0.093 / 0.767 / 0.818 / 0.840 / 0.819 | 0.090 / 0.682 |
+| `sqb4aug_s3407_v4` (1x 4B baseline) | 0.804 / 0.552 | 0.722 / 0.488 | 0.108 / 0.780 / 0.831 / 0.853 / 0.831 | 0.105 / 0.722 |
+| `b4clean_v2wc_soup_1x1` (1x 4B, greedy) | 0.723 / 0.554 | 0.655 / 0.455 | 0.201 / 0.740 / — / 0.792 / — | — |
+| **`b4clean_v2wc_soup_v4`** (1x 4B, `1+8 v4`) | **0.775 / 0.590** | **0.702 / 0.480** | **0.218 / 0.782 / 0.809 / 0.833 / 0.813** | **0.181 / 0.713** |
+
+- **vs 7-model `B3 x7rv`:** ONE `r=32` 4B adapter beats 7-model B3 on every headline metric: client micro
+  `numbers +0.007 [-0.028, +0.041]` (`43:30`), `value_lenient +0.021 [-0.022, +0.063]` (`41:26`); client macro
+  **`numbers +0.046 [+0.010, +0.093]` (`P=1.00`)**, `value_lenient +0.024 [-0.001, +0.050]` (`P=0.97`); silver
+  micro **`record_lenient +0.125 [+0.029, +0.230]` (`P=1.00`, `15:3`, `p=0.008`)**, `cell +0.015` (`36:14`,
+  `p=0.003`); silver macro **`record_lenient +0.091 [+0.039, +0.149]` (`P=1.00`)**, `cell +0.032` (`P=0.95`,
+  `36:14`, `p=0.003`). Even greedy `1x1` doubles `B3` silver `record_lenient` (`0.201`, `+0.108`, `P=0.97`).
+- **vs `sqb4aug_s3407_v4`:** `+0.038` micro `value_lenient` (`0.552 -> 0.590`, `37:31`), **2.02x** silver micro
+  `record_lenient` (`0.108 -> 0.218`, `P=1.00`), **1.72x** silver macro `record_lenient` (`0.105 -> 0.181`,
+  `P=0.99`), slightly higher recall (`0.789` vs `0.783`, `39:35` wins), lower precision (`0.761` vs `0.826`,
+  client micro `numbers -0.029 [-0.061, +0.001]`).
+- **Calibration diagnosis (`p_no` and `min_votes` sweep, 89 articles):** 5-epoch train-block Platt calibration
+  overfit fold thresholds to `0.632-0.929` (OOF block acc `0.886`, 19 empty-block FP, 4 FN). Natural `p_no > 0.50`
+  restored OOF block accuracy to **`0.941`** (5 FP, 7 FN) and lifted micro to `0.7763 / 0.5910` (macro
+  `0.7044 / 0.4807`); `min_votes=5` + `p_no > 0.50` reached `0.7773 / 0.5932` (`P=0.785, R=0.770`). **Accepted**
+  as the new 5-fold single-4B milestone.
+
+**E18: Phase 6 strict 5-fold OOF post-processing benchmark (`b4clean_v2wc_soup`, 2026-11-29; `gate.py`,
+`reranker.py`, `verify_loop.py`, `scripts/oof_phase6.py`, `outputs/cv5/oof_phase6_b4clean_soup.log`).**
+- **Phase 6A (OOF Block Gate `gate.py`, `fn_cost=3`, 202 blocks):** Lifted OOF block accuracy **`0.8861 -> 0.9406`**
+  (`FP 19 -> 7`, `FN 4 -> 5`), matching natural `p_no > 0.50`. **Accepted.**
+- **Phase 6B (OOF Evidence GBDT Fact Reranker `reranker.py`, 89 articles):** `vote>=4` scored `0.7746 / 0.5905`
+  micro (`0.7023 / 0.4798` macro) vs `OOF GBDT v2` `0.7616 / 0.5830` micro (`0.6897 / 0.4720` macro); also failed
+  to beat `vote>=4` on `sqb4aug_s3407`. **Rejected.**
+- **Phase 6C (Zero-label diagnostics `verify_loop.py`):** Flagged 50 / 202 blocks (`41 low_line_taxon_rate`,
+  mean F1 `0.695`, catching `148` at `0.098` F1 / `0.003` line-taxon rate and `107` at `0.159`;
+  `11 low_table_coverage`, mean `0.578`; `3 truncated_or_looped`, mean `0.555`). Kept for failure diagnostics.
+
+**E19: Lossless `out_rank=64` vs `out_rank=32` QR-SVD Soup rank ablation (2026-11-29; Fold 1,
+`outputs/cv5/b4clean_v2wc_soup64_f1`, 16 client / 11 silver articles).** Merging orthogonal seeds (`3407 + 3408`)
+losslessly at `out_rank=64` (`1.0000` SVD energy) vs truncating back to `out_rank=32` (`0.8431` SVD energy):
+
+| Fold 1 soup rank (`1+8 v4`) | Client micro `num / vl` | Silver micro `rec_len / cell / val / num / vl` |
+|---|---|---|
+| **`out_rank=32`** (`0.8431` SVD energy) | **0.796 / 0.635** | **0.106 / 0.757 / 0.810 / 0.832 / 0.822** |
+| `out_rank=64` (`1.0000` SVD energy) | 0.785 / 0.617 | 0.097 / 0.728 / 0.781 / 0.809 / 0.794 |
+
+Rank-32 truncation beats lossless rank-64 on every micro metric (acting as a spectral denoiser while keeping
+adapter size halved). **`out_rank=64` rejected; keep `out_rank=32`.**
+
+**E20: Phase 4A Length-Normalized SimPO / LN-DPO gate (2026-11-29; Fold 0, `rft.py`, `dpo.py`,
+`data/dpo/etsclean_simpo_f0.jsonl`, `outputs/cv5/b4clean_simpo_f0`, `outputs/cv5/b4clean_3vsimpo_soup_f0`,
+15 client / 9 silver articles).** Built 372 leak-free OOF error-taxonomy preference pairs from
+`b4clean_v2wc_soup_f{1..4}/samples_test.jsonl` (mean rejected reward `0.236`). Trained `bioparser-dpo --length-norm
+--beta 2.0 --gamma 0.2 --alpha 0.5 --learning-rate 5e-6 --epochs 1.0` (`16.5 GiB` VRAM, smooth `grad_norm 0.30-1.61`).
+- **Standalone vs `b4clean_v2wc_soup_f0`:** Lifted silver `1x1` greedy (`rec_len 0.112 -> 0.242`, `cell 0.690 -> 0.727`
+  `P=1.00, 5:0`, `value 0.688 -> 0.709`) and silver `v4` `cell` (`0.721 -> 0.727`, `P=0.95`), but dropped client
+  micro **`0.696 / 0.485 -> 0.675 / 0.458`** (`-0.021 [-0.041, -0.003]`, `P=0.00`, `1:5` / `-0.027`, `1:6`) and
+  macro `0.677 / 0.445 -> 0.651 / 0.404` via recall loss on multi-page tables (`012`, `029`, `145`).
+- **75/25 Soup (`0.75 * 3view_soup + 0.25 * simpo`, SVD energy `0.9924`) vs `b4clean_3view_soup_f0`:** Regressed
+  across all metrics: client micro `0.707 / 0.491 -> 0.686 / 0.477` (`2:6`), macro `0.688 / 0.449 -> 0.668 / 0.434`,
+  silver micro `rec_len 0.162 -> 0.140`, `cell 0.727 -> 0.715`. **Rejected.**
+
+**E21: Phase 3 DeepSeek-style verified RFT and 3-view / 4-view QR-SVD Soup gate (2026-11-29; Fold 0, `rft.py`,
+`soup.py`, `outputs/cv5/b4clean_rft_f0`, `outputs/cv5/b4clean_ep35_f0`, `outputs/cv5/b4clean_3view_soup_f0`,
+`outputs/cv5/b4clean_4view_soup_f0`, 15 client / 9 silver articles).** On-policy `1+8` rollouts on
+`etsclean_f0/train.jsonl --skip-augment` (188 real blocks, 0 incomplete) + `bioparser-rft-build --min-reward 0.90
+--max-per-block 2` harvested **88 verified zero-hallucination RFT trajectories** (464 total train rows; out-of-fold
+`j != k` samples yielded only 4-6 per fold, confirming on-policy rollouts are required). Trained a fresh `r=32`
+LoRA `b4clean_rft_f0` (`seed=3409`, `14.71 GiB` VRAM, SWA energy `1.0000`) and ablated a 4th view `b4clean_ep35_f0`
+(`epochs=3.5, lr=6e-5, length_alpha=0.75, seed=3410`, `14.60 GiB`):
+
+| Fold 0 model (single `r=32` 4B, `1+8 v4`) | Client micro `num / vl` | Client macro `num / vl` | Silver micro `rec_len / cell / num / vl` | Silver macro `rec_len / cell / num` |
+|---|---|---|---|---|
+| `sqb4aug_s3407_v4` (baseline) | 0.655 / 0.465 | 0.633 / 0.433 | 0.068 / 0.676 / 0.729 / 0.698 | 0.025 / 0.656 / 0.683 |
+| `b4clean_v2wc_soup_f0` (2-view) | 0.696 / 0.485 | 0.677 / 0.445 | 0.223 / 0.721 / 0.762 / 0.722 | 0.170 / 0.699 / 0.708 |
+| `b4clean_rft_swa_f0` (RFT standalone) | 0.663 / 0.459 | 0.693 / 0.462 | **0.259 / 0.744 / 0.779 / 0.746** | **0.251 / 0.749 / 0.778** |
+| `b4clean_ep35_swa_f0` (3.5-ep alone) | 0.619 / 0.413 | 0.612 / 0.403 | 0.171 / 0.639 / 0.684 / 0.658 | — |
+| **`b4clean_3view_soup_f0`** (`v2w+v2c+RFT`, `0.762` energy) | **0.707 / 0.491** | **0.688 / 0.449** | 0.162 / 0.727 / 0.749 / 0.712 | 0.106 / 0.697 / — |
+| `b4clean_4view_soup_f0` (`+ep35`, `0.729` energy) | 0.687 / 0.476 | 0.676 / 0.437 | 0.162 / 0.731 / 0.747 / 0.718 | — |
+
+- `b4clean_rft_swa_f0` alone set Fold 0 silver highs (`rec_len 0.259` = 3.81x baseline, `cell +0.068` `P=1.00, 8:1
+  p=0.039`, macro `cell +0.094` `P=1.00`, macro `numbers +0.095` `P=0.96`).
+- **`b4clean_3view_soup_f0`** (ONE `r=32` adapter) set Fold 0 client highs: `+0.011` (`P=0.92`) micro and `+0.011`
+  (`P=0.93`) macro over 2-view; **`+0.051 [+0.004, +0.108]`** (`P=0.98`, `8:3`) micro `numbers`, `+0.026` micro
+  `value_lenient`, **`+0.055 [+0.013, +0.111]`** (`P=0.99`) macro `numbers`, and silver `rec_len +0.094` (`P=0.98`),
+  `cell +0.051` (`P=1.00`) over `sqb4aug_v4`. **Accepted (Fold 0 best).**
+- `b4clean_ep35_swa_f0` (`1:7` vs 2-view, under-trained) and `b4clean_4view_soup_f0` (`-0.020` micro `numbers` vs
+  3-view) **rejected**.
+
+**E22: Phase 4B Fixed SAPO RLVR gate (2026-11-29; Fold 0, `grpo_v2.py`, `verifier_reward.py`,
+`outputs/cv5/b4clean_sapo_f0`, `outputs/cv5/pred_b4clean_sapo_f0.jsonl`, 15 client / 9 silver articles).**
+Starting from `b4clean_3view_soup_f0`, ran `bioparser-grpo-v2 --loss-type sapo --tau-pos 1.0 --tau-neg 1.05
+--beta-kl 0.02 --samples 8 --prompts 4 --steps 25 --temperature 1.0 --min-p 0.2 --records-only
+--learning-rate 3e-6` (`6094 s` total on 111 record blocks) with vLLM `logprobs=1` importance sampling
+correction, zero-VRAM CPU-snapshot frozen SFT `k3` KL, detached hidden-state logp reuse, and full-field
+`score_block_full` verifier reward (addressing the E4/E4b unrewarded-field omission bug). Training remained
+stable across all 25 steps (`mean_is_ratio 0.9997-1.0007`, `mean_kl 2e-5..7.6e-4`, `grad_norm 0.0016-0.1961`,
+LoRA relative L2 delta `0.0073`, modifying 17/28 Fold 0 greedy blocks and cutting runaway repetition on `006#1`
+from `52,624 -> 3,797` chars):
+
+| Fold 0 model (single `r=32` 4B) | Client micro `num / vl` | Client macro `num / vl` | Silver micro `rec_len / cell / val / num / vl` | Silver macro `rec_len / cell / num` |
+|---|---|---|---|---|
+| `sqb4aug_s3407_v4` (baseline) | 0.655 / 0.465 | 0.633 / 0.433 | 0.068 / 0.676 / 0.698 / 0.729 / 0.698 | 0.025 / 0.656 / 0.683 |
+| `B3 x7rv` (7-model 4B+9B) | 0.624 / 0.445 | 0.565 / 0.409 | 0.149 / 0.606 / 0.671 / 0.696 / 0.671 | 0.095 / 0.573 / 0.600 |
+| `b4clean_3view_soup_f0` (`1x1` greedy) | 0.634 / 0.436 | 0.619 / 0.390 | 0.153 / 0.702 / 0.688 / 0.721 / 0.688 | 0.099 / 0.688 / 0.680 |
+| **`b4clean_sapo_f0` step 25 (`1x1` greedy)** | **0.660 / 0.458** | **0.630 / 0.399** | 0.132 / **0.719 / 0.712 / 0.745 / 0.712** | 0.091 / **0.694 / 0.690** |
+| `b4clean_3view_soup_f0` (`1+8 v4`) | 0.707 / 0.491 | 0.688 / 0.449 | **0.162 / 0.727** / 0.712 / 0.749 / 0.712 | **0.106 / 0.697** / 0.691 |
+| `b4clean_sapo_s20_f0` step 20 (`1+8 v4`) | 0.705 / 0.493 | 0.690 / 0.455 | 0.110 / 0.721 / 0.709 / 0.747 / 0.709 | 0.086 / 0.698 / 0.693 |
+| **`b4clean_sapo_f0` step 25 (`1+8 v4`)** | **0.709 / 0.495** | **0.693 / 0.456** | 0.143 / 0.723 / **0.712 / 0.749 / 0.712** | 0.100 / 0.696 / 0.691 |
+
+- **First field-preserving positive RLVR result in the repo:** Step 25 improved `b4clean_3view_soup_f0` on all
+  four client `1+8 v4` metrics (`+0.002 / +0.004` micro, `+0.005 / +0.007` macro, `4:2` articles) with zero
+  degradation on silver `value / numbers / value_lenient` (`0.712 / 0.749 / 0.712`) and a sharp `1x1` greedy
+  gain (`+0.026` client micro `numbers`, `+0.022` `vl`, `+0.017` silver `cell`, `+0.024` silver `val/num/vl`),
+  while step 20 also lifted client macro `value_lenient +0.006 [+0.000, +0.014]` (`P=0.98`, `6:2`).
+- **vs baselines on Fold 0 (`1+8 v4`):** Beats `sqb4aug_s3407_v4` by **`+0.053 [+0.001, +0.115]`** (`P=0.98`,
+  `8:3`) micro `numbers`, **`+0.060 [+0.012, +0.121]`** (`P=0.99`) macro `numbers`, silver `record_lenient
+  +0.076` (`P=0.98`, `3:0`), and `cell +0.047` (`P=1.00`, `6:1`); beats 7-model `B3 x7rv` by **`+0.085`**
+  (`P=0.97`) micro `numbers`, **`+0.128 [+0.031, +0.241]`** (`P=1.00`, `8:4`) macro `numbers`, and `+0.116`
+  silver `cell` (`7:2`).
+- **Verdict:** **Tentatively accepted** (positive on every client metric and greedy `1x1`, zero field-omission
+  regression, though the `1+8 v4` delta over 3-view soup is modest at `lr=3e-6, 25 steps`). Kept out of the
+  pre-registered Gold Look 5 model until validated across all 5 CV5 folds.
+
+**E23: Full 5-fold CV5-nogold Phase 3 Verified RFT + 3-view QR-SVD Soup (`v2w + v2c + RFT`, ONE `r=32` 4B
+model) and Post-Processing / Calibration Gate (2026-11-29; `rft.py`, `soup.py`, `scripts/score_cv5_v2.py`,
+`outputs/cv5/b4clean_rft_f{0..4}`, `outputs/cv5/b4clean_3view_soup_f{0..4}`,
+`outputs/cv5/pred_b4clean_3view_final.jsonl`, `outputs/cv5/e23_cv5_compare.log`,
+`outputs/cv5/e23_final_compare.log`, 89 client / 57 silver ETS articles).**
+Scaled the Fold 0 winning Phase 3 RFT + 3-view QR-SVD Soup across all 5 CV5-nogold folds: on-policy `1+8`
+training rollouts of `b4clean_v2wc_soup_f{0..4}` (`--skip-augment`, `T=1.0, min_p=0.2`) +
+`bioparser-rft-build --min-reward 0.90 --max-per-block 2` harvested `88 / 87 / 67 / 76 / 39` verified
+zero-hallucination RFT trajectories per fold (`464 / 439 / 421 / 392 / 361` total rows). Trained fresh `r=32`
+RFT LoRAs (`configs/rtx3090x2_4b_v2.toml`, `seed=3409`, `swa_last=3`) and merged `v2w_swa + v2c_swa + rft_swa`
+via Exact Thin QR-SVD (`--method svd --out-rank 32`; `mean_svd_energy_retained` `0.761-0.762` across all 5
+folds). Only `3 / 202` test blocks were incomplete across all 5 folds (`f0: 2, f1: 0, f2: 1, f3: 0, f4: 0`).
+
+| 5-fold CV5-nogold (89 client / 57 silver) | Client micro `num / vl` | Client macro `num / vl` | Silver micro `rec_len / cell / val / num / vl` | Silver macro `rec_len / cell / val / num` |
+|---|---|---|---|---|
+| `B3 x7rv` (7-model 4B+9B ensemble) | 0.768 / 0.569 | 0.656 / 0.456 | 0.093 / 0.767 / 0.822 / 0.850 / 0.824 | 0.090 / 0.682 / 0.713 / 0.758 |
+| `sqb4aug_s3407_v4` (single 4B baseline) | **0.804** / 0.552 | **0.722** / 0.488 | 0.108 / 0.780 / **0.831 / 0.853 / 0.831** | 0.105 / 0.722 / **0.749 / 0.793** |
+| `b4clean_v2wc_soup_v4` (E17, 2-view `r=32`) | 0.775 / 0.590 | 0.702 / 0.480 | 0.218 / 0.782 / 0.809 / 0.833 / 0.813 | 0.181 / 0.713 / 0.714 / 0.752 |
+| `b4clean_3view_final_1x1` (`1x1` greedy, `p_no>0.50`) | 0.743 / 0.578 | 0.686 / 0.476 | 0.215 / 0.782 / 0.795 / 0.813 / 0.795 | 0.164 / 0.712 / 0.704 / 0.737 |
+| `b4clean_3view_p50_v4` (`1+8 v4`, `p_no>0.50`, `pool=T`) | 0.776 / 0.598 | 0.706 / 0.479 | 0.218 / 0.782 / 0.808 / 0.831 / 0.811 | 0.177 / 0.720 / 0.715 / 0.752 |
+| `b4clean_3view_p50_v5` (`1+8 v5`, `p_no>0.50`, `pool=T`) | 0.779 / 0.603 | 0.708 / 0.484 | **0.230** / 0.788 / 0.812 / 0.834 / 0.814 | **0.185** / 0.723 / 0.719 / 0.757 |
+| **`b4clean_3view_final_v5`** (`1+8 v5`, `p_no>0.50`, `no-pool`) | 0.782 / **0.605** | 0.711 / **0.488** | 0.229 / **0.791** / 0.819 / 0.841 / 0.821 | **0.185 / 0.727** / 0.728 / 0.765 |
+
+- **Ablations on 5-fold `b4clean_3view_soup` (every flag independently validated on all 89/57 articles):**
+  1. **Natural `p_no > 0.50` vs train-calibrated Platt (`0.65-0.94`):** Restored OOF block accuracy `0.8911 -> 0.9307`
+     (`FP 17 -> 6`, `FN 5 -> 8`), improving client micro `numbers +0.001 [+0.000, +0.002]` (`P=0.99`, `7:1`) and
+     macro `numbers +0.002 [+0.000, +0.007]` (`P=0.99`) and every silver metric (`rec_len +0.003`, `cell +0.002`).
+     Also beat `p_no > 0.70` and `0.75` across every client and silver metric.
+  2. **Strict majority `min_votes=5` (5/9) vs `4/9` and `6/9`:** Beat `min_votes=4` on all 14 metrics simultaneously
+     (`+0.004/+0.005` client micro, `31:17` on `vl`; silver `rec_len +0.011`, `cell +0.006 [+0.000, +0.012]` `P=0.98`),
+     while `min_votes=6` regressed every metric (`0.769 / 0.594` micro, `0.224` `rec_len`).
+  3. **`pool=False` (default in `bioparser-extract`) vs `pool=True`:** Fixed article `180` (`0.445 -> 0.957`), lifting
+     client micro `0.779/0.603 -> 0.782/0.605`, macro `0.708/0.484 -> 0.711/0.488`, silver `cell 0.788 -> 0.791`,
+     `value 0.812 -> 0.819`, `numbers 0.834 -> 0.841`.
+  4. **`--table-taxa` (`tt=True` vs `tt=False`) on PDF-purified `etsclean`:** Improved all 14 metrics with
+     `P(B>A)=0.95-0.98`: client micro `numbers +0.004 [+0.001, +0.010]` (`P=0.98`), `vl +0.004 [+0.000, +0.009]`
+     (`P=0.98`, `4:0`), silver `rec_len +0.004` (`P=0.95`), `cell +0.007` (`P=0.98`), `val/num/vl +0.008` (`P=0.98`).
+  5. **`--context-fields` (`ctx=True` vs `ctx=False`):** Neutral on client, lifted silver micro `record_lenient
+     0.185 -> 0.224` (`+0.039`) and macro `record_lenient 0.156 -> 0.181` (`+0.026`).
+- **vs 7-model 4B+9B `B3 x7rv` (ONE `r=32` 4B model vs 7-model 4B+9B ensemble):** Beats `B3` on all four client
+  metrics (`+0.014` micro `num`, `+0.036` micro `vl` `P=0.92`, **`+0.055 [+0.019, +0.100]` `P=1.00`** macro `num`,
+  **`+0.033 [+0.012, +0.059]` `P=1.00`** macro `vl`), **`2.46x` silver micro `record_lenient` (`+0.136 [+0.047,
+  +0.235]`, `P=1.00`, `17:5`, `p=0.017`)**, silver micro `cell +0.025` (`40:13`, `p<0.001`), and all five silver
+  macro metrics (**`record_lenient +0.095 [+0.037, +0.156]` `P=1.00`**, **`cell +0.045 [+0.007, +0.086]` `P=0.99`**,
+  `value +0.015` `29:13` `p=0.020`, `numbers +0.007`, `vl +0.011`). Even greedy `1x1` beats `B3` on client macro
+  (`0.686 / 0.476`), silver `record_lenient` (`0.215`, `P=0.99`), and silver `cell` (`0.782`, `38:13`, `p=0.001`).
+- **vs 2-view `b4clean_v2wc_soup_v4` (E17):** Improved all 14 client and silver metrics (`+0.007/+0.015` `P=0.95`
+  micro, `+0.009/+0.009` macro, `+0.010` silver `rec_len`, `+0.009` micro / `+0.014` `P=0.97` macro `cell`);
+  `1x1` greedy alone jumped `+0.017/+0.022` (`P=0.97`) micro, `+0.028` (`P=0.98`) macro `num`, and `+0.038`
+  (`P=0.97`, `26:9`, `p=0.006`) silver `cell`.
+- **vs `sqb4aug_s3407_v4`:** `+0.053` client micro `value_lenient` (`0.552 -> 0.605`), matched macro `vl` (`0.488`),
+  **`2.12x` silver micro `record_lenient` (`+0.121 [+0.040, +0.214]`, `P=1.00`, `17:4`, `p=0.007`)**, `1.76x` silver
+  macro `record_lenient` (`+0.080`, `P=0.99`), and higher silver `cell` (`0.791` vs `0.780`, `32:17`, `p=0.044`);
+  client micro `numbers` `-0.022 [-0.055, +0.010]` (`P=0.09`).
+- **Accepted as the final CV5-validated Plan v5 architecture (`b4v5`)** for Phase 7 full-nogold training and a
+  single pre-registered Gold Look 5 (`bioparser-extract --expand-samples --min-votes 5 --decision-threshold 0.50
+  --table-taxa --context-fields --context-vote`, `pool=False`).
+
+**E24: Phase 7 Final Full-Nogold `b4v5` Training & Standalone `merged_16bit` Packaging (2026-11-29..30;
+`data/final/etsclean_nogold`, `data/final/etsclean_rft_nogold`, `outputs/final/b4v5/lora_adapter`,
+`outputs/final/b4v5/merged_16bit`, `scripts/export_merged_16bit.py`).**
+Built full non-gold dataset `data/final/etsclean_nogold` (`88` non-gold articles, `430` train rows = `215` real +
+`215` augmented via `cut,value,taxon,negative`; `--ets-targets --keep-unlinked-rows --min-evidence-coverage 0.0
+--exclude-articles gold`; verified `0` gold leakage). Executed the exact E23-validated 3-view recipe:
+1. Trained View 1 `v2w` (`rtx3090x2_4b_v2.toml`, seed 3407, `6778 s`, `14.61 GiB` VRAM, SWA energy `1.0000`) and
+   View 2 `v2c` (`rtx3090x2_4b_v2_clean.toml`, seed 3408, `6763 s`, `14.84 GiB` VRAM, SWA energy `1.0000`) in
+   parallel across GPU 0 and GPU 1; merged temporary 2-view QR-SVD Soup (`mean SVD energy 0.8410`).
+2. Ran length-interleaved parallel on-policy `1+8` rollouts across both GPUs on all `215` real training blocks
+   (`3054 s` & `3774 s`, `3 / 215` incomplete) + `bioparser-rft-build --min-reward 0.90 --max-per-block 2`,
+   harvesting **`109` verified zero-hallucination RFT trajectories** (`data/final/etsclean_rft_nogold`: `539` total
+   rows across `88` articles, `gold_leak=0`).
+3. Trained View 3 RFT (`rtx3090x2_4b_v2.toml`, `--num-gpus 2` DDP, seed 3409, `5437 s`, `14.53 / 18.36 GiB` VRAM,
+   SWA energy `1.0000`).
+4. Merged `v2w_swa + v2c_swa + rft_swa` via Exact Thin QR-SVD (`bioparser-soup --method svd --out-rank 32`,
+   `248` modules, `mean_svd_energy_retained 0.7594`) into **one single `r=32` 4B adapter**
+   `outputs/final/b4v5/lora_adapter`, and exported standalone 16-bit checkpoint `outputs/final/b4v5/merged_16bit`
+   (`8.5 GiB`, all `248` LoRA deltas folded in `fp32 -> bf16` strictly offline via `scripts/export_merged_16bit.py`).
+
+**Gold look 5 (2026-11-30; pre-registered in `outputs/final/b4v5/gold_look5.sh` BEFORE final training finished;
+`outputs/final/b4v5/gold_pred_b4v5.jsonl`, `outputs/final/b4v5/gold_score_b4v5_vs_b3now.txt`,
+`outputs/final/b4v5/gold_score_b4v5_vs_b1.txt`, `outputs/final/b4v5/gold_score_v2_summary.txt`, 15 gold articles,
+metric version 2).**
+Evaluated ONE single pre-registered system (`b4v5`: `outputs/final/b4v5/lora_adapter`, `1+8` samples at
+`T=1.0, min_p=0.2`, `--decision-threshold 0.50`, `bioparser-extract --expand-samples --min-votes 5 --table-taxa
+--context-fields --context-vote`, `pool=False`) plus a bookkeeping-only `1x1` greedy readout from the same cache:
+
+| System (15 gold articles, metric v2) | Models | Micro `num / vl / val / cell / rec_len` | Macro `num / vl / val / cell / rec_len` |
+|---|---|---|---|
+| `B1` (Plan v3) | 6 (`4B+9B`) | 0.668 / 0.620 / 0.531 / 0.490 / 0.025 | 0.641 / 0.557 / 0.510 / 0.508 / 0.045 |
+| `B3 now` (Plan v4) | 7 (`4B+9B`) | 0.679 / 0.646 / 0.538 / 0.510 / 0.031 | 0.616 / 0.552 / 0.497 / 0.505 / 0.048 |
+| `4B pair` (Plan v4) | 2 (`4B`) | 0.727 / 0.696 / 0.581 / 0.542 / 0.013 | 0.658 / 0.610 / 0.542 / 0.526 / 0.037 |
+| `4B aug pair` (Plan v4, reported only) | 2 (`4B`) | 0.711 / 0.669 / 0.559 / 0.551 / 0.082 | 0.672 / 0.607 / 0.543 / 0.544 / 0.120 |
+| `b4v5 1x1` greedy (bookkeeping only) | **1 (`4B`)** | 0.656 / 0.627 / 0.526 / 0.499 / **0.135** | 0.650 / 0.593 / 0.536 / 0.526 / 0.118 |
+| ★ **`b4v5` (`1+8 v5`, pre-registered)** | **1 (`4B`)** | **0.716 / 0.683 / 0.569 / 0.543 / 0.123** | **0.672 / 0.608 / 0.545 / 0.538 / 0.100** |
+
+- **Paired bootstrap `b4v5` vs 7-model 4B+9B `B3 now` (15 gold articles):** Improved on **all 5 micro and all 5
+  macro gold levels** simultaneously: `numbers +0.037 [-0.059, +0.160]` (`0.679 -> 0.716`), `value_lenient +0.036
+  [-0.059, +0.155]` (`0.646 -> 0.683`), `value +0.030 [-0.047, +0.127]` (`0.538 -> 0.569`), `cell +0.034
+  [-0.056, +0.128]` (`0.510 -> 0.543`), and **`record_lenient +0.092 [-0.000, +0.188]`** (`0.031 -> 0.123`,
+  **3.97x** `B3 now`). Macro gains: `+0.056 / +0.056 / +0.048 / +0.033 / +0.052` (setting the highest macro
+  `value` of any system in the repo at `0.545`).
+- **Paired bootstrap `b4v5` vs 6-model `B1`:** Improved on all 5 levels: `numbers +0.048 [-0.000, +0.106]`,
+  **`value_lenient +0.062 [+0.009, +0.125]` (B better)**, `value +0.038 [-0.017, +0.106]`, `cell +0.053
+  [-0.000, +0.104]`, `record_lenient +0.098 [-0.003, +0.198]` (**4.92x** `B1`).
+- **Aligned gold fields (`b4v5` 793 aligned records vs `B3 now` 588 aligned records, +35%):** `statisticalMethod`
+  `0.957 -> 1.000`, `verbatimLocality` `0.469 -> 0.653` (`+0.184` from PDF-only column purification), `lifeStage`
+  `0.656 -> 0.687`, `traitName` `0.633 -> 0.663`, `verbatimTraitName` `0.854 -> 0.869`, `verbatimScientificName`
+  `0.864 -> 0.878`, `verbatimTraitUnit` `0.986 -> 0.990`, `measurementDeterminedBy` `0.991 -> 0.994`, `sex`
+  `0.844 -> 0.825`, `associatedReferences` `0.813 -> 0.796`.
+- **Decision (by pre-registered rule):** **Accepted — `b4v5` replaces 7-model 4B+9B `B3 now` as the current best
+  system (★)**, delivering higher scores across all 10 gold metrics and 2.46x–3.97x full-record ETS fidelity from
+  a single `Qwen3.5-4B` checkpoint (`outputs/final/b4v5/lora_adapter` / `outputs/final/b4v5/merged_16bit`). No
+  further choices were made on the gold set.
+

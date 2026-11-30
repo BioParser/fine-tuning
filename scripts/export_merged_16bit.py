@@ -1,0 +1,113 @@
+"""Export ANY single LoRA adapter (SWA / Thin QR-SVD Soup / RFT / SimPO / SAPO) into a standalone
+merged_16bit Qwen3.5 checkpoint with bioparser_ft.json for single-model production deployment.
+
+Usage:
+    CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 uv run --offline python scripts/export_merged_16bit.py \
+        --adapter outputs/final/b4v3_final/lora_adapter_soup \
+        --out outputs/final/b4v3_final/merged_16bit
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from collections.abc import Sequence
+from pathlib import Path
+
+import torch
+from safetensors.torch import load_file
+from transformers import AutoModelForImageTextToText, AutoProcessor
+
+from bioparser_ft.infer import read_training_metadata
+from bioparser_ft.train import merged_metadata
+
+
+def merge_lora_inplace(base: torch.nn.Module, adapter_dir: Path) -> int:
+    """Apply every LoRA (lora_A, lora_B) weight delta directly onto base nn.Linear weights in fp32."""
+    acfg = json.loads((adapter_dir / "adapter_config.json").read_text(encoding="utf-8"))
+    r = int(acfg["r"])
+    alpha = float(acfg["lora_alpha"])
+    use_rslora = bool(acfg.get("use_rslora", False))
+    scale = alpha / math.sqrt(r) if use_rslora else alpha / r
+
+    tensors = load_file(str(adapter_dir / "adapter_model.safetensors"))
+    pairs: dict[str, dict[str, torch.Tensor]] = {}
+    for k, v in tensors.items():
+        if ".lora_A." in k:
+            prefix = k.split(".lora_A.", 1)[0]
+            pairs.setdefault(prefix, {})["A"] = v
+        elif ".lora_B." in k:
+            prefix = k.split(".lora_B.", 1)[0]
+            pairs.setdefault(prefix, {})["B"] = v
+        else:
+            raise ValueError(f"unexpected adapter tensor key: {k}")
+
+    modules = dict(base.named_modules())
+    merged_count = 0
+    for prefix, ab in pairs.items():
+        if "A" not in ab or "B" not in ab:
+            raise ValueError(f"incomplete LoRA pair for {prefix}")
+        mod_name = prefix
+        for strip in ("base_model.model.", "base_model."):
+            if mod_name.startswith(strip):
+                mod_name = mod_name[len(strip) :]
+                break
+        if mod_name not in modules:
+            raise KeyError(f"adapter target module not found in base model: {mod_name}")
+        mod = modules[mod_name]
+        weight = getattr(mod, "weight", None)
+        if not isinstance(weight, torch.Tensor):
+            raise TypeError(f"module {mod_name} has no tensor weight")
+        a = ab["A"].to(device=weight.device, dtype=torch.float32)
+        b = ab["B"].to(device=weight.device, dtype=torch.float32)
+        delta = (b @ a) * scale
+        if delta.shape != weight.shape:
+            raise ValueError(f"shape mismatch on {mod_name}: delta {delta.shape} != weight {weight.shape}")
+        with torch.no_grad():
+            weight.copy_((weight.float() + delta).to(dtype=weight.dtype))
+        merged_count += 1
+    return merged_count
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(description="Merge a single LoRA adapter into a standalone 16-bit model.")
+    ap.add_argument("--adapter", type=Path, required=True, help="source LoRA adapter directory")
+    ap.add_argument("--out", type=Path, required=True, help="output directory for merged_16bit model")
+    ap.add_argument("--dtype", choices=("bf16", "fp16"), default="bf16")
+    args = ap.parse_args(argv)
+
+    meta = read_training_metadata(args.adapter)
+    if meta is None:
+        raise SystemExit(f"{args.adapter}: missing bioparser_ft.json")
+    cfg = meta.get("config") or {}
+    base_name = str(cfg["model_name"])
+    revision = cfg.get("model_revision") or meta.get("base_model_commit")
+    torch_dtype = torch.bfloat16 if args.dtype == "bf16" else torch.float16
+
+    base = AutoModelForImageTextToText.from_pretrained(
+        base_name,
+        revision=revision,
+        dtype=torch_dtype,
+        device_map="auto",
+        local_files_only=True,
+    )
+    n_merged = merge_lora_inplace(base, args.adapter)
+    processor = AutoProcessor.from_pretrained(str(args.adapter), local_files_only=True)
+
+    args.out.mkdir(parents=True, exist_ok=True)
+    base.save_pretrained(str(args.out), safe_serialization=True)
+    processor.save_pretrained(str(args.out))
+    out_meta = {
+        **merged_metadata(meta),
+        "merged_from_adapter": str(args.adapter),
+        "merged_lora_modules": n_merged,
+    }
+    (args.out / "bioparser_ft.json").write_text(
+        json.dumps(out_meta, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    print(f"merged_16bit model saved to {args.out} ({n_merged} LoRA modules merged in fp32 -> {args.dtype})")
+
+
+if __name__ == "__main__":
+    main()

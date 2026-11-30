@@ -81,8 +81,17 @@ SUBROWS_TABLE = (
 def test_number_cells_and_header_rows() -> None:
     assert is_number_cell("40.1 ± 1.2") and is_number_cell("n = 5") and is_number_cell("41.3^a")
     assert not is_number_cell("Males (n = 5)") and not is_number_cell("FA (mm)")
+    for code in ("PC1", "PC 2", "PC1(19.65%)", "CM3", "M2-M2", "M1L", "C-M3", "ND2", "G09248", "2n", "DF1", "CF 1"):
+        assert not is_number_cell(code), code
     doc = doc_of(table(ROWS_TABLE))
     assert header_rows(doc.tables[0]) == 1
+    tooth_table = doc_of(
+        table(
+            "<table><tr><td>Species</td><td>CM3</td><td>M2-M2</td><td>PC1</td></tr>"
+            "<tr><td>Myotis ater</td><td>6.2</td><td>5.4</td><td>0.45</td></tr></table>"
+        )
+    ).tables[0]
+    assert header_rows(tooth_table) == 1
 
 
 def test_values_in_the_cells_of_one_row() -> None:

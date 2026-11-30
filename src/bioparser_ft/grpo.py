@@ -227,6 +227,7 @@ def load_trainable_adapter(adapter_dir: Path, max_seq_length: int) -> tuple[Any,
         max_seq_length=max_seq_length,
         lora_r=int(saved["lora_r"]),
         lora_alpha=int(saved["lora_alpha"]),
+        use_rslora=bool(saved.get("use_rslora", False)),
         target_modules=tuple(saved["target_modules"]),
         tiled_mlp=bool(saved.get("tiled_mlp", True)),
         load_in_4bit=bool(saved.get("load_in_4bit", False)),  # As in the SFT: 16-bit LoRA or QLoRA

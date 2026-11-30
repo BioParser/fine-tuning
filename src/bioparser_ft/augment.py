@@ -24,6 +24,7 @@ counts the reason. At most NEGATIVE_SHARE of the simulated examples have no rows
 
 from __future__ import annotations
 
+import math
 import random
 import re
 from collections import Counter, defaultdict
@@ -32,11 +33,20 @@ from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from .blocks import LabelledBlocks, has_table, in_block, label_blocks, prune_cells
+from .blocks import (
+    LabelledBlocks,
+    _html_header_rows,
+    _table_rows,
+    has_table,
+    in_block,
+    label_blocks,
+    prune_cells,
+)
 from .coverage import SUPPORT_COLUMNS, VALUE_COLUMNS, numbers_in
+from .maptask import NEW_NAME
 from .schema import MODEL_COLUMNS
 
-METHODS = ("cut", "value", "taxon", "negative")
+METHODS = ("cut", "value", "taxon", "negative", "negative_table", "table_permute")
 CUT_CHARS = 24_000
 VALUE_FACTOR = (0.85, 1.15)  # The range of the factor of the value method
 MIN_VALUE_CHANGE = 0.03  # The factor is at least this far from 1, so that most values change
@@ -50,9 +60,25 @@ Row = Mapping[str, str]
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")  # The number tokens of coverage.numbers_in
 _DECIMAL = re.compile(r"(\d+)([.,])(\d+)")
 _BINOMIAL = re.compile(r"([A-Z][a-z]{2,}) ([a-z]{3,})")
+_TRINOMIAL = re.compile(r"([A-Z][a-z]{2,}) ([a-z]{3,}) ([a-z]{3,})")
 _GENUS = re.compile(r"[A-Z][a-z]{2,}")
 _HTML_TABLE = re.compile(r"<table\b.*?</table>", re.IGNORECASE | re.DOTALL)
 _PIPE_TABLE = re.compile(r"(?:^[ \t]*\|.*(?:\n|$))+", re.MULTILINE)
+_MEASUREMENT_LEAK = re.compile(
+    r"\d+\.\d+\s*(?:±|\\pm)|\d+\.\d+\s*(?:mm|cm|g|kg|mg|kHz|Hz|mL|ml)\b",
+    re.IGNORECASE,
+)
+_MEASUREMENT_TABLE_CUE = re.compile(
+    r"(?:±|\\pm|\b(?:mm|cm|kg|mg|khz|forearm|skull|condylobasal|zygomatic|braincase|body\s+mass|"
+    r"body\s+weight|head[\s-]+body|tail\s+length|ear\s+length|hind\s*foot|mean\s*±|sd\b|s\.d\.))",
+    re.IGNORECASE,
+)
+_NON_MEASUREMENT_TABLE_CUE = re.compile(
+    r"\b(?:voucher|museum|accession|genbank|cytb|coi|locality|localities|coordinates|latitude|"
+    r"longitude|abbreviation|abbreviations|anova|manova|pca|pc\s*1|pc1|eigenvalue|p[\s-]*value|"
+    r"loading|loadings|primer|primers|haplotype|haplotypes|specimen\s+list)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -97,11 +123,14 @@ def real_blocks(article: Article) -> list[tuple[str, Block]]:
     return out
 
 
-def finish(block: Block, rows: Iterable[Row], *, strict: bool = True) -> Block | str:
+def finish(
+    block: Block, rows: Iterable[Row], *, strict: bool = True, allow_empty_table: bool = False
+) -> Block | str:
     """Apply the checks of a real example. Return the block with the rows, or why it is dropped.
 
     strict: the rows come from a change of rows that passed the checks, so prune_cells must not
     remove a cell. A removed cell shows that the text and the rows did not change in the same way.
+    allow_empty_table: only True for verified non-measurement hard-negative table blocks.
     """
     out: list[Row] = []
     seen: set[tuple[str, ...]] = set()
@@ -123,7 +152,7 @@ def finish(block: Block, rows: Iterable[Row], *, strict: bool = True) -> Block |
         for col in VALUE_COLUMNS:
             if not numbers_in(row.get(col, ""), min_value=0) <= allowed:
                 return "a number of the target is not in the input"
-    if not out and has_table(block.text):
+    if not out and has_table(block.text) and not allow_empty_table:
         return "a table without rows"  # As build_dataset: perhaps a table that the curator did not label
     return replace(block, rows=tuple(out))
 
@@ -163,6 +192,8 @@ def value_variant(block: Block, rng: random.Random) -> Block | str:
         factor = Decimal(str(round(rng.uniform(low, high), 4)))
     places: dict[Decimal, int] = {}  # Each decimal value of the rows, and its most decimals there
     for rec in block.rows:
+        if rec.get("verbatimTraitUnit", "").strip() == "%":
+            continue  # Never scale percentages past physical [0, 100] bounds
         for col in SUPPORT_COLUMNS:
             for token in _NUMBER.findall(rec.get(col, "")):
                 if parsed := _decimal(token):
@@ -188,7 +219,9 @@ def value_variant(block: Block, rng: random.Random) -> Block | str:
         return out.replace(".", ",") if "," in token else out
 
     rows = [
-        {c: (_NUMBER.sub(one, v) if c in SUPPORT_COLUMNS else v) for c, v in rec.items()}
+        rec
+        if rec.get("verbatimTraitUnit", "").strip() == "%"
+        else {c: (_NUMBER.sub(one, v) if c in SUPPORT_COLUMNS else v) for c, v in rec.items()}
         for rec in block.rows
     ]
     if any(_in_order(old) and not _in_order(rec) for old, rec in zip(block.rows, rows, strict=True)):
@@ -247,44 +280,64 @@ def _same_case(new: str, old: str) -> str:
     return new.upper() if old.isupper() and any(c.isalpha() for c in old) else new
 
 
+def _split_taxon_name(name: str) -> tuple[str, tuple[str, ...], str] | None:
+    """Parse 'Genus', 'Genus species', or 'Genus species subspecies' (with optional 'sp. nov.' suffix)."""
+    cleaned = name.strip()
+    suffix = ""
+    if m_new := NEW_NAME.search(cleaned):
+        suffix = m_new.group(0)
+        cleaned = cleaned[: m_new.start()].strip()
+    if m := _TRINOMIAL.fullmatch(cleaned):
+        return m.group(1), (m.group(2), m.group(3)), suffix
+    if m := _BINOMIAL.fullmatch(cleaned):
+        return m.group(1), (m.group(2),), suffix
+    if _GENUS.fullmatch(cleaned):
+        return cleaned, (), suffix
+    return None
+
+
 def taxon_variant(
     block: Block,
     pool: Mapping[str, Genus],
     article_genera: set[str],
     rng: random.Random,
 ) -> Block | str:
-    """Replace the genera and species of the rows with real names of other train articles.
+    """Replace the genera and epithets of the rows with real names of other train articles.
 
+    Supports 'Genus', 'Genus species', 'Genus species subspecies', and optional 'sp. nov.' suffix.
     The new genus is not in the article (article_genera) and not in the text. It is one of the
-    TAXON_CHOICES genera whose articles have the most trait words of the block. Each "Genus epithet"
-    of the rows gets a species of the new genus. In the text, "Genus epithet", "G. epithet" and
-    "Genus" change (in title case and in capital letters). The citation of the rows (references) changes in the
-    same way: the title often names the genus, and the target must not name a genus that is not in
-    the input. The example is dropped if an old genus or epithet stays in the text or the citation.
+    TAXON_CHOICES genera whose articles have the most trait words of the block. In the text, full
+    and abbreviated forms change (in title case and in capital letters), along with the citation.
+    The example is dropped if an old genus or epithet stays in the text or the citation.
     """
-    species: dict[str, set[str]] = defaultdict(set)  # Old genus -> old epithets
+    species: dict[str, set[str]] = defaultdict(set)  # Old genus -> distinct old epithets
+    trinomials: set[tuple[str, str, str]] = set()
+    parsed_names: list[tuple[str, tuple[str, ...], str]] = []
     for rec in block.rows:
-        name = rec.get("verbatimScientificName", "").strip()
-        if m := _BINOMIAL.fullmatch(name):
-            species[m.group(1)].add(m.group(2))
-        elif _GENUS.fullmatch(name):
-            species.setdefault(name, set())
-        else:
+        parsed = _split_taxon_name(rec.get("verbatimScientificName", ""))
+        if parsed is None:
             return "a name that is not 'Genus' or 'Genus epithet'"
+        genus, epithets, _ = parsed
+        parsed_names.append(parsed)
+        species.setdefault(genus, set())
+        for ep in epithets:
+            species[genus].add(ep)
+        if len(epithets) == 2:
+            trinomials.add((genus, epithets[0], epithets[1]))
     citations = "\n".join(sorted({rec.get("references", "") for rec in block.rows}))
     words = set(re.findall(r"[a-z]+", f"{block.text}\n{block.head}\n{citations}".casefold()))
     block_words = _trait_words(block.rows)
     genus_of: dict[str, str] = {}
     epithet_of: dict[tuple[str, str], str] = {}
     for genus in sorted(species):
-        epithets = sorted(species[genus])
+        ep_list = sorted(species[genus])
         choices = [
             g
             for g in pool
             if g not in article_genera
             and g.casefold() not in words
             and g not in genus_of.values()
-            and len(pool[g].epithets) >= len(epithets)
+            and len(pool[g].epithets) >= len(ep_list)
         ]
         if not choices:
             return "no other genus with enough species"
@@ -296,7 +349,7 @@ def taxon_variant(
         best = sorted(choices, key=lambda g: (-overlap(g), g))[:TAXON_CHOICES]
         genus_of[genus] = rng.choice(best)
         for old, new in zip(
-            epithets, rng.sample(list(pool[genus_of[genus]].epithets), len(epithets)), strict=True
+            ep_list, rng.sample(list(pool[genus_of[genus]].epithets), len(ep_list)), strict=True
         ):
             epithet_of[(genus, old)] = new
     if any(n > 1 for n in Counter((g[0], e) for g, e in epithet_of).values()):
@@ -304,6 +357,12 @@ def taxon_variant(
 
     forms: dict[str, str] = {}  # The text form without spaces, casefolded -> the new form
     patterns: list[str] = []
+    for genus, e1, e2 in sorted(trinomials):
+        n1, n2 = epithet_of[(genus, e1)], epithet_of[(genus, e2)]
+        forms[f"{genus}{e1}{e2}".casefold()] = f"{genus_of[genus]} {n1} {n2}"
+        forms[f"{genus[0]}.{e1}{e2}".casefold()] = f"{genus_of[genus][0]}. {n1} {n2}"
+        for g, a, b in ((genus, e1, e2), (genus.upper(), e1.upper(), e2.upper())):
+            patterns += [rf"{g}\s+{a}\s+{b}", rf"{g[0]}\.\s*{a}\s+{b}"]
     for (genus, old), new in epithet_of.items():
         forms[f"{genus}{old}".casefold()] = f"{genus_of[genus]} {new}"
         forms[f"{genus[0]}.{old}".casefold()] = f"{genus_of[genus][0]}. {new}"
@@ -328,12 +387,12 @@ def taxon_variant(
     if old_words & new_words:
         return "an old genus or epithet stays in the text or the citation"
     rows = []
-    for rec in block.rows:
-        name = rec.get("verbatimScientificName", "").strip()
-        if m := _BINOMIAL.fullmatch(name):
-            name = f"{genus_of[m.group(1)]} {epithet_of[(m.group(1), m.group(2))]}"
+    for rec, (genus, epithets, suffix) in zip(block.rows, parsed_names, strict=True):
+        if epithets:
+            new_ep = " ".join(epithet_of[(genus, ep)] for ep in epithets)
+            name = f"{genus_of[genus]} {new_ep}{suffix}"
         else:
-            name = genus_of[name]
+            name = f"{genus_of[genus]}{suffix}"
         rows.append(
             {**rec, "verbatimScientificName": name, "references": pattern.sub(one, rec.get("references", ""))}
         )
@@ -401,7 +460,72 @@ def negative_variant(block: Block) -> Block | str:
             rec, text, block.head
         ):
             rows.append(rec)
+    if not rows and _MEASUREMENT_LEAK.search(text):
+        return "remaining text still contains measurements"
     return finish(replace(block, text=text), rows, strict=False)
+
+
+def is_non_measurement_table(block_text: str) -> bool:
+    """True if block_text has a table with explicit non-measurement cues (voucher, locality, GenBank,
+    ANOVA, PCA, abbreviations) and zero measurement/unit cues in the block."""
+    if not has_table(block_text):
+        return False
+    if _MEASUREMENT_LEAK.search(block_text) or _MEASUREMENT_TABLE_CUE.search(block_text):
+        return False
+    return _NON_MEASUREMENT_TABLE_CUE.search(block_text) is not None
+
+
+def negative_table_blocks(article: Article) -> list[tuple[str, Block]]:
+    """Verified non-measurement table blocks from an article (hard negatives with <table>)."""
+    lab = article.labelled
+    out: list[tuple[str, Block]] = []
+    for part, (text, rows) in enumerate(zip(lab.blocks, lab.rows, strict=True), start=1):
+        if rows or not is_non_measurement_table(text):
+            continue
+        out.append(
+            (
+                f"{article.id}#{part}~negative_table",
+                Block(article.id, part, len(lab.blocks), text, lab.head, ()),
+            )
+        )
+    return out
+
+
+def table_permute_variant(block: Block, rng: random.Random) -> Block | str:
+    """Permute non-header data rows in HTML measurement tables (without rowspan) to break row-order
+    and ditto memorization while preserving exact table semantics."""
+    values: set[str] = set()
+    for rec in block.rows:
+        for col in SUPPORT_COLUMNS:
+            values |= numbers_in(rec.get(col, ""))
+    if not values:
+        return "no numeric values to anchor table"
+    pieces: list[str] = []
+    last = 0
+    changed = False
+    for m in _HTML_TABLE.finditer(block.text):
+        table = m.group(0)
+        if not (numbers_in(table) & values) or "rowspan" in table.casefold():
+            continue
+        start, rows, end = _table_rows(table)
+        if len(rows) < 4:
+            continue
+        n_head = _html_header_rows(rows)
+        body = rows[n_head:]
+        if len(body) < 3:
+            continue
+        perm = list(body)
+        rng.shuffle(perm)
+        if perm == body:
+            perm = [*body[1:], body[0]]
+        pieces.append(block.text[last : m.start()])
+        pieces.append(start + "".join(rows[:n_head]) + "".join(perm) + end)
+        last = m.end()
+        changed = True
+    if not changed:
+        return "no permutable HTML measurement table"
+    pieces.append(block.text[last:])
+    return finish(replace(block, text="".join(pieces)), block.rows)
 
 
 def cut_blocks(article: Article, cut_chars: int = CUT_CHARS) -> list[tuple[str, Block]]:
@@ -421,22 +545,45 @@ def cut_blocks(article: Article, cut_chars: int = CUT_CHARS) -> list[tuple[str, 
     return out
 
 
-def _select(candidates: Mapping[str, list[Variant]], n: int, salt: str) -> list[Variant]:
-    """n variants: one of each method in turn, at most NEGATIVE_SHARE of n without rows."""
+def _select(
+    candidates: Mapping[str, list[Variant]],
+    n: int,
+    salt: str,
+    *,
+    max_per_article: int | None = None,
+) -> list[Variant]:
+    """n variants: one of each method in turn, at most NEGATIVE_SHARE of n without rows, and an
+    optional per-article cap so one mega-article cannot monopolize the augmented split."""
     queues = {m: random.Random(f"{salt}:select:{m}").sample(c, len(c)) for m, c in candidates.items()}
     max_negative = int(NEGATIVE_SHARE * n)
     chosen: list[Variant] = []
     negatives = 0
+    per_article: Counter[str] = Counter()
+    deferred: dict[str, list[Variant]] = {m: [] for m in queues}
     while len(chosen) < n and any(queues.values()):
-        for queue in queues.values():
+        for method, queue in queues.items():
             while queue and len(chosen) < n:
                 variant = queue.pop()
+                if not variant.block.rows and negatives >= max_negative:
+                    continue
+                if max_per_article is not None and per_article[variant.block.article_id] >= max_per_article:
+                    deferred[method].append(variant)
+                    continue
                 if not variant.block.rows:
-                    if negatives >= max_negative:
-                        continue
                     negatives += 1
+                per_article[variant.block.article_id] += 1
                 chosen.append(variant)
                 break
+    # Only spill past max_per_article if there are too few distinct articles to hit n
+    if len(chosen) < n and any(deferred.values()):
+        for queue in deferred.values():
+            while queue and len(chosen) < n:
+                variant = queue.pop()
+                if not variant.block.rows and negatives >= max_negative:
+                    continue
+                if not variant.block.rows:
+                    negatives += 1
+                chosen.append(variant)
     return chosen
 
 
@@ -448,6 +595,7 @@ def simulate(
     methods: Sequence[str] = METHODS,
     salt: str = "",
     cut_chars: int = CUT_CHARS,
+    max_per_article: int | None = None,
 ) -> tuple[list[Variant], dict[str, Any]]:
     """The simulated examples for the train articles: (factor - 1) * real_examples of them, or all
     the variants that pass the checks if there are fewer. The same salt gives the same result."""
@@ -468,11 +616,14 @@ def simulate(
         if "cut" in candidates:
             for variant_id, block in cut_blocks(article, cut_chars):
                 add("cut", variant_id, article.id, finish(block, block.rows))
+        if "negative_table" in candidates:
+            for variant_id, block in negative_table_blocks(article):
+                add("negative_table", variant_id, article.id, finish(block, (), allow_empty_table=True))
         genera = {r.get("verbatimScientificName", "").split(" ")[0] for r in article.records}
         for block_id, block in real_blocks(article):
             if not block.rows:
                 continue  # A block of text without rows: nothing to change
-            for method in ("value", "taxon", "negative"):
+            for method in ("value", "taxon", "negative", "table_permute"):
                 if method not in candidates:
                     continue
                 rng = random.Random(f"{salt}:{method}:{block_id}")
@@ -480,11 +631,16 @@ def simulate(
                     result = value_variant(block, rng)
                 elif method == "taxon":
                     result = taxon_variant(block, pool, genera, rng)
+                elif method == "table_permute":
+                    result = table_permute_variant(block, rng)
                 else:
                     result = negative_variant(block)
                 add(method, f"{block_id}~{method}", block_id, result)
     target = max(0, round((factor - 1) * real_examples))
-    chosen = _select(candidates, target, salt)
+    cap = max_per_article
+    if cap is None and len(articles) >= 5 and target > 0:
+        cap = max(4, math.ceil(0.08 * target))
+    chosen = _select(candidates, target, salt, max_per_article=cap)
     report = {
         "factor": factor,
         "methods": list(candidates),

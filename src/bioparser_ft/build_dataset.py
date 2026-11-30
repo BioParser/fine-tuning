@@ -52,8 +52,21 @@ from typing import Any
 
 from .augment import METHODS as AUGMENT_METHODS
 from .augment import Article, simulate
-from .blocks import DEFAULT_BLOCK_CHARS, LabelledBlocks, block_glossary, has_table, label_blocks
-from .coverage import Coverage, label_coverage, numbers_in, row_support
+from .blocks import (
+    DEFAULT_BLOCK_CHARS,
+    LabelledBlocks,
+    article_head,
+    block_glossary,
+    has_table,
+    in_block,
+    label_blocks,
+    prune_cells,
+    split_blocks,
+)
+from .coverage import SUPPORT_COLUMNS, Coverage, label_coverage, numbers_in, row_support
+from .document import load_document
+from .ets_targets import assign_rows_with_evidence, purify_article_records
+from .evidence import index_document, link_records
 from .linking import LinkResult, Pair, link
 from .markdown import clean_markdown
 from .rowformat import to_model_text, traits_text
@@ -271,19 +284,31 @@ def unique_article_rows(records: list[Record], warnings: list[str]) -> tuple[lis
 
 
 def exclusion_reason(
-    records: Sequence[Record], cov: Coverage, min_coverage: float, min_name_coverage: float
+    records: Sequence[Record],
+    cov: Coverage,
+    min_coverage: float,
+    min_name_coverage: float,
+    *,
+    evidence_ratio: float | None = None,
+    min_evidence_coverage: float = 0.0,
 ) -> str | None:
-    """Step 3 of the build: the reason to exclude an article, or None. cov is label_coverage of its rows."""
+    """Step 3 of the build: the reason to exclude an article, or None. cov is label_coverage of its rows.
+
+    Value coverage (when enough numbers exist) and name coverage are checked jointly, so supplement
+    datasets whose taxa are absent from the PDF cannot bypass exclusion via coincidental numbers.
+    """
     if not records:
         return "no label rows"
-    if cov.value_ratio is not None and cov.values_total >= MIN_VALUES_TO_JUDGE:
-        if cov.value_ratio < min_coverage:
-            return f"value coverage {cov.value_ratio:.0%} < {min_coverage:.0%}"
-        return None
-    # Names are a weaker signal (curators may update taxonomy), so they decide only
-    # when there are too few numbers to judge.
+    if (
+        cov.value_ratio is not None
+        and cov.values_total >= MIN_VALUES_TO_JUDGE
+        and cov.value_ratio < min_coverage
+    ):
+        return f"value coverage {cov.value_ratio:.0%} < {min_coverage:.0%}"
     if cov.name_ratio is not None and cov.name_ratio < min_name_coverage:
         return f"name coverage {cov.name_ratio:.0%} < {min_name_coverage:.0%}"
+    if evidence_ratio is not None and min_evidence_coverage > 0 and evidence_ratio < min_evidence_coverage:
+        return f"evidence coverage {evidence_ratio:.0%} < {min_evidence_coverage:.0%}"
     return None
 
 
@@ -300,6 +325,7 @@ class ExampleInfo:
     missing_values_sample: list[str]
     excluded_reason: str | None
     warnings: list[str]
+    evidence_coverage: float | None = None
     duplicate_rows: int = 0  # Removed: equal to an earlier row
     unsupported_rows: int = 0  # Removed: no value of the row is in the parsed text
     partly_supported_rows: int = 0  # Kept: some values of the row are not in the parsed text
@@ -309,7 +335,7 @@ class ExampleInfo:
     rows_without_values_after_pruning: int = 0  # Removed: prune_cells emptied all their values
     n_blocks: int = 0  # The number of examples of the article (blocks.split_blocks)
     blocks_without_rows: int = 0  # Blocks of text without label rows: the target is only the header
-    table_blocks_without_rows: int = 0  # Not used: blocks with a table but without label rows
+    table_blocks_without_rows: int = 0  # Not used in train/val: blocks with a table but without label rows
 
 
 def build(
@@ -322,6 +348,7 @@ def build(
     test_fraction: float = 0.1,
     min_coverage: float = 0.5,
     min_name_coverage: float = 0.5,
+    min_evidence_coverage: float = 0.0,
     salt: str = "bioparser-split-v1",
     keep_unsupported_rows: bool = False,
     folds: int = 0,
@@ -336,6 +363,11 @@ def build(
     augment_methods: Sequence[str] = AUGMENT_METHODS,
     exclude: Collection[str] = frozenset(),
     table_form: str = DEFAULT_TABLE_FORM,
+    ets_targets: bool = False,
+    align_names: bool = False,
+    keep_unlinked_rows: bool = False,
+    drop_references: bool = False,
+    keep_test_table_blocks: bool = True,
 ) -> dict[str, Any]:
     if table_form not in TABLE_FORMS:
         raise ValueError(f"unknown table form {table_form!r}; use one of {TABLE_FORMS}")
@@ -434,23 +466,88 @@ def build(
             )
             continue
         records, duplicate_rows = unique_article_rows(records, warnings)
+        # Preserve original citation for split hashing even if drop_references=True strips ref from targets
+        original_citation = _citation_key(records)
+        original_reference = records[0]["references"] if records else ""
 
         cov = label_coverage(markdown, records)
+        # Check cheap text-level coverage and --exclude-articles FIRST before loading structured JSON / linking evidence
         reason = exclusion_reason(records, cov, min_coverage, min_name_coverage)
         if reason is None and example_id in exclude:
             reason = "held out (--exclude-articles)"  # For example the gold articles: in no split
 
+        doc = None
+        ev_ratio: float | None = None
+        purified_records: list[dict[str, str]] | None = None
+        purified_evidences = None
+        purify_cells_removed: Counter[str] = Counter()
+        if (
+            reason is None
+            and (ets_targets or min_evidence_coverage > 0)
+            and pair.markdown.path.suffix == ".zip"
+            and records
+        ):
+            try:
+                doc = load_document(pair.markdown.path, key=example_id)
+            except (OSError, ValueError) as exc:
+                warnings.append(f"structured_content unavailable for evidence check: {exc}")
+                doc = None
+        if doc is not None:
+            if ets_targets:
+                purified_records, purified_evidences, pstats = purify_article_records(
+                    doc,
+                    records,
+                    drop_references=drop_references,
+                    align_names=align_names,
+                    keep_unlinked_rows=keep_unlinked_rows,
+                )
+                ev_ratio = pstats.evidence_ratio
+                purify_cells_removed = pstats.cells_removed
+            else:
+                evs = link_records(records, index_document(doc))
+                ev_ratio = sum(e.kind != "none" for e in evs) / len(evs) if evs else None
+            reason = exclusion_reason(
+                records,
+                cov,
+                min_coverage,
+                min_name_coverage,
+                evidence_ratio=ev_ratio,
+                min_evidence_coverage=min_evidence_coverage,
+            )
+
         unsupported = partly = 0
         if reason is None:
-            text_numbers = numbers_in(markdown)
-            support = [row_support(rec, text_numbers) for rec in records]
-            partly = support.count("some")
-            if not keep_unsupported_rows:
-                kept = [rec for rec, s in zip(records, support, strict=True) if s != "none"]
-                unsupported = len(records) - len(kept)
-                records = kept
+            if ets_targets and purified_records is not None:
+                if keep_unlinked_rows and not keep_unsupported_rows:
+                    text_numbers = numbers_in(markdown)
+                    support = [row_support(rec, text_numbers) for rec in purified_records]
+                    partly = support.count("some")
+                    kept_pairs = [
+                        (rec, ev)
+                        for rec, ev, s in zip(purified_records, purified_evidences or [], support, strict=True)
+                        if s != "none"
+                    ]
+                    unsupported = len(records) - len(kept_pairs)
+                    records = [r for r, _ in kept_pairs]
+                    purified_evidences = [e for _, e in kept_pairs]
+                else:
+                    unsupported = len(records) - len(purified_records)
+                    records = purified_records
                 if not records:
-                    reason = "no label row has a value in the parsed text"
+                    reason = "no label row has PDF evidence"
+            else:
+                if drop_references:
+                    for rec in records:
+                        rec["references"] = ""
+                text_numbers = numbers_in(markdown)
+                support = [row_support(rec, text_numbers) for rec in records]
+                partly = support.count("some")
+                if not keep_unsupported_rows:
+                    kept = [rec for rec, s in zip(records, support, strict=True) if s != "none"]
+                    unsupported = len(records) - len(kept)
+                    records = kept
+                    if not records:
+                        reason = "no label row has a value in the parsed text"
 
         # Split into blocks, and give each row to a block (blocks.label_blocks). A row that its block
         # does not support (no value, or a value without the name of the taxon) teaches the model to
@@ -459,13 +556,49 @@ def build(
         labelled = LabelledBlocks([], "", [], [])
         records_before_blocks = records
         if reason is None:
-            labelled = label_blocks(
-                markdown,
-                records,
-                block_chars,
-                keep_unsupported_rows=keep_unsupported_rows,
-                keep_all_cells=keep_all_cells,
-            )
+            if ets_targets and doc is not None and purified_evidences is not None:
+                part_blocks = split_blocks(markdown, block_chars)
+                part_head = article_head(markdown) if len(part_blocks) > 1 else ""
+                block_of_row = assign_rows_with_evidence(part_blocks, records, purified_evidences, doc, part_head)
+                labelled = LabelledBlocks(part_blocks, part_head, [], list(records))
+                labelled.cells_removed.update(purify_cells_removed)
+                kept_rows: list[dict[str, str]] = []
+                kept_blocks: list[int] = []
+                seen_block_rows: set[tuple[int, tuple[str, ...]]] = set()
+                for orig, b in zip(records, block_of_row, strict=True):
+                    if not keep_unsupported_rows and not in_block(orig, part_blocks[b], part_head):
+                        labelled.not_in_block += 1
+                        continue
+                    if not keep_all_cells:
+                        rec, removed = prune_cells(orig, part_blocks[b], part_head)
+                        labelled.cells_removed.update(removed)
+                        if any(orig.get(c) for c in SUPPORT_COLUMNS) and not any(
+                            rec.get(c) for c in SUPPORT_COLUMNS
+                        ):
+                            labelled.no_values_left += 1
+                            continue
+                    else:
+                        rec = dict(orig)
+                    key = (b, tuple(rec.get(c, "") for c in MODEL_COLUMNS))
+                    if key in seen_block_rows:
+                        labelled.pruned_duplicates += 1
+                        continue
+                    seen_block_rows.add(key)
+                    kept_rows.append(rec)
+                    kept_blocks.append(b)
+                labelled.records = kept_rows
+                labelled.rows = [
+                    [r for r, b in zip(kept_rows, kept_blocks, strict=True) if b == i]
+                    for i in range(len(part_blocks))
+                ]
+            else:
+                labelled = label_blocks(
+                    markdown,
+                    records,
+                    block_chars,
+                    keep_unsupported_rows=keep_unsupported_rows,
+                    keep_all_cells=keep_all_cells,
+                )
             records = labelled.records
             if not records:
                 reason = "no label row has its values and its taxon in one block"
@@ -473,7 +606,7 @@ def build(
         rows_of_block = labelled.rows if reason is None else []
         head = labelled.head
 
-        citation = _citation_key(records)
+        citation = original_citation or _citation_key(records)
         if citation:
             owner = citation_owner.setdefault(citation, example_id)
             if owner != example_id:
@@ -500,6 +633,7 @@ def build(
                 missing_values_sample=cov.missing_values,
                 excluded_reason=reason,
                 warnings=warnings,
+                evidence_coverage=ev_ratio,
                 duplicate_rows=duplicate_rows,
                 unsupported_rows=unsupported,
                 partly_supported_rows=partly,
@@ -522,7 +656,7 @@ def build(
             "article_id": example_id,
             "source_markdown": pair.markdown.path.name,
             "source_tsvs": [p.name for p in pair.tsv_paths],
-            "references": records[0]["references"],
+            "references": original_reference,
             "value_coverage": cov.value_ratio,
         }
         if split == "train" and augment_factor > 1.0:
@@ -531,8 +665,8 @@ def build(
         # The text is cleaned one time, as at inference (schema.article_messages). A second clean can
         # give a different text: for example, NFC runs before the code removes zero-width characters.
         for part, (block, block_rows) in enumerate(zip(blocks, rows_of_block, strict=True), start=1):
-            if not block_rows and has_table(block):
-                continue  # Possibly a table that the curator did not label. The part numbers stay.
+            if (split != "test" or not keep_test_table_blocks) and not block_rows and has_table(block):
+                continue  # Possibly a table that the curator did not label. Test split matches production 1:1.
             block_id = example_id if len(blocks) == 1 else f"{example_id}#{part}"
             where: dict[str, Any] = {
                 "block": block,
@@ -612,6 +746,8 @@ def build(
         "two_step": two_step,
         "block_chars": block_chars,
         "glossary": glossary,
+        "ets_targets": ets_targets,
+        "drop_references": drop_references,
         **({"table_form": table_form} if table_form != DEFAULT_TABLE_FORM else {}),
         "manifest": str(manifest) if manifest else None,
         "folds": {"folds": folds, "fold": fold} if folds else None,
@@ -719,6 +855,32 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     ap.add_argument("--min-name-coverage", type=float, default=0.5)
     ap.add_argument(
+        "--min-evidence-coverage",
+        type=float,
+        default=0.0,
+        help="min share of label rows linked to PDF evidence (e.g. 0.65 excludes supplement articles; 0 disables)",
+    )
+    ap.add_argument(
+        "--ets-targets",
+        action="store_true",
+        help="purify training targets against local PDF evidence (ets_targets.py): strip client-added non-PDF columns and align traits to PDF wording",
+    )
+    ap.add_argument(
+        "--align-names",
+        action="store_true",
+        help="with --ets-targets: also shorten verbatimScientificName to table abbreviations (default: keep full genus matching prompt and taxon_variant)",
+    )
+    ap.add_argument(
+        "--keep-unlinked-rows",
+        action="store_true",
+        help="with --ets-targets: purify non-PDF context columns without dropping text-supported rows missed by evidence.link_records",
+    )
+    ap.add_argument(
+        "--drop-references",
+        action="store_true",
+        help="ablation: omit external Harvard references from target lines while preserving split hashing",
+    )
+    ap.add_argument(
         "--keep-unsupported-rows",
         action="store_true",
         help="keep the label rows that have no value in the parsed text (default: remove them)",
@@ -812,6 +974,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         test_fraction=args.test_fraction,
         min_coverage=args.min_coverage,
         min_name_coverage=args.min_name_coverage,
+        min_evidence_coverage=args.min_evidence_coverage,
         salt=args.salt,
         keep_unsupported_rows=args.keep_unsupported_rows,
         folds=args.folds,
@@ -826,6 +989,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         augment_methods=[m.strip() for m in args.augment_methods.split(",") if m.strip()],
         exclude=exclude_articles(args.exclude_articles),
         table_form=args.table_form,
+        ets_targets=args.ets_targets,
+        align_names=args.align_names,
+        keep_unlinked_rows=args.keep_unlinked_rows,
+        drop_references=args.drop_references,
     )
     _print_summary(report, args.out_dir)
 

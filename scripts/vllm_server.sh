@@ -13,13 +13,26 @@
 set -eu
 gpu=$1 port=$2
 model=${3:-Qwen/Qwen3.5-4B}
-revision=${4:-851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a}
+default_rev=""
+case "$model" in
+  Qwen/Qwen3.5-4B) default_rev=851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a ;;
+  Qwen/Qwen3.5-9B) default_rev=c202236235762e1c871ad0ccb60c8ee5ba337b9a ;;
+esac
+revision=${4:-$default_rev}
 extra=("${@:5}")
+rev_args=()
+if [ -n "$revision" ]; then
+  rev_args=(--revision "$revision")
+fi
+mtp_args=()
+if [ "${VLLM_MTP_TOKENS:-0}" -gt 0 ] 2>/dev/null; then
+  mtp_args=(--speculative-config "{\"method\":\"mtp\",\"num_speculative_tokens\":${VLLM_MTP_TOKENS}}")
+fi
 root=$(cd "$(dirname "$0")/.." && pwd)
 docker run --rm -d --name "bioparser-vllm-$gpu" --device "nvidia.com/gpu=$gpu" --ipc=host \
   -p "127.0.0.1:$port:8000" -v "$HOME/.cache/huggingface:/root/.cache/huggingface" -v "$root:/project:ro" \
   -e HF_HUB_OFFLINE=1 -e VLLM_ALLOW_RUNTIME_LORA_UPDATING=True \
   vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e \
-  "$model" --revision "$revision" --dtype bfloat16 --max-model-len 32768 --gpu-memory-utilization 0.90 \
-  --enable-lora --max-lora-rank 16 --max-loras 2 --enable-prefix-caching \
-  --limit-mm-per-prompt '{"image": 0, "video": 0}' "${extra[@]}"
+  "$model" "${rev_args[@]}" --dtype bfloat16 --max-model-len 32768 --gpu-memory-utilization 0.90 \
+  --enable-lora --max-lora-rank 32 --max-loras 2 --enable-prefix-caching \
+  --limit-mm-per-prompt '{"image": 0, "video": 0}' "${mtp_args[@]}" "${extra[@]}"

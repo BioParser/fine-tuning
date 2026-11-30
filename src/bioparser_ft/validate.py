@@ -66,7 +66,7 @@ def record_warnings(item: Mapping[str, Any], article: str) -> list[str]:
     if mean is not None and ((low is not None and mean < low) or (high is not None and mean > high)):
         out.append("the value is outside its range")
     n = record.get("individualCount", "")
-    if n and not (n.isdigit() and int(n) >= 1):
+    if n and not (n.isascii() and n.isdigit() and int(n) >= 1):
         out.append(f"individualCount {n!r} is not a whole number of 1 or more")
     if (dispersion := numbers.get("dispersion")) is not None and dispersion < 0:
         out.append("the dispersion is negative")

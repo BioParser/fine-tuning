@@ -168,17 +168,30 @@ def unique_article_rows(records: list[Record]) -> list[Record]:
 
 
 def exclusion_reason(
-    records: Sequence[Record], cov: Coverage, min_coverage: float, min_name_coverage: float
+    records: Sequence[Record],
+    cov: Coverage,
+    min_coverage: float,
+    min_name_coverage: float,
+    *,
+    evidence_ratio: float | None = None,
+    min_evidence_coverage: float = 0.0,
 ) -> str | None:
-    """Step 3 of the build: the reason to exclude an article, or None. cov is label_coverage of its rows."""
+    """Step 3 of the build: the reason to exclude an article, or None. cov is label_coverage of its rows.
+
+    Both value coverage (when enough numbers exist) and name coverage are enforced jointly, so a
+    supplement dataset with coincidental numbers but missing taxa (e.g. name_cov=0.04) is excluded.
+    Optional evidence_ratio enforces PDF-evidence link coverage when a structured MinerU zip is used.
+    """
     if not records:
         return "no label rows"
-    if cov.value_ratio is not None and cov.values_total >= MIN_VALUES_TO_JUDGE:
-        if cov.value_ratio < min_coverage:
-            return f"value coverage {cov.value_ratio:.0%} < {min_coverage:.0%}"
-        return None
-    # The names are a weaker sign (a curator can change the taxonomy), so they decide only when the
-    # numbers are too few.
+    if (
+        cov.value_ratio is not None
+        and cov.values_total >= MIN_VALUES_TO_JUDGE
+        and cov.value_ratio < min_coverage
+    ):
+        return f"value coverage {cov.value_ratio:.0%} < {min_coverage:.0%}"
     if cov.name_ratio is not None and cov.name_ratio < min_name_coverage:
         return f"name coverage {cov.name_ratio:.0%} < {min_name_coverage:.0%}"
+    if evidence_ratio is not None and min_evidence_coverage > 0 and evidence_ratio < min_evidence_coverage:
+        return f"evidence coverage {evidence_ratio:.0%} < {min_evidence_coverage:.0%}"
     return None

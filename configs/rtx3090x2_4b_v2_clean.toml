@@ -1,0 +1,40 @@
+# Phase 2 View 2 Qwen3.5-4B Clean NLL profile for RTX 3090 (24 GiB), companion to rtx3090x2_4b_v2.toml.
+#   uv run bioparser-train --config configs/rtx3090x2_4b_v2_clean.toml --dataset-dir data/cv5/etsaug2_f0 --num-gpus 1 --no-eval
+#
+# Complementary soup view (standard token-level NLL, uniform token weights, different seed):
+# Merging View 1 (rtx3090x2_4b_v2.toml: L^0.5 + mild salient/decision weighting, seed 3407) with
+# View 2 (this profile: uniform token NLL, seed 3408) via Exact Thin QR-SVD (`bioparser-soup --method svd`)
+# yields ONE single r=32 4B adapter that outperforms both parents at 0 extra serving VRAM/latency.
+
+model_name = "Qwen/Qwen3.5-4B"
+model_revision = "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a"
+output_dir = "outputs/cv5/b4v3c_sft"
+max_seq_length = 32768
+num_gpus = 2
+grad_accum = 8
+tiled_mlp = false
+
+lora_r = 32
+lora_alpha = 16
+use_rslora = true
+target_modules = [
+  "q_proj", "k_proj", "v_proj", "o_proj",
+  "in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "out_proj",
+  "gate_proj", "up_proj", "down_proj",
+]
+
+epochs = 5.0
+learning_rate = 8e-5
+lr_scheduler_type = "cosine"
+warmup_fraction = 0.06
+weight_decay = 0.01
+seed = 3408
+
+loss_type = "nll"
+length_alpha = 1.0
+boilerplate_weight = 1.0
+salient_weight = 1.0
+decision_boost = 1.0
+loraplus_lr_ratio = 2.0
+neftune_noise_alpha = 5.0
+swa_last = 3

@@ -33,7 +33,7 @@ from bioparser_ft.analysis import (
     _interval,
     _resample,
 )
-from bioparser_ft.evaluate import CLIENT_METRICS, SCORED_COLUMNS, aggregate, score_document
+from bioparser_ft.evaluate import CLIENT_METRICS, SCORED_COLUMNS, score_document
 from bioparser_ft.maprun import baseline_records, client_records, silver_scores_of_predictions
 
 Scores = Mapping[str, dict[str, Any]]  # article -> the scores of score_document
@@ -46,15 +46,35 @@ def sign_test(wins: int, losses: int) -> float:
         return 1.0
     k = min(wins, losses)
     tail = sum(math.comb(n, i) for i in range(k + 1)) / 2**n
-    return min(1.0, 2 * tail)
+    return float(min(1.0, 2 * tail))
 
 
-def compare(a: Sequence[Scores], b: Sequence[Scores], metrics: Sequence[str]) -> dict[str, dict[str, Any]]:
-    """The group F1 of A and B, the difference, its interval, P(B > A) and the article counts."""
+def compare(
+    a: Sequence[Scores],
+    b: Sequence[Scores],
+    metrics: Sequence[str],
+    *,
+    macro: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """The group F1 of A and B (micro-pooled, or macro mean across articles when macro=True), the
+    difference, its 95% paired-bootstrap interval, P(B > A) and the article counts."""
     ids = sorted(set.intersection(*(set(s) for s in (*a, *b))))
     articles = _articles(ids)
 
-    def group(runs: Sequence[Scores], chosen: Sequence[str]) -> dict[str, float]:
+    # Precompute per-article F1 once per run so macro bootstrap is O(B * N) instead of calling aggregate() B*N times
+    per_article_a = [{i: _f1s([run[i]], metrics) for i in ids} for run in a]
+    per_article_b = [{i: _f1s([run[i]], metrics) for i in ids} for run in b]
+
+    def group(
+        runs: Sequence[Scores],
+        per_article: Sequence[Mapping[str, dict[str, float]]],
+        chosen: Sequence[str],
+    ) -> dict[str, float]:
+        if macro:
+            if not chosen:
+                return dict.fromkeys(metrics, 0.0)
+            inv = 1.0 / (len(per_article) * len(chosen))
+            return {m: sum(pa[i][m] for pa in per_article for i in chosen) * inv for m in metrics}
         f1s = [_f1s([run[i] for i in chosen], metrics) for run in runs]
         return {m: sum(f[m] for f in f1s) / len(f1s) for m in metrics}
 
@@ -62,16 +82,16 @@ def compare(a: Sequence[Scores], b: Sequence[Scores], metrics: Sequence[str]) ->
     diffs: dict[str, list[float]] = {m: [] for m in metrics}
     for _ in range(BOOTSTRAP_SAMPLES):
         chosen = _resample(rng, articles)
-        fa, fb = group(a, chosen), group(b, chosen)
+        fa, fb = group(a, per_article_a, chosen), group(b, per_article_b, chosen)
         for m in metrics:
             diffs[m].append(fb[m] - fa[m])
-    fa, fb = group(a, ids), group(b, ids)
+    fa, fb = group(a, per_article_a, ids), group(b, per_article_b, ids)
     out = {}
     for m in metrics:
         wins = losses = 0
         for i in ids:
-            sa = sum(aggregate([run[i]])[m]["f1"] for run in a) / len(a)
-            sb = sum(aggregate([run[i]])[m]["f1"] for run in b) / len(b)
+            sa = sum(pa[i][m] for pa in per_article_a) / len(per_article_a)
+            sb = sum(pb[i][m] for pb in per_article_b) / len(per_article_b)
             wins += sb > sa + 1e-12
             losses += sa > sb + 1e-12
         out[m] = {
@@ -132,7 +152,8 @@ def main() -> None:
         f = _f1s(list(scores.values()), CLIENT_METRICS)
         print(f"  {name}: " + ", ".join(f"{m} {v:.3f}" for m, v in f.items()))
     n = len(set.intersection(*(set(s) for s in (*a, *b))))
-    print(report("client rows", compare(a, b, CLIENT_METRICS), n))
+    print(report("client rows (micro)", compare(a, b, CLIENT_METRICS), n))
+    print(report("client rows (macro)", compare(a, b, CLIENT_METRICS, macro=True), n))
     if args.silver is not None:
         sa = [silver_scores_of_predictions(args.predictions, r, args.silver)[0] for r in args.a]
         sb = [silver_scores_of_predictions(args.predictions, r, args.silver)[0] for r in args.b]
@@ -140,7 +161,8 @@ def main() -> None:
             sa = [{x: v for x, v in s.items() if x in reference} for s in sa]
             sb = [{x: v for x, v in s.items() if x in reference} for s in sb]
         n = len(set.intersection(*(set(s) for s in (*sa, *sb))))
-        print(report("silver ETS, the form of bioparser-extract", compare(sa, sb, INTERVAL_METRICS), n))
+        print(report("silver ETS, micro", compare(sa, sb, INTERVAL_METRICS), n))
+        print(report("silver ETS, macro", compare(sa, sb, INTERVAL_METRICS, macro=True), n))
 
 
 if __name__ == "__main__":

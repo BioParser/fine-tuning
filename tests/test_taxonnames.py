@@ -200,3 +200,21 @@ def test_a_glued_abbreviation_gives_the_full_name_and_the_rank() -> None:
     record = items[0]["record"]
     assert record["verbatimScientificName"] == "V.foramena"  # As the table writes it
     assert record["scientificName"] == "Vernaya foramena" and record["taxonRank"] == "Species"
+
+
+def test_full_genus_requires_space_against_ocr_glue() -> None:
+    # Regression (article 101): OCR dropped the space between full genus and epithet
+    assert form("Hylomyscus walterverheyeni", "Hylomyscuswalterverheyeni") == ""
+    assert form("Hylomyscus walterverheyeni", "Hylomyscus walterverheyeni") == "Hylomyscus walterverheyeni"
+    assert form("Hylomyscus walterverheyeni", "H.walterverheyeni") == "H.walterverheyeni"
+    assert label_taxa(["Hylomyscuswalterverheyeni"], {"Hylomyscus"}) == []
+    doc = document(
+        "<table><tr><td>Species</td><td>FA</td></tr>"
+        "<tr><td>Hylomyscuswalterverheyeni</td><td>40.1</td></tr></table>"
+    )
+    items: list[dict[str, Any]] = [
+        {"record": rec("Hylomyscus walterverheyeni", "40.1"), "table": "T1", "cells": ((1, 1),), "text": "40.1"}
+    ]
+    hints = article_taxon_names(items, doc)
+    assert items[0]["record"]["verbatimScientificName"] == "Hylomyscus walterverheyeni"
+    assert hints == {}
