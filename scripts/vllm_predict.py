@@ -76,6 +76,7 @@ def main() -> None:
         default=0.0,
         help="the samples: no token under min_p times the probability of the most probable token",
     )
+    ap.add_argument("--top-p", type=float, default=1.0, help="nucleus sampling probability mass for --samples")
     ap.add_argument("--samples-out", type=Path, help="the file of the outputs of --samples")
     ap.add_argument(
         "--calibrate-on",
@@ -161,6 +162,7 @@ def main() -> None:
                     max_tokens=budget,
                     seed=1 + i + args.seed_offset,
                     min_p=args.min_p,
+                    top_p=args.top_p,
                     logit_bias=bias,
                 )
             ]

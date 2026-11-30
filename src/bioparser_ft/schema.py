@@ -548,7 +548,12 @@ def traits_messages(
 
 
 def article_blocks(
-    markdown: str, *, block_chars: int | None = None, glossary: bool = False, table_form: str = "html"
+    markdown: str,
+    *,
+    block_chars: int | None = None,
+    glossary: bool = False,
+    table_form: str = "html",
+    doc_header: bool = False,
 ) -> list[dict[str, Any]]:
     """The blocks of a parsed article, as bioparser-build-dataset makes them, for inference.
 
@@ -557,8 +562,9 @@ def article_blocks(
     the training. glossary: give each block the definitions of its abbreviations from the other
     blocks (blocks.block_glossary); else the glossary of each block is "". table_form: the form of the
     HTML tables of each block for the model (tableform.table_form_text; the setting of the training).
+    doc_header: enrich non-first blocks' head with compact cross-block context (blocks.enrich_head).
     """
-    from .blocks import DEFAULT_BLOCK_CHARS, article_head, block_glossary, split_blocks
+    from .blocks import DEFAULT_BLOCK_CHARS, article_head, block_glossary, enrich_head, split_blocks
     from .markdown import clean_markdown
     from .tableform import table_form_text
 
@@ -570,7 +576,7 @@ def article_blocks(
             "block": table_form_text(b, table_form),
             "part": i,
             "parts": len(blocks),
-            "head": head,
+            "head": enrich_head(blocks, i - 1, head, doc_header=doc_header),
             "glossary": block_glossary(blocks, i - 1, head) if glossary and len(blocks) > 1 else "",
         }
         for i, b in enumerate(blocks, start=1)
@@ -585,9 +591,16 @@ def article_messages(
     prompt: str = DEFAULT_PROMPT,
     output_format: str = DEFAULT_FORMAT,
     table_form: str = "html",
+    doc_header: bool = False,
 ) -> list[list[dict[str, str]]]:
     """The chat messages of the records of each block of a parsed article (one step, no assistant turn)."""
     return [
         block_messages(**b, prompt=prompt, output_format=output_format)
-        for b in article_blocks(markdown, block_chars=block_chars, glossary=glossary, table_form=table_form)
+        for b in article_blocks(
+            markdown,
+            block_chars=block_chars,
+            glossary=glossary,
+            table_form=table_form,
+            doc_header=doc_header,
+        )
     ]

@@ -12,8 +12,10 @@ import torch
 from safetensors.torch import save_file
 
 from bioparser_ft.augment import Block, table_permute_variant
-from bioparser_ft.blocks import prune_cells
-from bioparser_ft.contextfields import _STATISTIC
+from bioparser_ft.blocks import block_doc_context, enrich_head, prune_cells
+from bioparser_ft.contextfields import _STATISTIC, _effective_captions
+from bioparser_ft.document import Block as DocBlock
+from bioparser_ft.document import Document, Table
 from bioparser_ft.ets_targets import _has_unit
 from bioparser_ft.gate import _logit
 from bioparser_ft.grpo_v2 import gspo_token_weights
@@ -103,9 +105,46 @@ def test_soup_skips_optimizer_state_and_updates_meta(tmp_path: Path) -> None:
 def test_statistic_regex_case_insensitive_phrases() -> None:
     assert _STATISTIC.search("Mean ± Standard deviation") is not None
     assert _STATISTIC.search("Standard Error of the Mean") is not None
-    assert _STATISTIC.search("SD") is not None
+    m = _STATISTIC.search("Values are presented as mean ± SD. Next sentence.")
+    assert m is not None and m.group(0) == "SD"  # Never swallows sentence-ending period
+    m_dotted = _STATISTIC.search("Values are mean ± S.D. in mm.")
+    assert m_dotted is not None and m_dotted.group(0) == "S.D."
     # Spanish/French lowercase "se" must NOT trigger SE
     assert _STATISTIC.search("Los especímenes se midieron en mm") is None
+
+
+def test_effective_captions_inherits_continued_table_caption() -> None:
+    b1 = DocBlock(index=0, page=1, type="table", bbox=(0.0, 0.0, 1.0, 1.0), text="", section="")
+    b2 = DocBlock(index=1, page=2, type="table", bbox=(0.0, 0.0, 1.0, 1.0), text="", section="")
+    t1 = Table(
+        id="T1", block=b1, caption="Table 1. Measurements (mm) of adult Hylomys.", footnotes=("n = sample size",), grid=[], kind="html"
+    )
+    t2 = Table(id="T2", block=b2, caption="Table 1. Continued", footnotes=(), grid=[], kind="html")
+    t3 = Table(id="T3", block=b2, caption="", footnotes=(), grid=[], kind="html", continues="T1")
+    doc = Document(key="070", title="Hylomys", pages=2, parse_mode="txt", blocks=[b1, b2], tables=[t1, t2, t3])
+    assert any("adult Hylomys" in c for c in _effective_captions(t2, doc))
+    assert any("adult Hylomys" in c for c in _effective_captions(t3, doc))
+
+
+def test_doc_header_context_resolves_continued_caption_and_methods() -> None:
+    b0 = (
+        "# Title of Study\n\n"
+        "All specimens were adult individuals collected in West Sumatra, Indonesia. "
+        "Measurements were taken in millimeters and reported as mean ± SD.\n\n"
+        "Table 1. Cranial measurements (mm) of adult Crocidura.\n\n"
+        "<table><tr><th>Trait</th><th>Val</th></tr><tr><td>FA</td><td>40.1</td></tr></table>"
+    )
+    b1 = (
+        "Table 1. Continued\n\n"
+        "<table><tr><th>Trait</th><th>Val</th></tr><tr><td>TL</td><td>50.2</td></tr></table>"
+    )
+    ctx = block_doc_context([b0, b1], 1, head="# Title of Study")
+    assert "Continued table caption: Table 1. Cranial measurements (mm) of adult Crocidura." in ctx
+    assert "West Sumatra, Indonesia" in ctx
+    assert "millimeters" in ctx
+    enriched = enrich_head([b0, b1], 1, "# Title of Study", doc_header=True)
+    assert "<context>" in enriched and "adult Crocidura" in enriched
+    assert enrich_head([b0, b1], 0, "# Title of Study", doc_header=True) == "# Title of Study"
 
 
 def test_prune_cells_keeps_mixed_and_cell_code_sex() -> None:

@@ -1223,3 +1223,131 @@ Evaluated ONE single pre-registered system (`b4v5`: `outputs/final/b4v5/lora_ada
   a single `Qwen3.5-4B` checkpoint (`outputs/final/b4v5/lora_adapter` / `outputs/final/b4v5/merged_16bit`). No
   further choices were made on the gold set.
 
+## Plan v6 (post-v5 hardening, context fixes, teacher distillation, SAPO RLVR, serving speed)
+
+**E25: Codebase review hardening & deterministic `contextfields.py` fixes (2026-11-30; commits `849a8f9`+,
+`contextfields.py`, `ets_targets.py`, `score_cv5_v2.py`, `outputs/cv5/pred_b4clean_3view_ctxfix.jsonl`,
+89 client / 57 silver articles).**
+Diagnostic error X-ray on CV5-nogold `b4clean_3view_final_v5` (`2,679` aligned silver records) isolated two
+high-precision deterministic bugs in `contextfields.py`:
+1. `_STATISTIC` (`S\.?D\.?`) swallowed sentence-ending periods (`"mean ± SD." -> "SD."`), causing `232 / 410`
+   `statisticalMethod` misses on article `139`. Fixed to `S\.E\.M\.|S\.D\.|S\.E\.|SEM|SD|SE` (plus case-insensitive
+   spelled-out phrases).
+2. Continuation tables (`"Table 1. Continued"` in `070`, or `table.continues`) dropped the parent table's caption,
+   causing all `71 / 71` `lifeStage` solo blockers. Added `_effective_captions(table, doc)` to inherit parent
+   captions and footnotes in both `contextfields.py` and `ets_targets.py`.
+3. Aligned `scripts/score_cv5_v2.py` to sort blocks by `part` and call `block_outputs_to_ets_records` (1:1 parity
+   with `bioparser-extract`).
+
+| 5-fold CV5-nogold (`b4clean_3view_soup`, `v5`, `p_no>0.50`, `no-pool`) | Client micro `num / vl` | Client macro `num / vl` | Silver micro `rec_len / cell / val / num` | Silver macro `rec_len / cell` |
+|---|---|---|---|---|
+| `b4clean_3view_final_v5` (E23) | 0.782 / 0.605 | 0.711 / 0.488 | 0.229 / 0.791 / 0.819 / 0.841 | 0.185 / 0.727 |
+| **`b4clean_3view_ctxfix_v5` (E25)** | 0.781 / 0.605 | 0.711 / 0.488 | **0.249 / 0.800** / 0.819 / 0.841 | **0.197 / 0.730** |
+
+- **vs E23 (zero GPU cost):** Silver micro `record_lenient +0.021` (`0.229 -> 0.249`, `2:0`, **2.68x** `B3 x7rv`
+  `P=1.00`, `19:4`, `p=0.003`), silver micro **`cell +0.009`** (`0.791 -> 0.800`, `P=0.94`, first system to reach
+  `0.800` silver cell; `41:12`, `p<0.001` vs `B3`), silver macro `record_lenient +0.012` (`0.185 -> 0.197`),
+  `cell +0.003` (`P=0.92`). **Accepted.**
+
+**E26: Production serving speed, `merged_16bit`, MTP=2 speculative decoding, temperature sweep, and
+single-batch / adaptive voting (2026-11-30; `scripts/export_merged_16bit.py`, `scripts/vllm_server.sh`,
+`scripts/vllm_extract.py`, `outputs/final/b4v5/bench/{throughput_3way,temp_sweep_f0}.log`).**
+
+1. **Direct `merged_16bit` (`VLLM_NO_LORA=1`) & MTP=2 throughput (8 non-looping Fold 0 record blocks,
+   `outputs/final/b4v5` weights; `export_merged_16bit.py` upgraded to preserve all 15 `mtp.*` tensors):**
+
+| Serving configuration (`b4v5` weights, 8 record blocks) | Greedy `1x1` (`10,841` tok) | Batched `8x` (`~81k` tok) | End-to-end (`--no-greedy` `8x` vs legacy `1+8`) |
+|---|---|---|---|
+| Legacy LoRA (`MTP=0`, `T=1.0, min_p=0.2`) | 184.4 s (`58.8 tok/s`) | 211.8 s (`378.8 tok/s`) | 396.2 s (`1.00x`, legacy `1+8`) |
+| **`merged_16bit` (`NO_LORA, MTP=0, min_p=0.2`)** | **137.7 s (`78.7 tok/s`, `1.34x`)** | **185.2 s (`437.9 tok/s`, `1.16x`)** | **185.2 s (`2.14x` lossless with `--no-greedy`)** |
+| `merged_16bit` (`NO_LORA, MTP=2, T=0.7, top_p=0.95`) | **79.7 s (`136.0 tok/s`, `2.31x`)** | **119.8 s (`721.0 tok/s`, `1.90x`)** | 119.8 s (`3.31x`; `MTP=2` disables `min_p` — see below) |
+
+   - On structured `ets-v6` outputs, Qwen3.5-4B's built-in `MTP=2` head achieves **`95–99%` draft acceptance**
+     (`2.90–2.98` mean acceptance length out of `3.0`).
+   - Added `--no-greedy` to `scripts/vllm_extract.py`: because the `1`-token `p_no` gate already runs before
+     decoding and `v5` votes strictly over the `8` batched stochastic samples (`5/8`), skipping the redundant
+     single-stream greedy decode cuts wall-clock by **`2.14x`** (`396.2s -> 185.2s`) with **zero quality loss**
+     (and actually avoids `5/9` greedy-diluted voting, which scored `0.232` vs `0.248` silver `record_lenient`).
+
+2. **Fold 0 temperature & MTP=2 accuracy gate (`b4clean_3view_soup_f0`, `5/8` voting, `p_no > 0.50`, 15 client / 9 silver):**
+
+| Sampling config (`8` stochastic, `5/8`) | Client micro `num / vl` | Silver micro `rec_len / cell / val_len / num` | Verdict |
+|---|---|---|---|
+| **`T=1.0, min_p=0.2` (`MTP=0`, baseline)** | **0.703 / 0.487** | **0.234 / 0.732** / 0.724 / **0.763** | **Best overall — keep as default** |
+| `T=0.70, min_p=0.2` (`MTP=0`) | 0.690 / 0.476 | 0.111 / 0.711 / 0.705 / 0.742 | Rejected (`-0.013/-0.011` C, `-0.122` S `rl`) |
+| `T=0.55, min_p=0.2` (`MTP=0`) | 0.699 / 0.484 | 0.130 / 0.724 / 0.715 / 0.748 | Rejected (`-0.103` S `rl`, `-0.008` `cell` `0:3`) |
+| `T=1.0, top_p=0.90` (`MTP=2, min_p=0`) | 0.675 / 0.461 | 0.104 / 0.705 / 0.691 / 0.721 | Rejected (`-0.026 [-0.054,-0.001]` C, `-0.129` S `rl`) |
+| `T=0.60, top_p=0.95` (`MTP=2, min_p=0`) | 0.684 / 0.471 | 0.231 / 0.732 / **0.729** / 0.757 | Silver recovers, but `-0.019/-0.016` C (`P=0.01`) |
+| `T=0.50, top_p=0.95` (`MTP=2, min_p=0`) | 0.683 / 0.467 | 0.104 / 0.724 / 0.702 / 0.736 | Rejected (`-0.021/-0.020` C, `-0.129` S `rl`) |
+
+   - `T=1.0, min_p=0.2` wins because `min_p=0.2` already enforces greedy decoding on confident tokens while
+     preserving genuine near-tie diversity for consensus error correction; lowering `T` collapses ties into
+     correlated errors across samples, and disabling `min_p` for `MTP=2` loses client recall/precision.
+   - `MTP=2` IS lossless on **`1x1` greedy** (`0.658/0.452 -> 0.673/0.467`, `3:1`), so `MTP=2` is recommended
+     for fast greedy preview mode (`136.0 tok/s`, **`2.31x`** speedup) while consensus mode stays on
+     `merged_16bit (NO_LORA, MTP=0, T=1.0, min_p=0.2)`.
+
+3. **5-fold CV5-nogold single-batch & adaptive voting ablation (`b4clean_3view_ctxfix`, 89 client / 57 silver):**
+
+| Voting mode (`p_no > 0.50`, `no-pool`, E25 context fixes) | Passes / rec blk | Client micro `num / vl` | Client macro `num / vl` | Silver micro `rec_len / cell / val_len / num` |
+|---|---|---|---|---|
+| **`stoch_8_v5` (`--no-greedy --samples 8 --min-votes 5`, `62.5%`)** | 8 (1 batch) | **0.780 / 0.604** | **0.707 / 0.486** | **0.248 / 0.800 / 0.816 / 0.836** |
+| **`stoch_5_v3` (`--no-greedy --samples 5 --min-votes 3`, `60.0%`)** | **5 (1 batch)** | **0.777 / 0.598** | **0.707 / 0.484** | **0.247 / 0.798 / 0.815 / 0.835** |
+| `stoch_6_v4` (`4/6 = 66.7%`) | 6 (1 batch) | 0.773 / 0.597 | 0.697 / 0.479 | 0.247 / 0.793 / 0.812 / 0.832 |
+| `adapt_flag8_clean4` (`verify_loop` flagged -> `5/8`, clean -> `3/4`) | 6.33 (2-step) | 0.767 / 0.595 | 0.697 / 0.480 | 0.244 / 0.790 / 0.800 / 0.820 |
+| `fast_1p4_v3` (`3/4 = 75%` stochastic only) | 5 (1+4) | 0.762 / 0.590 | 0.691 / 0.476 | 0.240 / 0.783 / 0.794 / 0.813 |
+| `greedy_1x1` (`MTP=2` compatible) | 1 | 0.743 / 0.578 | 0.680 / 0.467 | 0.231 / 0.788 / 0.795 / 0.813 |
+
+   - **Key finding:** Consensus majority sweet spot is **`60–62.5%`** (`3/5` or `5/8`); stricter fractions
+     (`4/6=66.7%`, `3/4=75%`) clip recall. **`stoch_5_v3` (`--no-greedy --samples 5 --min-votes 3`)** is
+     statistically indistinguishable from `stoch_8_v5` on all 14 metrics (`-0.003 [-0.017,+0.007]` C num
+     `25:27 p=0.890`; `-0.002` S `rl` `5:5 p=1.000`; `-0.000` S `num` `9:10 p=1.000`) while cutting total
+     wall-clock by **`~3.2x`** vs legacy `LoRA 1+8` (`merged_16bit NO_LORA` + `--no-greedy --samples 5`).
+   - **Production presets accepted:**
+     - **Max accuracy (zero-loss, `2.14x` faster):** `merged_16bit (VLLM_NO_LORA=1, MTP=0)` + `--no-adapter --no-greedy --samples 8 --min-votes 5 --temperature 1.0 --min-p 0.2 --decision-threshold 0.50`
+     - **Fast production (`~3.2x` faster, parity on all 14 metrics):** same with `--samples 5 --min-votes 3`
+     - **Interactive preview (`2.31x` greedy):** `merged_16bit (VLLM_NO_LORA=1, MTP=2)` + `--no-adapter --samples 0`
+
+**E27: Compact cross-block `--doc-header` context gate (2026-11-30; `blocks.py`, `build_dataset.py`,
+`schema.py`, `infer.py`, `vllm_extract.py`, `outputs/cv5/b4dh_{v2w,v2c,v2wc_soup}_f0`, Fold 0: 15 client /
+9 silver articles, exact-matched 28 test blocks).**
+To resolve cross-block context loss (parent table captions for `"Table N. Continued"`, Methods-section
+study locality, unit, lifeStage, and dispersion convention sentences), added `block_doc_context` / `enrich_head`
+(`<=1200` chars injected inside `<context>...</context>` in each block's `head`, persisted via `doc_header`
+in `build_report.json` and `bioparser_ft.json`). Trained 2-view Fold 0 (`b4dh_v2w_f0` seed `3407` +
+`b4dh_v2c_f0` seed `3408`, 5 epochs each, `r=32`, QR-SVD soup `out_rank=32`, mean SVD energy `0.8437`) and
+evaluated on the exact same 28 Fold 0 test blocks as `b4clean_v2wc_soup_f0` (`base_dh_exact_f0/test.jsonl`,
+`v5`, `p_no > 0.50`, `no-pool`, E25 context fixes):
+
+| Fold 0 2-view QR-SVD Soup (`v5`, 15 client / 9 silver) | Client micro `num / vl` | Client macro `num / vl` | Silver micro `rec_len / cell / val / num / vl` | Silver macro `rec_len / cell / num` | Incomplete |
+|---|---|---|---|---|---|
+| `b4clean_v2wc_soup_f0` (base) | 0.672 / 0.458 | 0.657 / 0.425 | 0.121 / 0.702 / 0.695 / 0.726 / 0.695 | 0.097 / 0.683 / 0.667 | 2 |
+| **`b4dh_v2wc_soup_f0` (`--doc-header`)** | **0.681 / 0.473** | **0.676 / 0.443** | **0.205 / 0.709 / 0.711 / 0.745 / 0.711** | **0.156 / 0.693 / 0.698** | **0** |
+
+- **14 / 14 `v5` metrics positive:** Client micro `+0.009 / +0.016 (P=0.83)`, client macro `+0.019 / +0.018
+  (P=0.88/0.92)`, silver micro **`record_lenient +0.084 [+0.000, +0.231]` (`P=0.90, 2:0`, +69% relative)**,
+  silver macro `record_lenient +0.059 (P=0.90)`, `numbers +0.031`. On `1x1` greedy, silver `cell` also jumped
+  `+0.026 [+0.000, +0.054] (P=0.97, 3:0)` micro and `+0.012 [+0.000, +0.033] (P=0.98, 3:0)` macro. Incomplete
+  blocks dropped `2 -> 0`. **Accepted (`--doc-header` promoted as the new Plan v6 base representation).**
+
+**E28: Controlled LoRA rank `r=64` training + `out_rank=64` soup ablation (2026-11-30;
+`configs/rtx3090x2_4b_v2_r64.toml`, `outputs/cv5/b4clean_{v2w_r64,3view_r64_s32,3view_r64_s64}_f0`,
+Fold 0: 15 client / 9 silver articles).**
+Tested doubling training LoRA rank from `r=32` (`64.9M` trainable params, `1.41%`) to `r=64` (`129.9M`,
+`2.82%`, rank-invariant rsLoRA `lora_alpha=16`, peak VRAM `15.35 GiB`, identical `25s/step`, final train loss
+`0.03797` vs `0.0404`) on `data/cv5/etsclean_f0`, then souped with `b4clean_v2c_f0` + `b4clean_rft_f0` at
+both `out_rank=32` (`0.7399` SVD energy) and `out_rank=64` (`0.8900` SVD energy):
+
+| Fold 0 3-view Soup (`v5`, `p_no > 0.50`, `no-pool`) | Client micro `num / vl` | Client macro `num / vl` | Silver micro `rec_len / cell / val_len / num` | Verdict |
+|---|---|---|---|---|
+| **`b4clean_3view_soup_f0` (`r=32`, `out_rank=32`)** | **0.703 / 0.487** | **0.695 / 0.461** | **0.234 / 0.732 / 0.724 / 0.763** | **Best — keep `r=32`** |
+| `b4clean_3view_r64_s32_f0` (`v2w=r64`, `out_rank=32`) | 0.687 / 0.475 | 0.678 / 0.441 | 0.219 / 0.709 / 0.710 / 0.747 | Rejected (`0/14`, `cell -0.023 [-0.046,-0.003]`) |
+| `b4clean_3view_r64_s64_f0` (`v2w=r64`, `out_rank=64`) | 0.667 / 0.454 | 0.628 / 0.396 | 0.161 / 0.707 / 0.695 / 0.721 | Rejected (`0/14`, `vl -0.033 [-0.076,-0.001]`) |
+| `b4clean_v2w_r64_f0` (standalone `r=64` SWA) | 0.651 / 0.455 | 0.622 / 0.439 | 0.072 / 0.698 / 0.700 / 0.734 | Overfit (`0.984` train acc, `rl 0.072`) |
+
+- **Diagnosis:** At `~376` training blocks, `r=64` (`129.9M` params = ~345k params/block) overfits training-fold
+  patterns (`train_loss 0.0380` vs `0.0404`), and keeping `out_rank=64` retains more seed-specific noise
+  (consistent with E19). **`r=64` rejected; keep `r=32` + `out_rank=32` QR-SVD spectral-denoising soup.**
+
+
+

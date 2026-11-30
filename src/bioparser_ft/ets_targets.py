@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .blocks import _TEXT_WORD, MIN_TEXT_SHARE, _text_share, assign_rows, has_table
-from .contextfields import _SEX_WORDS, _STAGE_WORDS, _STATISTIC, _found
+from .contextfields import _SEX_WORDS, _STAGE_WORDS, _STATISTIC, _effective_captions, _found
 from .coverage import SUPPORT_COLUMNS, numbers_in
 from .document import Document, Table
 from .evidence import _N_CELL, Evidence, index_document, link_records
@@ -103,7 +103,7 @@ def _local_scope(
             column, row = line_cache[key]
             labels += [*row, *column]
         cell_texts = [table.text_at(r, c) for r, c in ev.cells]
-        return [*cell_texts, *labels], [table.caption, *table.footnotes], table
+        return [*cell_texts, *labels], _effective_captions(table, doc), table
     return ([ev.quote] if ev.quote else []), [], None
 
 

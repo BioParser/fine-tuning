@@ -319,9 +319,9 @@ def prompt_settings(model_path: str | Path) -> dict[str, Any]:
         "two_step": bool(meta.get("two_step")),
         "output_format": meta.get("output_format", DEFAULT_FORMAT),
         "glossary": bool(meta.get("glossary")),  # Not in the files of ets-v5 and before
-        # tableform.py: only if it is not "html", so that the cache keys of the older adapters
-        # (extract_cache_key) do not change
+        # tableform.py / doc_header: only when non-default so cache keys of older adapters do not change
         **({"table_form": str(meta["table_form"])} if meta.get("table_form", "html") != "html" else {}),
+        **({"doc_header": True} if meta.get("doc_header") else {}),
     }
 
 
@@ -336,6 +336,7 @@ def generate_article(
     output_format: str = DEFAULT_FORMAT,
     glossary: bool = False,
     table_form: str = "html",
+    doc_header: bool = False,
     **kwargs: Any,
 ) -> list[Generation]:
     """Write the records of each block of a parsed article. Use the settings of the training
@@ -345,7 +346,13 @@ def generate_article(
     list after the article. The time of a Generation then includes step 1.
     """
     gens: list[Generation] = []
-    for where in article_blocks(markdown, block_chars=block_chars, glossary=glossary, table_form=table_form):
+    for where in article_blocks(
+        markdown,
+        block_chars=block_chars,
+        glossary=glossary,
+        table_form=table_form,
+        doc_header=doc_header,
+    ):
         if two_step:
             # The <traits> placeholder is replaced by the list that the model writes in step 1
             messages = block_messages(**where, prompt=prompt, traits="", output_format=output_format)

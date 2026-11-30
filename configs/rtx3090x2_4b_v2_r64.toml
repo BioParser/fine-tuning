@@ -1,0 +1,35 @@
+# Phase 2 Qwen3.5-4B SFT v2 profile with LoRA rank r=64 (rsLoRA rank-invariant alpha=16).
+# Identical to configs/rtx3090x2_4b_v2.toml except lora_r = 64 (129.9M trainable params, 2.82% of 4.6B).
+# Intended for Fold 0 rank ablation and standalone merged_16bit deployment (0 serving RAM/latency overhead).
+
+model_name = "Qwen/Qwen3.5-4B"
+model_revision = "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a"
+output_dir = "outputs/cv5/b4v2_r64_sft"
+max_seq_length = 32768
+num_gpus = 2
+grad_accum = 8
+tiled_mlp = false
+
+lora_r = 64
+lora_alpha = 16
+use_rslora = true
+target_modules = [
+  "q_proj", "k_proj", "v_proj", "o_proj",
+  "in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "out_proj",
+  "gate_proj", "up_proj", "down_proj",
+]
+
+epochs = 5.0
+learning_rate = 8e-5
+lr_scheduler_type = "cosine"
+warmup_fraction = 0.06
+weight_decay = 0.01
+
+loss_type = "nll"
+length_alpha = 0.5
+boilerplate_weight = 0.85
+salient_weight = 1.25
+decision_boost = 3.0
+loraplus_lr_ratio = 2.0
+neftune_noise_alpha = 5.0
+swa_last = 3

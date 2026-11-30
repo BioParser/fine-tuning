@@ -57,6 +57,7 @@ from .blocks import (
     LabelledBlocks,
     article_head,
     block_glossary,
+    enrich_head,
     has_table,
     in_block,
     label_blocks,
@@ -363,6 +364,7 @@ def build(
     augment_methods: Sequence[str] = AUGMENT_METHODS,
     exclude: Collection[str] = frozenset(),
     table_form: str = DEFAULT_TABLE_FORM,
+    doc_header: bool = False,
     ets_targets: bool = False,
     align_names: bool = False,
     keep_unlinked_rows: bool = False,
@@ -396,6 +398,7 @@ def build(
     cross_pair_citations: list[str] = []
     train_articles: list[Article] = []  # For the simulated examples
     article_fields: dict[str, dict[str, Any]] = {}
+    enriched_heads: dict[tuple[str, int], str] = {}
 
     def records_row(
         block_id: str,
@@ -425,6 +428,7 @@ def build(
             "n_rows": len(block_rows),
             "value_coverage": fields["value_coverage"],
             **({"table_form": table_form} if table_form != DEFAULT_TABLE_FORM else {}),
+            **({"doc_header": True} if doc_header else {}),
             **(extra or {}),
             # The targets were chosen on the HTML of the block; only the input of the model has the form
             "messages": block_messages(
@@ -668,11 +672,14 @@ def build(
             if (split != "test" or not keep_test_table_blocks) and not block_rows and has_table(block):
                 continue  # Possibly a table that the curator did not label. Test split matches production 1:1.
             block_id = example_id if len(blocks) == 1 else f"{example_id}#{part}"
+            block_head = enrich_head(blocks, part - 1, head, doc_header=doc_header)
+            if doc_header:
+                enriched_heads[(example_id, part)] = block_head
             where: dict[str, Any] = {
                 "block": block,
                 "part": part,
                 "parts": len(blocks),
-                "head": head,
+                "head": block_head,
                 "glossary": block_glossary(blocks, part - 1, head) if glossary and len(blocks) > 1 else "",
             }
             glossary_chars.append(len(where["glossary"]))
@@ -717,7 +724,7 @@ def build(
                 "block": v.block.text,
                 "part": v.block.part,
                 "parts": v.block.parts,
-                "head": v.block.head,
+                "head": enriched_heads.get((v.block.article_id, v.block.part), v.block.head),
             }
             extra = {"augment": v.method, "source_id": v.source_id}
             row = records_row(
@@ -932,6 +939,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         "records it, and inference makes the same form. The targets do not change.",
     )
     ap.add_argument(
+        "--doc-header",
+        action="store_true",
+        help="enrich non-first blocks' head with compact cross-block context (continued-table parent "
+        "captions + Methods locality/unit/stage/dispersion sentences). Recorded in bioparser_ft.json.",
+    )
+    ap.add_argument(
         "--augment-factor",
         type=float,
         default=1.0,
@@ -989,6 +1002,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         augment_methods=[m.strip() for m in args.augment_methods.split(",") if m.strip()],
         exclude=exclude_articles(args.exclude_articles),
         table_form=args.table_form,
+        doc_header=args.doc_header,
         ets_targets=args.ets_targets,
         align_names=args.align_names,
         keep_unlinked_rows=args.keep_unlinked_rows,

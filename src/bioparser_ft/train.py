@@ -256,12 +256,13 @@ def prompt_settings(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             str(r.get("output_format", DEFAULT_FORMAT)),
             bool(r.get("glossary")),
             str(r.get("table_form", "html")),
+            bool(r.get("doc_header")),
         )
         for r in rows
     }
     if len(settings) != 1:
         raise ValueError(f"the dataset splits have different settings: {sorted(settings)}")
-    prompt, block_chars, two_step, output_format, glossary, table_form = settings.pop()
+    prompt, block_chars, two_step, output_format, glossary, table_form, doc_header = settings.pop()
     return {
         "prompt": prompt,
         "block_chars": block_chars,
@@ -269,6 +270,7 @@ def prompt_settings(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "output_format": output_format,
         "glossary": glossary,
         **({"table_form": table_form} if table_form != "html" else {}),
+        **({"doc_header": True} if doc_header else {}),
     }
 
 

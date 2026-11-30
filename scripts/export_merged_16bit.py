@@ -12,15 +12,30 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 from collections.abc import Sequence
 from pathlib import Path
 
 import torch
+from huggingface_hub import snapshot_download
+from safetensors import safe_open
 from safetensors.torch import load_file
 from transformers import AutoModelForImageTextToText, AutoProcessor
 
 from bioparser_ft.infer import read_training_metadata
 from bioparser_ft.train import merged_metadata
+
+
+def _load_extra_mtp_tensors(base_name: str, revision: str | None, dtype: torch.dtype) -> dict[str, torch.Tensor]:
+    """Load any base-checkpoint MTP tensors (e.g. Qwen3.5 `mtp.*`) omitted by AutoModelForImageTextToText."""
+    snap_dir = Path(snapshot_download(base_name, revision=revision, local_files_only=True))
+    extra: dict[str, torch.Tensor] = {}
+    for sf in sorted(snap_dir.glob("*.safetensors")):
+        with safe_open(sf, framework="pt", device="cpu") as fh:
+            for k in fh.keys():  # noqa: SIM118
+                if k.startswith("mtp."):
+                    extra[k] = fh.get_tensor(k).to(dtype=dtype)
+    return extra
 
 
 def merge_lora_inplace(base: torch.nn.Module, adapter_dir: Path) -> int:
@@ -89,26 +104,39 @@ def main(argv: Sequence[str] | None = None) -> None:
         base_name,
         revision=revision,
         dtype=torch_dtype,
-        device_map="auto",
+        device_map="cpu",
         local_files_only=True,
     )
     n_merged = merge_lora_inplace(base, args.adapter)
     processor = AutoProcessor.from_pretrained(str(args.adapter), local_files_only=True)
 
+    state_dict = {k: v.detach().cpu() for k, v in base.state_dict().items()}
+    mtp_tensors = _load_extra_mtp_tensors(base_name, revision, torch_dtype)
+    for k, v in mtp_tensors.items():
+        state_dict.setdefault(k, v)
+
     args.out.mkdir(parents=True, exist_ok=True)
-    base.save_pretrained(str(args.out), safe_serialization=True)
+    for old_sf in args.out.glob("*.safetensors*"):
+        old_sf.unlink()
+    base.save_pretrained(str(args.out), state_dict=state_dict, safe_serialization=True, max_shard_size="10GB")
+    for sf in args.out.glob("*.safetensors*"):
+        os.chmod(sf, 0o644)
     processor.save_pretrained(str(args.out))
     out_meta = {
         **merged_metadata(meta),
         "merged_from_adapter": str(args.adapter),
         "merged_lora_modules": n_merged,
+        "preserved_mtp_tensors": len(mtp_tensors),
     }
     if cfg.get("load_in_4bit"):
         out_meta.pop("decision", None)
     (args.out / "bioparser_ft.json").write_text(
         json.dumps(out_meta, indent=2, ensure_ascii=False), encoding="utf-8"
     )
-    print(f"merged_16bit model saved to {args.out} ({n_merged} LoRA modules merged in fp32 -> {args.dtype})")
+    print(
+        f"merged_16bit model saved to {args.out} "
+        f"({n_merged} LoRA modules merged in fp32 -> {args.dtype}, {len(mtp_tensors)} MTP tensors preserved)"
+    )
 
 
 if __name__ == "__main__":

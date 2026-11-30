@@ -266,6 +266,96 @@ def article_head(text: str, max_chars: int = HEAD_CHARS) -> str:
     return "\n\n".join(head)
 
 
+DOC_CONTEXT_CHARS = 1_200
+_CONTINUED_TABLE_RE = re.compile(
+    r"^\s*(?:\*\*|#+\s*)?(?:table|tab\.|tabla|tabela|tableau)\s*([A-Z]?\d+)\b.*?(?:continued|cont\.|contd\.?)",
+    re.IGNORECASE,
+)
+_TABLE_CAP_NUM_RE = re.compile(
+    r"^\s*(?:\*\*|#+\s*)?(?:table|tab\.|tabla|tabela|tableau)\s*([A-Z]?\d+)\b",
+    re.IGNORECASE,
+)
+_DOC_CONTEXT_CUES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\b(?:study area|study site|collected (?:in|at|from)|trapped (?:in|at|from)|captured (?:in|at|from)|sampling site|locality|localities)\b", re.I),
+    re.compile(r"\b(?:millimet(?:er|re)s?|centimet(?:er|re)s?|grams?|in\s+mm\b|\(mm\)|\(g\)|measured (?:to|in|with))\b", re.I),
+    re.compile(r"\b(?:adults?|sub-?adults?|juveniles?|both sexes|males? and females?)\b", re.I),
+    re.compile(r"(?:±|\b(?:standard deviations?|standard errors?(?: of the mean)?|S\.E\.M\.|S\.D\.|S\.E\.|SD|SE)\b)", re.I),
+)
+
+
+def block_doc_context(blocks: Sequence[str], index: int, head: str = "", max_chars: int = DOC_CONTEXT_CHARS) -> str:
+    """Compact cross-block context for blocks[index] (index > 0): continued-table parent captions
+    plus up to 3 high-signal Methods/locality/unit/stage sentences from earlier blocks."""
+    if index <= 0 or index >= len(blocks):
+        return ""
+    prev_paragraphs = [p.strip() for b in blocks[:index] for p in b.split("\n\n") if p.strip()]
+    cur_paragraphs = [p.strip() for p in blocks[index].split("\n\n") if p.strip()]
+
+    parts: list[str] = []
+    used_chars = 0
+
+    # 1. Resolve 'Table N. Continued' captions from earlier blocks
+    seen_tables: set[str] = set()
+    for p in cur_paragraphs:
+        if _is_table(p) or len(p) > 400:
+            continue
+        m_cont = _CONTINUED_TABLE_RE.match(p)
+        if not m_cont:
+            continue
+        tnum = m_cont.group(1).casefold()
+        if tnum in seen_tables:
+            continue
+        for prev in prev_paragraphs:
+            if _is_table(prev) or _CONTINUED_TABLE_RE.match(prev):
+                continue
+            m_prev = _TABLE_CAP_NUM_RE.match(prev)
+            if m_prev and m_prev.group(1).casefold() == tnum:
+                snippet = prev[:500].strip()
+                parts.append(f"Continued table caption: {snippet}")
+                used_chars += len(parts[-1]) + 1
+                seen_tables.add(tnum)
+                break
+
+    # 2. High-signal Methods / study-site / unit / life-stage / dispersion sentences from earlier blocks
+    candidates: list[tuple[int, int, str]] = []
+    seen_sents: set[str] = set()
+    pos = 0
+    for p in prev_paragraphs:
+        if _is_table(p) or p in head or _TABLE_CAP_NUM_RE.match(p):
+            continue
+        for sent in _SENTENCE_END.split(p):
+            s = " ".join(sent.split()).strip()
+            pos += 1
+            if not (25 <= len(s) <= 380) or s in seen_sents or s in head:
+                continue
+            score = sum(1 for pat in _DOC_CONTEXT_CUES if pat.search(s))
+            if score > 0:
+                seen_sents.add(s)
+                candidates.append((score, pos, s))
+    # Pick up to 3 top-scoring sentences (breaking ties by earliest occurrence), then keep document order
+    chosen: list[tuple[int, str]] = []
+    budget = max(0, max_chars - used_chars)
+    for _score, s_pos, s in sorted(candidates, key=lambda x: (-x[0], x[1])):
+        if len(chosen) >= 3:
+            break
+        if len(s) + 1 <= budget:
+            chosen.append((s_pos, s))
+            budget -= len(s) + 1
+    chosen.sort(key=lambda x: x[0])
+    parts.extend(s for _, s in chosen)
+    return "\n".join(parts).strip()
+
+
+def enrich_head(blocks: Sequence[str], index: int, head: str, *, doc_header: bool = False) -> str:
+    """Return article head, optionally enriched with compact cross-block <context> for blocks > 0."""
+    if not doc_header or index <= 0:
+        return head
+    ctx = block_doc_context(blocks, index, head)
+    if not ctx:
+        return head
+    return f"{head.strip()}\n\n<context>\n{ctx}\n</context>" if head.strip() else f"<context>\n{ctx}\n</context>"
+
+
 # The glossary of a block: the definitions of its abbreviations that are in other blocks.
 # In the labels, 17% of the trait names (41% in the validation split) are the definition of a table
 # abbreviation, as the article writes it in another block, for example "condylobasal length (CBL)"

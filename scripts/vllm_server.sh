@@ -28,11 +28,15 @@ mtp_args=()
 if [ "${VLLM_MTP_TOKENS:-0}" -gt 0 ] 2>/dev/null; then
   mtp_args=(--speculative-config "{\"method\":\"mtp\",\"num_speculative_tokens\":${VLLM_MTP_TOKENS}}")
 fi
+lora_args=(--enable-lora --max-lora-rank 32 --max-loras 2)
+if [ "${VLLM_NO_LORA:-0}" = "1" ]; then
+  lora_args=()
+fi
 root=$(cd "$(dirname "$0")/.." && pwd)
 docker run --rm -d --name "bioparser-vllm-$gpu" --device "nvidia.com/gpu=$gpu" --ipc=host \
   -p "127.0.0.1:$port:8000" -v "$HOME/.cache/huggingface:/root/.cache/huggingface" -v "$root:/project:ro" \
   -e HF_HUB_OFFLINE=1 -e VLLM_ALLOW_RUNTIME_LORA_UPDATING=True \
   vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e \
   "$model" "${rev_args[@]}" --dtype bfloat16 --max-model-len 32768 --gpu-memory-utilization 0.90 \
-  --enable-lora --max-lora-rank 32 --max-loras 2 --enable-prefix-caching \
+  "${lora_args[@]}" --enable-prefix-caching \
   --limit-mm-per-prompt '{"image": 0, "video": 0}' "${mtp_args[@]}" "${extra[@]}"

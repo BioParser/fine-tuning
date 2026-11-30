@@ -221,6 +221,7 @@ def _sample_groups_with_logprobs(
     max_seq_length: int,
     seed: int,
     min_p: float = 0.0,
+    top_p: float = 1.0,
 ) -> list[list[Sample]]:
     def one(i: int) -> list[Sample]:
         row = batch[i]
@@ -235,6 +236,7 @@ def _sample_groups_with_logprobs(
             max_tokens=max_tokens,
             seed=seed + i,
             min_p=min_p,
+            top_p=top_p,
             return_logprobs=True,
         )
 
@@ -261,8 +263,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--save-every", type=int, default=10)
     ap.add_argument("--temperature", type=float, default=1.0)
     ap.add_argument("--min-p", type=float, default=0.2)
+    ap.add_argument("--top-p", type=float, default=1.0, help="nucleus sampling top_p (set 0.90 with --min-p 0 for MTP)")
     ap.add_argument("--records-only", action="store_true")
     ap.add_argument("--learning-rate", type=float, default=3e-6)
+    ap.add_argument("--lr-schedule", choices=("constant", "cosine"), default="constant")
     ap.add_argument("--scale-advantages", action="store_true")
     ap.add_argument("--max-prompt-tokens", type=int, default=16384)
     ap.add_argument("--max-target-tokens", type=int, default=6144)
@@ -333,13 +337,20 @@ def main(argv: Sequence[str] | None = None) -> None:
         "prompts": args.prompts,
         "temperature": args.temperature,
         "min_p": args.min_p,
+        "top_p": args.top_p,
         "records_only": args.records_only,
         "learning_rate": args.learning_rate,
+        "lr_schedule": args.lr_schedule,
         "seed": args.seed,
     }
 
     try:
         for step in range(steps):
+            if args.lr_schedule == "cosine" and steps > 1:
+                frac = step / max(1, steps - 1)
+                cur_lr = args.learning_rate * (0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * frac)))
+                for pg in optimizer.param_groups:
+                    pg["lr"] = cur_lr
             batch = [rows[(step * args.prompts + i) % len(rows)] for i in range(args.prompts)]
             model.eval()
             t0 = time.perf_counter()
@@ -352,6 +363,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 max_seq_length=args.max_seq_length,
                 seed=args.seed + 1000 * step,
                 min_p=args.min_p,
+                top_p=args.top_p,
             )
             sample_seconds = time.perf_counter() - t0
 

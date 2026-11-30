@@ -39,8 +39,39 @@ _STAGE_WORDS = (
     (re.compile(r"\badults?\b|\bad\.", re.I), "Adult"),
 )
 _STATISTIC = re.compile(
-    r"\b(?:(?i:standard deviations?|standard errors?(?: of the mean)?)|S\.?E\.?M\.?|S\.?D\.?|S\.?E\.?)(?!\w)"
+    r"\b(?:(?i:standard deviations?|standard errors?(?: of the mean)?)|S\.E\.M\.|S\.D\.|S\.E\.|SEM|SD|SE)(?!\w)"
 )
+_CONTINUED_CAPTION = re.compile(
+    r"^\s*(?:table|tab\.|tabla|tabela|tableau)\s*([A-Z]?\d+)\b.*?(?:continued|cont\.|contd\.?)",
+    re.IGNORECASE,
+)
+_TABLE_NUM = re.compile(r"^\s*(?:table|tab\.|tabla|tabela|tableau)\s*([A-Z]?\d+)\b", re.IGNORECASE)
+
+
+def _effective_captions(table: Table, doc: Document) -> list[str]:
+    """Return [caption, *footnotes] for table, inheriting parent caption on continued tables."""
+    texts = [table.caption, *table.footnotes]
+    parent: Table | None = None
+    if table.continues:
+        parent = next((t for t in doc.tables if t.id == table.continues), None)
+    if parent is None:
+        m_cont = _CONTINUED_CAPTION.match(table.caption or "")
+        if m_cont:
+            target_num = m_cont.group(1).casefold()
+            for prev in doc.tables:
+                if prev.id == table.id:
+                    break
+                m_prev = _TABLE_NUM.match(prev.caption or "")
+                if (
+                    m_prev
+                    and m_prev.group(1).casefold() == target_num
+                    and not _CONTINUED_CAPTION.match(prev.caption or "")
+                ):
+                    parent = prev
+                    break
+    if parent is not None:
+        texts = [table.caption, parent.caption, *table.footnotes, *parent.footnotes]
+    return texts
 
 
 def _found(
@@ -74,7 +105,7 @@ def _places(item: dict[str, Any], doc: Document) -> tuple[list[list[str]], Table
         for r, c in value_cells(item["record"], table, item["cells"]):
             column, row = cell_lines(table, r, c)
             labels += [*row, *column]
-        return [labels, [table.caption, *table.footnotes]], table
+        return [labels, _effective_captions(table, doc)], table
     return [[item.get("text", "")]], None
 
 

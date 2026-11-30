@@ -135,6 +135,7 @@ class VllmServer:
         max_tokens: int,
         seed: int,
         min_p: float = 0.0,
+        top_p: float = 1.0,
         logit_bias: Mapping[int, float] | None = None,
         return_logprobs: bool = False,
     ) -> list[Sample]:
@@ -147,7 +148,7 @@ class VllmServer:
             "prompt": prompt,
             "n": n,
             "temperature": temperature,
-            "top_p": 1.0,
+            "top_p": top_p,
             "max_tokens": max_tokens,
             "seed": seed,
             "return_token_ids": True,

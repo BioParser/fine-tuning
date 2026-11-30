@@ -85,13 +85,24 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--server", default="http://127.0.0.1:8001")
     ap.add_argument("--adapter", type=Path, required=True)
-    ap.add_argument("--name", help="the adapter name on the server (default: the run folder)")
+    ap.add_argument("--name", help="the adapter/model name on the server (default: the run folder)")
+    ap.add_argument(
+        "--no-adapter",
+        action="store_true",
+        help="use the standalone merged_16bit model served directly by vLLM (no runtime LoRA load)",
+    )
     ap.add_argument("--articles", type=Path, nargs="+", required=True, help="parsed articles: MinerU zips")
     ap.add_argument("--cache-dir", type=Path, required=True)
     ap.add_argument("--samples", type=int, default=8, help="0: the greedy output only")
-    ap.add_argument("--min-votes", type=int, default=4, help="of the greedy output and the samples")
+    ap.add_argument(
+        "--no-greedy",
+        action="store_true",
+        help="skip the single-stream greedy pass and vote strictly over the batched --samples passes (1-token p_no gate still runs)",
+    )
+    ap.add_argument("--min-votes", type=int, default=4, help="minimum votes across kept passes")
     ap.add_argument("--temperature", type=float, default=1.0)
     ap.add_argument("--min-p", type=float, default=0.2)
+    ap.add_argument("--top-p", type=float, default=1.0)
     ap.add_argument(
         "--seed",
         type=int,
@@ -107,8 +118,11 @@ def main() -> None:
     ap.add_argument("--max-seq-length", type=int, default=32768)
     ap.add_argument("--workers", type=int, default=6)
     args = ap.parse_args()
-    if args.samples and not 1 <= args.min_votes <= args.samples + 1:
-        ap.error(f"--min-votes must be 1 to {args.samples + 1}")
+    if args.no_greedy and args.samples < 1:
+        ap.error("--no-greedy requires --samples >= 1")
+    max_members = args.samples if args.no_greedy else args.samples + 1
+    if args.samples and not 1 <= args.min_votes <= max_members:
+        ap.error(f"--min-votes must be 1 to {max_members}")
     meta = read_training_metadata(args.adapter)
     if meta is None or meta.get("prompt_version") != PROMPT_VERSION:
         raise SystemExit(f"{args.adapter}: not a block-model adapter of {PROMPT_VERSION}")
@@ -122,8 +136,9 @@ def main() -> None:
     tok = text_tokenizer(processor)
     server = VllmServer(args.server)
     server.wait()
-    name = args.name or args.adapter.resolve().parent.name
-    server.load_adapter(name, args.adapter)
+    name = args.name or (server.base_model() if args.no_adapter else args.adapter.resolve().parent.name)
+    if not args.no_adapter:
+        server.load_adapter(name, args.adapter)
     ref = records_start_tokens(tok)
     try:
         if args.decision_threshold == "auto":
@@ -155,7 +170,9 @@ def main() -> None:
             budget = min(args.max_new_tokens, args.max_seq_length - len(prompt))
             if budget <= 0:
                 return ["", False, [""], [False]]
-            outputs = server.sample(name, prompt, 1, temperature=0.0, max_tokens=budget, seed=0)
+            outputs = []
+            if not args.no_greedy:
+                outputs += server.sample(name, prompt, 1, temperature=0.0, max_tokens=budget, seed=0)
             if args.samples:
                 outputs += server.sample(
                     name,
@@ -165,6 +182,7 @@ def main() -> None:
                     max_tokens=budget,
                     seed=sample_seed,
                     min_p=args.min_p,
+                    top_p=args.top_p,
                 )
             texts, complete = [], []
             for s in outputs:
@@ -191,6 +209,7 @@ def main() -> None:
                     block_chars=settings["block_chars"],
                     glossary=settings["glossary"],
                     table_form=settings.get("table_form", "html"),
+                    doc_header=bool(settings.get("doc_header", False)),
                 )
             ]
             jobs.append((path, cache, blocks))
@@ -218,7 +237,8 @@ def main() -> None:
                     flush=True,
                 )
     finally:
-        server.unload_adapter(name)
+        if not args.no_adapter:
+            server.unload_adapter(name)
 
 
 if __name__ == "__main__":
