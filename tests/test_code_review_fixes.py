@@ -219,3 +219,37 @@ def test_adapter_fingerprint_hashes_sharded_merged_model(tmp_path: Path) -> None
     (tmp_path / "model-00002-of-00002.safetensors").write_bytes(b"shard2-changed")
     fp2 = adapter_fingerprint(tmp_path)
     assert fp2 != fp1
+
+
+def test_soup_preserves_string_regex_target_modules(tmp_path: Path) -> None:
+    import json
+
+    import torch
+    from safetensors.torch import save_file
+
+    from bioparser_ft.soup import merge_lora_adapters
+
+    regex = "(?:.*?(?:language).*?(?:q_proj|v_proj)$)"
+    a1, a2, out = tmp_path / "a1", tmp_path / "a2", tmp_path / "out"
+    for d in (a1, a2):
+        d.mkdir()
+        (d / "adapter_config.json").write_text(
+            json.dumps({"r": 4, "lora_alpha": 4, "use_rslora": True, "target_modules": regex}),
+            encoding="utf-8",
+        )
+        (d / "bioparser_ft.json").write_text(
+            json.dumps({"config": {"lora_r": 4, "lora_alpha": 4, "target_modules": ["q_proj", "v_proj"]}}),
+            encoding="utf-8",
+        )
+        save_file(
+            {
+                "base_model.model.layers.0.q_proj.lora_A.weight": torch.randn(4, 8),
+                "base_model.model.layers.0.q_proj.lora_B.weight": torch.randn(8, 4),
+            },
+            str(d / "adapter_model.safetensors"),
+        )
+    merge_lora_adapters([a1, a2], out, method="svd", out_rank=4)
+    out_acfg = json.loads((out / "adapter_config.json").read_text(encoding="utf-8"))
+    out_meta = json.loads((out / "bioparser_ft.json").read_text(encoding="utf-8"))
+    assert out_acfg["target_modules"] == regex
+    assert out_meta["config"]["target_modules"] == ["q_proj", "v_proj"]

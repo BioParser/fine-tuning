@@ -224,8 +224,28 @@ def load_trainable_adapter(adapter_dir: Path, max_seq_length: int) -> tuple[Any,
     acfg: dict[str, Any] = json.loads(acfg_path.read_text(encoding="utf-8")) if acfg_path.is_file() else {}
     raw_alpha = acfg.get("lora_alpha", saved["lora_alpha"])
     lora_alpha: int | float = int(raw_alpha) if float(raw_alpha).is_integer() else float(raw_alpha)
-    raw_targets = acfg.get("target_modules", saved["target_modules"])
-    target_modules = tuple(raw_targets) if isinstance(raw_targets, (list, tuple)) else tuple(saved["target_modules"])
+    from safetensors.torch import load_file
+
+    adapter_tensors = load_file(str(adapter_dir / "adapter_model.safetensors"))
+
+    def _valid_target_list(val: Any) -> tuple[str, ...] | None:
+        if isinstance(val, (list, tuple)) and val and all(isinstance(t, str) and len(t) > 1 for t in val):
+            return tuple(val)
+        return None
+
+    target_modules = (
+        _valid_target_list(acfg.get("target_modules"))
+        or _valid_target_list(saved.get("target_modules"))
+        or tuple(
+            sorted(
+                {
+                    k.split(".lora_A.", 1)[0].rsplit(".", 1)[-1]
+                    for k in adapter_tensors
+                    if ".lora_A." in k
+                }
+            )
+        )
+    )
     cfg = replace(
         TrainConfig(),
         model_name=saved["model_name"],
@@ -240,9 +260,8 @@ def load_trainable_adapter(adapter_dir: Path, max_seq_length: int) -> tuple[Any,
     )
     model, processor = load_model(cfg)
     from peft import set_peft_model_state_dict
-    from safetensors.torch import load_file
 
-    result = set_peft_model_state_dict(model, load_file(str(adapter_dir / "adapter_model.safetensors")))
+    result = set_peft_model_state_dict(model, adapter_tensors)
     unexpected = getattr(result, "unexpected_keys", []) or []
     missing = [k for k in (getattr(result, "missing_keys", []) or []) if "lora_" in k]
     if unexpected or missing:

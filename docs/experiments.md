@@ -1349,5 +1349,95 @@ both `out_rank=32` (`0.7399` SVD energy) and `out_rank=64` (`0.8900` SVD energy)
   patterns (`train_loss 0.0380` vs `0.0404`), and keeping `out_rank=64` retains more seed-specific noise
   (consistent with E19). **`r=64` rejected; keep `r=32` + `out_rank=32` QR-SVD spectral-denoising soup.**
 
+**E29: Verified Teacher Self-Distillation from disjoint excluded PDFs (`#2`, 2026-11-30;
+`scripts/verify_teacher_distill.py`, `outputs/distill_teacher/verified_disjoint_dh.jsonl`,
+`data/cv5/etsclean_dh_distill_f0`, `outputs/cv5/b4dh_distill_{v2w,v2c,v2wc_soup}_f0`, Fold 0:
+15 client / 9 silver articles, exact 28 blocks).**
+Audited all 44 unmatched TSVs (genuinely missing PDFs on disk) and all 27 excluded non-gold PDFs (100%
+disjoint from all 89 CV5 articles and all 15 `GOLD_ARTICLES`). Distilled `31` high-value blocks across `19`
+unseen excluded articles (`12` positive blocks yielding **`220` verified records** + `19` authentic
+hard-negative table blocks: regression equations, GenBank accessions, PCA loadings, prey frequencies, voucher
+localities; quarantined `147` [PUA font glyphs] and `045#1` [space-fused OCR columns]). Every distilled block
+passed `scripts/verify_teacher_distill.py` (`invented_numbers == 0`, `evidence_rate >= 0.975` [`1.0` on 30/31],
+`ets_targets.purify_article_records`, hard zero-overlap checks on `GOLD_ARTICLES` and CV5). Added `+43` rows
+(`2x` verified positive + `1x` verified hard-negative, matching the natural `~74%` positive ratio) to
+`etsclean_dh_f0` (`376 -> 419` rows), trained 2-view `r=32` (`seed 3407 + 3408`, 5 epochs) -> QR-SVD soup
+(`out_rank=32`, mean SVD energy `0.8402`):
+
+| Fold 0 2-view Soup (`v5` / `1x1`, 15 client / 9 silver) | Client micro `num / vl` | Client macro `num / vl` | Silver micro `rec_len / cell / val_len / num` | Silver macro `rec_len / cell / num` | Incomplete |
+|---|---|---|---|---|---|
+| `b4clean_v2wc_soup_f0` (Plan v5 2-view base) | 0.672 / 0.458 | 0.657 / 0.425 | 0.121 / 0.702 / 0.695 / 0.726 | 0.097 / 0.683 / 0.667 | 2 |
+| `b4dh_v2wc_soup_f0` (`--doc-header`, E27) | 0.681 / 0.473 | 0.676 / 0.443 | 0.205 / 0.709 / 0.711 / 0.745 | 0.156 / 0.693 / 0.698 | 0 |
+| **`b4dh_distill_v2wc_soup_f0` (`#1+#2`, `v5`)** | **0.705 / 0.497** | **0.686 / 0.451** | **0.209 / 0.710 / 0.715 / 0.755** | **0.163** / 0.691 / **0.705** | **0** |
+| `b4dh_distill_v2wc_soup_f0` (`#1+#2`, greedy `1x1`) | 0.699 / 0.494 | 0.678 / 0.446 | **0.231** / 0.708 / 0.712 / 0.751 | **0.176** / 0.691 / **0.706** | **0** |
+| *(Ref: Plan v5 3-view `b4clean_3view_soup_f0`, `v5`)* | *0.703 / 0.487* | *0.695 / 0.461* | *0.234 / 0.732 / 0.724 / 0.763* | *0.175 / 0.703 / 0.710* | *2* |
+
+- **Pure distillation lift (`dh_distill_2v` vs `dh_2v`, 13/14 `v5` metrics positive):** Client micro **`numbers
+  +0.025 [-0.000, +0.053] (P=0.97)`**, **`value_lenient +0.023 [-0.001, +0.049] (P=0.97)`**, silver micro
+  `numbers +0.010 (P=0.89)`, `value_lenient +0.004 (P=0.84)`, `record_lenient +0.004`. Greedy `1x1` jumped
+  **`+0.027/+0.026 (P=0.94/0.91)`** client micro and **`+0.103`** silver `record_lenient` (`0.128 -> 0.231`).
+- **Combined `#1 + #2` vs `base_2v` (14/14 metrics positive):** Client micro **`+0.033 (P=0.97) / +0.039
+  (P=0.97)`**, client macro `+0.029 (P=0.93) / +0.026 (P=0.88)`, silver micro **`record_lenient +0.088` (+73%
+  relative)**, `numbers +0.028`, `value_lenient +0.020`. With **only 2 views (no RFT yet)**, `dh_distill_2v`
+  already exceeds Plan v5's 3-view champion on Fold 0 client micro (`0.705 / 0.497` vs `0.703 / 0.487`) with
+  `0` incomplete blocks. **Accepted.**
+
+**E30a: Plan v6 3-View Soup (`#1 --doc-header + #2 Teacher Distill + Phase 3 Multi-Policy RFT`, 2026-11-30;
+`data/cv5/etsclean_dh_distill_rft_f0`, `outputs/cv5/b4dh_distill_{rft,3view_soup}_f0`, Fold 0: 15 client /
+9 silver articles, exact 28 blocks).**
+Rolled out `b4dh_distill_v2wc_soup_f0` across all `219` unique non-augmented Fold 0 blocks (`1+8`, `T=1.0`,
+`min_p=0.2`, only `1/219` incomplete), pooled with `b4dh_v2wc_soup_f0` rollouts via `bioparser-rft-build
+--min-reward 0.90 --max-per-block 1` (`+63` verified RFT trajectories -> `482` rows), trained 3rd view
+`b4dh_distill_rft_f0` (`seed 3409`, 5 epochs, SWA energy `1.0000`), and merged `v2w + v2c + rft` via Exact
+Thin QR-SVD (`out_rank=32`, mean SVD energy `0.7567`):
+
+| Fold 0 3-view Soup (`v5` / `1x1`, 15 client / 9 silver) | Client micro `num / vl` | Client macro `num / vl` | Silver micro `rec_len / cell / val_len / num` | Silver macro `rec_len / cell / val_len / num` | Incomplete |
+|---|---|---|---|---|---|
+| `b4clean_3view_soup_f0` (Plan v5 champion, `v5`) | 0.703 / 0.487 | 0.695 / **0.461** | **0.234 / 0.732** / 0.724 / 0.763 | **0.175 / 0.703** / 0.678 / 0.710 | 2 |
+| **`b4dh_distill_3view_soup_f0` (Plan v6, `v5`)** | **0.711 / 0.498** | **0.705** / 0.450 | 0.230 / 0.719 / **0.733 / 0.777** | **0.175** / 0.698 / **0.702 / 0.739** | **0** |
+| `b4clean_3view_soup_f0` (Plan v5 champion, `1x1` greedy) | 0.658 / 0.452 | 0.662 / 0.431 | 0.153 / 0.702 / 0.688 / 0.721 | 0.099 / 0.688 / 0.653 / 0.680 | 2 |
+| **`b4dh_distill_3view_soup_f0` (Plan v6, `1x1` greedy)** | **0.694 / 0.491** | **0.671 / 0.441** | **0.269 / 0.713 / 0.715 / 0.756** | **0.188 / 0.692 / 0.673 / 0.705** | **0** |
+
+- **Pure RFT lift on top of `#1+#2` (13/14 `v5` metrics positive):** Client micro `+0.006/+0.001` (`6:2`),
+  client macro `numbers +0.019 (P=0.84)`, silver micro **`record_lenient +0.020 [+0.000, +0.037] (P=0.96, 2:0)`**,
+  `numbers +0.023 (P=0.91)`, `value_lenient +0.017 (P=0.83)`, `cell +0.009 (P=0.86)`.
+- **vs Plan v5 3-view champion:** Sets new Fold 0 highs on `v5` client micro (**`0.711 / 0.498`**, `+0.008/+0.011`,
+  `P=0.81`), client macro `numbers` (**`0.705`**, `+0.010`), silver micro `numbers` (**`0.777`**, `+0.014`) &
+  `value_lenient` (**`0.733`**, `+0.008`), silver macro `numbers` (**`0.739`**, `+0.029`) & `value_lenient`
+  (**`0.702`**, `+0.024`), with **`0` incomplete blocks** (vs `2`). On **`1x1` greedy**, beats Plan v5 on
+  **14 / 14 metrics**: client micro **`+0.036 (P=0.94) / +0.039 (P=0.96)`**, silver **`record_lenient +0.115`
+  (`0.153 -> 0.269`, +75% relative, `P=0.90`)**, `numbers +0.035 (P=0.90)`, `cell +0.011 (P=0.86)`. **Accepted.**
+
+**E30b: Strengthened Phase 4B SAPO RLVR (`#3`, 2026-12-01; `grpo_v2.py` with fixed zero-mean non-cut
+advantages + live `dup_pen`, `outputs/cv5/b4dh_distill_3view_sapo_f0`, Fold 0: 15 client / 9 silver
+articles, exact 28 blocks).**
+Round-2 RFT rollouts on the `80` hard unsolved Fold 0 positive blocks yielded only `+4` new blocks
+(`63 -> 67`), showing pure rejection sampling (`R >= 0.90`) saturates after Round 1. Ran strengthened
+SAPO RLVR directly on `b4dh_distill_3view_soup_f0/lora_adapter` (`--dataset-dir data/cv5/etsclean_dh_distill_f0
+--records-only --loss-type sapo --tau-pos 1.0 --tau-neg 1.05 --beta-kl 0.015 --learning-rate 5e-6
+--lr-schedule cosine --steps 45 --save-every 15 --samples 8 --prompts 4 --temperature 1.0 --min-p 0.2`;
+`135` eligible positive blocks, `mean_is_ratio 0.9998–1.0002`, `mean_kl 0.0001–0.0028`, `9,579s`):
+
+| Fold 0 Checkpoint (`v5` / `1x1`, `p_no > 0.50`, `0` incomplete) | Client micro `num / vl` | Client macro `num / vl` | Silver micro `rec_len / cell / val_len / num` | Silver macro `rec_len / cell / val_len / num` |
+|---|---|---|---|---|
+| `b4clean_3view_soup_f0` (Plan v5 champion, `v5`) | 0.703 / 0.487 | 0.695 / **0.461** | 0.234 / **0.732** / 0.724 / 0.763 | 0.175 / 0.703 / 0.678 / 0.710 |
+| `b4dh_distill_3view_soup_f0` (E30a step 0, `v5`) | 0.711 / **0.498** | 0.705 / 0.450 | 0.230 / 0.719 / **0.733** / 0.777 | 0.175 / 0.698 / 0.702 / 0.739 |
+| `b4dh_distill_3view_sapo_s30_f0` (SAPO step 30, `v5`) | **0.714** / 0.492 | **0.708** / 0.448 | 0.299 / 0.721 / **0.733 / 0.778** | 0.225 / 0.702 / **0.707 / 0.745** |
+| **`b4dh_distill_3view_sapo_s45_f0` (SAPO step 45, `v5`)** | 0.708 / 0.497 | 0.699 / 0.443 | **0.370 / 0.729 / 0.733** / 0.774 | **0.277 / 0.709** / 0.706 / 0.742 |
+| `b4dh_distill_3view_sapo_s45_f0` (SAPO step 45, `1x1`) | 0.686 / 0.477 | 0.686 / 0.433 | **0.368** / 0.697 / 0.705 / 0.748 | **0.276** / 0.696 / 0.693 / 0.730 |
+
+- **Monotonic RLVR improvement on full-record ETS accuracy (`step 0 -> 30 -> 45`):**
+  - `step 30` vs `step 0`: silver micro `record_lenient` **`+0.069 [+0.000, +0.190] (P=0.97, 3:0)`** (`0.230 -> 0.299`),
+    silver macro `record_lenient +0.051 (P=0.97, 3:0)`, plus new Fold 0 highs on client `numbers` (`0.714` micro /
+    `0.708` macro) and silver `numbers` (`0.778` micro / `0.745` macro).
+  - `step 45` vs `step 0`: silver micro **`record_lenient +0.140 [+0.000, +0.404] (P=0.97, 2:0)`** (`0.230 -> 0.370`,
+    **1.61x** step 0, **1.58x** Plan v5!), silver micro **`cell +0.009 [+0.000, +0.028] (P=0.97, 3:0)`** (`0.719 -> 0.729`),
+    silver macro **`record_lenient +0.103`** (`0.175 -> 0.277`) and **`cell +0.011 [+0.000, +0.031] (P=0.97, 3:0)`**
+    (`0.698 -> 0.709`, exceeding Plan v5's `0.703`!). On `1x1` greedy, `record_lenient` reached **`0.368`** (`2.41x`
+    Plan v5's `0.153`) with `0` incomplete blocks. **Accepted — scaling full Plan v6 (`#1+#2+RFT+SAPO`) across all 5 CV5 folds.**
+
+
+
+
 
 

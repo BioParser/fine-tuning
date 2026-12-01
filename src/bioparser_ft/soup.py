@@ -213,7 +213,15 @@ def merge_lora_adapters(
             and item.suffix not in (".pt", ".pth", ".bin")
         ):
             shutil.copy2(item, out_dir / item.name)
-    all_targets = sorted({t for c in configs for t in c.get("target_modules", [])})
+    all_targets = sorted(
+        {
+            t
+            for c in configs
+            if isinstance(c.get("target_modules"), list)
+            for t in c["target_modules"]
+            if isinstance(t, str) and len(t) > 1
+        }
+    )
     if all_targets:
         first_cfg["target_modules"] = all_targets
     (out_dir / "adapter_config.json").write_text(json.dumps(first_cfg, indent=2), encoding="utf-8")
