@@ -229,9 +229,17 @@ __marimo__/
 /outputs/
 
 # client data and everything derived from it (confidential + copyrighted)
-/fine_tuning_data/**
+/fine_tuning_data/*
 !/fine_tuning_data/README.md
 !/fine_tuning_data/manifest.example.tsv
+!/fine_tuning_data/ets_tsv/
+/fine_tuning_data/ets_tsv/*
+!/fine_tuning_data/ets_tsv/.gitkeep
+!/fine_tuning_data/pdfs/
+/fine_tuning_data/pdfs/*
+!/fine_tuning_data/pdfs/_unverified/
+/fine_tuning_data/pdfs/_unverified/*
+!/fine_tuning_data/pdfs/_unverified/.gitkeep
 *.pdf
 *.zip
 

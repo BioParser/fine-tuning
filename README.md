@@ -5,17 +5,17 @@ This repository trains and serves the trait-extraction model for
 about mammals and outputs Ecological Trait-data Standard (ETS) records linked to their PDF
 evidence.
 
-The production system is a single `Qwen/Qwen3.5-4B` block model fine-tuned with Unsloth LoRA,
-merged into standalone 16-bit weights (`scripts/export_merged_16bit.py`), and served on vLLM with
-multi-sample voting and deterministic PDF post-processing.
+The current best model (`b4v6`, private Hugging Face repo `bioparser/bioparser-qwen3.5-4b-b4v6`)
+is a single `Qwen/Qwen3.5-4B` block model fine-tuned with Unsloth LoRA, merged into standalone
+16-bit weights, and served on vLLM with multi-sample voting and deterministic PDF post-processing.
 
 ```
 PDF --MinerU--> markdown --blocks (+ doc header)--> Qwen3.5-4B (vLLM) --> block records
     --> sample voting --> evidence linking, article names & context fields --> ETS JSON
 ```
 
-Experiment history, cross-validation tables, and gold evaluations are documented in
-[docs/experiments.md](docs/experiments.md). Output rules and client annotation decisions are in
+Experiment history, cross-validation tables, and gold evaluations are in
+[docs/experiments.md](docs/experiments.md). Output rules are in
 [docs/annotation.md](docs/annotation.md).
 
 **NOTE:** Run all commands from the repository root.
@@ -52,84 +52,34 @@ uvx --from "mineru==4.2.3" mineru-models-download --tier standard
 for routine syncs, or re-run `uv run unsloth install-kernels causal_conv1d` afterward. When working
 offline, pass `uv run --offline`.
 
-## Quickstart
+## Option A: Use the Pre-Trained Model (Inference Only)
 
-Before starting:
-
-1. Place client ETS TSV files in `fine_tuning_data/ets_tsv/`.
-2. Replace `you@helsinki.fi` in step 1 with your email address (sent only to scholarly metadata
-   APIs).
-
-**CAUTION:** Run step 1 outside the university network so automated open-access downloads do not
-fetch paywalled publisher PDFs. See
-[Library access with EZproxy](fine_tuning_data/README.md#library-access-with-ezproxy).
+If you only want to extract ETS records from PDFs without training, pull the private `b4v6`
+merged 16-bit checkpoint from Hugging Face (requires a read token for the `bioparser` account):
 
 ```bash
-# 1. Fetch article PDFs (open-access APIs, headless browser, then manual library proxy)
-uv run bioparser-fetch-pdfs --email you@helsinki.fi --browser --manual \
-    --proxy-prefix "https://login.libproxy.helsinki.fi/login?url="
+# 1. Download the merged 16-bit model once (8.7 GiB)
+HF_TOKEN=<your_hf_read_token> uv run hf download bioparser/bioparser-qwen3.5-4b-b4v6 \
+    --local-dir outputs/final/b4v6/merged_16bit
 
-# 1b. Optional: verify and link manually downloaded PDFs from fine_tuning_data/pdfs/_unverified/
-uv run bioparser-link-pdfs --apply
+# 2. Parse your PDFs with MinerU (reads fine_tuning_data/pdfs/, writes fine_tuning_data/parsed/*.zip)
+scripts/parse_pdfs.sh
 
-# 2. Repair Advent 3B2 symbol fonts and parse PDFs with MinerU
-GPUS="0 1" scripts/parse_pdfs.sh
-
-# 3. Link label rows to PDF evidence and induce silver table mappings (for CV silver scoring)
-uv run bioparser-evidence --out-dir outputs/evidence
-uv run bioparser-induce --out-dir outputs/mappings
-
-# 4. Build a 5-fold CV block dataset (excluding the 15 gold articles)
-uv run bioparser-build-dataset --folds 5 --fold 0 --val-fraction 0 --exclude-articles gold \
-    --ets-targets --keep-unlinked-rows --doc-header --augment-factor 2.0 \
-    --out-dir data/cv5/ets6_f0
-
-# 5. Train a Qwen3.5-4B LoRA adapter (SFT v2 recipe with SWA over the last 3 epochs)
-uv run bioparser-train --config configs/rtx3090x2_4b_v2.toml --num-gpus 1 --no-eval \
-    --dataset-dir data/cv5/ets6_f0 --output-dir outputs/cv5/b4v6_f0
-
-# 6. Calibrate the NO_RECORDS decision threshold on the training blocks
-uv run bioparser-calibrate --adapter outputs/cv5/b4v6_f0/lora_adapter_swa \
-    --dataset-dir data/cv5/ets6_f0
-
-# 7. Predict held-out test blocks and score
-uv run bioparser-predict --model outputs/cv5/b4v6_f0/lora_adapter_swa \
-    --dataset data/cv5/ets6_f0/test.jsonl --max-new-tokens 20000 \
-    --out outputs/cv5/b4v6_f0/preds_test.jsonl
-uv run bioparser-evaluate --dataset data/cv5/ets6_f0/test.jsonl \
-    --predictions outputs/cv5/b4v6_f0/preds_test.jsonl
-```
-
-For a small interactive walkthrough with `Qwen/Qwen3.5-0.8B` on one GPU, open
-`notebooks/Qwen3_5_0_8B.ipynb` in JupyterLab (`uv run jupyter lab`).
-
-## Production Serving (Single Merged 4B Model on vLLM)
-
-After training final adapters (and optionally merging complementary views with `bioparser-soup`),
-export a standalone 16-bit checkpoint that keeps `bioparser_ft.json` and Qwen3.5's `mtp.*`
-speculative-decoding weights:
-
-```bash
-uv run --offline python scripts/export_merged_16bit.py \
-    --adapter outputs/final/b4v6/lora_adapter \
-    --out outputs/final/b4v6/merged_16bit
-```
-
-Start vLLM on one GPU and run article extraction (consensus mode uses `MTP=0` so `min_p=0.2` stays
-active; for fast single-pass greedy previews, set `VLLM_MTP_TOKENS=2` and `--samples 0`):
-
-```bash
+# 3. Start vLLM on GPU 0 (MTP=0 keeps min_p=0.2 active for consensus voting;
+#    for fast single-pass greedy previews, set VLLM_MTP_TOKENS=2 and --samples 0)
 VLLM_NO_LORA=1 scripts/vllm_server.sh 0 8001 /project/outputs/final/b4v6/merged_16bit "" --language-model-only
 
-uv run --offline python scripts/vllm_extract.py \
+# 4. Run multi-sample extraction (use --samples 5 --min-votes 3 for ~1.5x faster consensus)
+uv run python scripts/vllm_extract.py \
     --server http://127.0.0.1:8001 \
     --adapter outputs/final/b4v6/merged_16bit --no-adapter \
-    --articles fine_tuning_data/parsed/001.zip \
+    --articles fine_tuning_data/parsed/my_paper.zip \
     --cache-dir outputs/final/b4v6/cache \
     --no-greedy --samples 8 --min-votes 5 --temperature 1.0 --min-p 0.2 --decision-threshold 0.50
 
-uv run --offline bioparser-extract \
-    --articles fine_tuning_data/parsed/001.zip \
+# 5. Vote across samples, link PDF evidence, restore article names/context, and write ETS JSON
+uv run bioparser-extract \
+    --articles fine_tuning_data/parsed/my_paper.zip \
     --models outputs/final/b4v6/merged_16bit \
     --cache-dir outputs/final/b4v6/cache --cache-only \
     --expand-samples --min-votes 5 --decision-threshold 0.50 \
@@ -137,16 +87,103 @@ uv run --offline bioparser-extract \
     --out-dir outputs/final/b4v6/ets_json
 ```
 
-`bioparser-extract` votes across the sampled passes at the article level, links every surviving
-record to its table cells or source sentence in the MinerU document, restores verbatim article
-trait and taxon names, derives `scientificName` and `traitName`, applies deterministic context
-fields and specimen pooling, adds validation warnings, and writes one ETS JSON file per article.
+You can also serve the repo directly with `vllm serve`:
+
+```bash
+HF_TOKEN=<your_hf_read_token> vllm serve bioparser/bioparser-qwen3.5-4b-b4v6 \
+    --dtype bfloat16 --max-model-len 32768 --language-model-only \
+    --enable-prefix-caching --limit-mm-per-prompt '{"image": 0, "video": 0}'
+```
+
+When calling vLLM directly, disable thinking (`chat_template_kwargs={"enable_thinking": False}`)
+and use `ets-v6` prompts with `doc_header=True` (`bioparser_ft.schema.article_blocks`).
+
+## Option B: Train From Scratch (Quickstart)
+
+The repository includes two empty drop folders (tracked via `.gitkeep`; everything else inside
+`fine_tuning_data/`, `data/`, and `outputs/` is gitignored):
+
+- **`fine_tuning_data/ets_tsv/`** — drop the client ETS `.tsv` files here.
+- **`fine_tuning_data/pdfs/_unverified/`** — drop manually downloaded `.pdf` files here.
+
+You do **not** need any pre-existing `data/` or `outputs/` directories: every command below creates
+its own output folder automatically (you can pick any `--out-dir` / `--output-dir` name you like).
+
+**CAUTION:** Run `bioparser-fetch-pdfs` outside the university network so automated open-access
+downloads do not fetch paywalled publisher PDFs. See
+[Library access with EZproxy](fine_tuning_data/README.md#library-access-with-ezproxy).
+
+```bash
+# 1a. Fetch PDFs automatically (open-access APIs, headless browser, then manual library proxy).
+#     Replace you@helsinki.fi with your email (sent only to scholarly metadata APIs).
+uv run bioparser-fetch-pdfs --email you@helsinki.fi --browser --manual \
+    --proxy-prefix "https://login.libproxy.helsinki.fi/login?url="
+
+# 1b. And/or link PDFs you dropped into fine_tuning_data/pdfs/_unverified/
+#     (moves verified matches into fine_tuning_data/pdfs/<paper>.pdf).
+uv run bioparser-link-pdfs --apply
+
+# 2. Repair Advent 3B2 symbol fonts and parse fine_tuning_data/pdfs/ with MinerU.
+#    Creates fine_tuning_data/parsed/*.zip. Use GPUS="0 1" for two GPUs.
+GPUS="0 1" scripts/parse_pdfs.sh
+
+# 3. Build a training dataset from fine_tuning_data/ets_tsv/ + fine_tuning_data/parsed/.
+#    Creates data/cv5/ets6_f0/{train.jsonl,test.jsonl,build_report.json} automatically
+#    (fold 0 of 5-fold CV, holding out the 15 gold articles).
+uv run bioparser-build-dataset --folds 5 --fold 0 --val-fraction 0 --exclude-articles gold \
+    --ets-targets --keep-unlinked-rows --doc-header --augment-factor 2.0 \
+    --out-dir data/cv5/ets6_f0
+
+# 4. Train a Qwen3.5-4B LoRA adapter (SFT v2 with SWA over the last 3 epochs).
+#    Creates outputs/cv5/b4v6_f0/{lora_adapter,lora_adapter_swa}/.
+uv run bioparser-train --config configs/rtx3090x2_4b_v2.toml --num-gpus 1 --no-eval \
+    --dataset-dir data/cv5/ets6_f0 --output-dir outputs/cv5/b4v6_f0
+
+# 5. Calibrate the NO_RECORDS decision threshold on the training blocks
+#    (writes "decision" into lora_adapter_swa/bioparser_ft.json).
+uv run bioparser-calibrate --adapter outputs/cv5/b4v6_f0/lora_adapter_swa \
+    --dataset-dir data/cv5/ets6_f0
+
+# 6. Predict held-out test blocks and evaluate against block targets.
+uv run bioparser-predict --model outputs/cv5/b4v6_f0/lora_adapter_swa \
+    --dataset data/cv5/ets6_f0/test.jsonl --max-new-tokens 20000 \
+    --out outputs/cv5/b4v6_f0/preds_test.jsonl
+uv run bioparser-evaluate --dataset data/cv5/ets6_f0/test.jsonl \
+    --predictions outputs/cv5/b4v6_f0/preds_test.jsonl
+
+# 7. Optional: export a standalone 16-bit checkpoint for vLLM serving
+#    (merges LoRA in fp32 -> bf16, copies bioparser_ft.json, preserves Qwen3.5 mtp.* weights).
+uv run python scripts/export_merged_16bit.py \
+    --adapter outputs/cv5/b4v6_f0/lora_adapter_swa \
+    --out outputs/cv5/b4v6_f0/merged_16bit
+```
+
+| Step | Reads | Creates |
+|---|---|---|
+| 1a / 1b | `fine_tuning_data/ets_tsv/`, `fine_tuning_data/pdfs/_unverified/` | `fine_tuning_data/pdfs/*.pdf`, `manifest.tsv` |
+| 2 | `fine_tuning_data/pdfs/*.pdf` | `fine_tuning_data/parsed/*.zip` |
+| 3 | `fine_tuning_data/ets_tsv/`, `fine_tuning_data/parsed/` | `data/cv5/ets6_f0/{train.jsonl,test.jsonl,build_report.json}` |
+| 4 | `data/cv5/ets6_f0/` | `outputs/cv5/b4v6_f0/{lora_adapter,lora_adapter_swa}/` |
+| 5 | `lora_adapter_swa/`, `data/cv5/ets6_f0/train.jsonl` | `decision` field in `bioparser_ft.json` |
+| 6 | `lora_adapter_swa/`, `data/cv5/ets6_f0/test.jsonl` | `outputs/cv5/b4v6_f0/preds_test.jsonl` |
+| 7 | `lora_adapter_swa/` | `outputs/cv5/b4v6_f0/merged_16bit/` |
+
+For a small interactive walkthrough with `Qwen/Qwen3.5-0.8B` on one GPU, open
+`notebooks/Qwen3_5_0_8B.ipynb` in JupyterLab (`uv run jupyter lab`).
 
 ## Evaluation and the Gold Set
 
+To score against induced silver table targets (`--silver`) or run CV comparisons across folds,
+generate the evidence links and silver table mappings once from your parsed PDFs:
+
+```bash
+uv run bioparser-evidence --out-dir outputs/evidence
+uv run bioparser-induce --out-dir outputs/mappings
+```
+
 The held-out gold set (`maprun.GOLD_ARTICLES`) contains 15 articles manually verified against the
-original PDFs (`outputs/gold/<article>/gold.json`). Gold articles are never included in training
-or cross-validation folds (`--exclude-articles gold`).
+original PDFs (`outputs/gold/<article>/gold.json`, confidential and not in git). Gold articles are
+never included in training or cross-validation folds (`--exclude-articles gold`).
 
 ```bash
 # Build gold_records.jsonl from gold.json
@@ -154,7 +191,7 @@ uv run bioparser-gold records
 
 # Score a predictions JSONL against client rows (CV) or the gold set
 uv run bioparser-map-score --predictions outputs/cv5/predictions.jsonl --name my_run
-uv run bioparser-map-score --predictions outputs/final/b4v6/preds_gold.jsonl --name extract \
+uv run bioparser-map-score --predictions outputs/final/b4v6/gold_pred_b4v6.jsonl --name extract \
     --gold-dir outputs/gold
 ```
 

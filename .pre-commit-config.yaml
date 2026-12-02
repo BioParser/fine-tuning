@@ -45,7 +45,7 @@ repos:
         language: fail
         files: |
           (?x)^(
-              fine_tuning_data/(?!README\.md$|manifest\.example\.tsv$).*
+              fine_tuning_data/(?!README\.md$|manifest\.example\.tsv$|ets_tsv/\.gitkeep$|pdfs/_unverified/\.gitkeep$).*
             | data/.*
             | outputs/.*
             | lora_model/.*

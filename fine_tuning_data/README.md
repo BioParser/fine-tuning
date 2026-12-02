@@ -1,8 +1,9 @@
 # fine_tuning_data/
 
-This folder contains the client data. **Git does not track the files in this folder. It
-tracks only this README and `manifest.example.tsv`.** The files are confidential client data
-and copyrighted articles. Do not commit them.
+This folder contains the client data. **Git does not track the data files in this folder — only
+this README, `manifest.example.tsv`, and the empty drop folders (`ets_tsv/` and
+`pdfs/_unverified/`).** The files you place here are confidential client data and copyrighted
+articles. Do not commit them.
 
 **NOTE:** Run all commands in the root folder of the repository, not in this folder. For all the
 steps, refer to the [Quickstart](../README.md#quickstart) in the root README. This file gives more
@@ -314,7 +315,7 @@ a file with the values of an external data set does not exclude the other files.
 
 The test split of one fold has few articles, so one article changes the scores very much. For this
 reason, the scores use 5-fold cross-validation: `configs/cv_folds.json` gives the test articles of
-each fold, and `bioparser-build-mapping` writes one dataset for each fold. Each article is in the
+each fold, and `bioparser-build-dataset --folds 5 --fold <k>` writes one dataset for each fold. Each article is in the
 test split one time.
 
 ## Known problems in the labels of the 2026-09-14 delivery (181 TSV files, 175 papers)
