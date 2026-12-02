@@ -13,7 +13,16 @@ from bioparser_ft.chat import (
     render_prompt,
     render_training_text,
 )
-from bioparser_ft.evaluate import METRICS, aggregate, evaluate_files, scalar_metrics, score_document
+from bioparser_ft.evaluate import (
+    METRICS,
+    SCALAR_METRICS,
+    SCORES,
+    aggregate,
+    evaluate_files,
+    format_summary,
+    scalar_metrics,
+    score_document,
+)
 from bioparser_ft.rowformat import to_model_text
 from bioparser_ft.schema import MODEL_COLUMNS, build_messages
 
@@ -64,6 +73,18 @@ def test_accuracy_and_exact_match() -> None:
     extra = aggregate([score_document([*GOLD, dict(GOLD[0], verbatimTraitName="X")], GOLD)])
     assert extra["row"]["recall"] == 1.0 and extra["exact_match"] == 0.0  # One row too many
     assert aggregate([score_document([], [])])["row"]["accuracy"] == 1.0  # Nothing to find, nothing found
+
+
+def test_recall_is_half_when_one_of_two_gold_items_is_found() -> None:
+    s = aggregate([score_document(GOLD[:1], GOLD)])
+    for level in METRICS:
+        assert s[level]["precision"] == 1.0, level
+        assert s[level]["recall"] == 0.5, level
+        assert s[level]["f1"] == pytest.approx(2 / 3), level
+        assert s[level]["accuracy"] == 0.5, level
+    flat = scalar_metrics(s)
+    assert flat["row_recall"] == flat["cell_recall"] == flat["value_recall"] == 0.5
+    assert "cell P 1.000 R 0.500 F1 0.667 acc 0.500" in format_summary(s)
 
 
 def test_scores_survive_extreme_numbers() -> None:
@@ -139,7 +160,9 @@ def test_render_prompt_keeps_the_earlier_answers() -> None:
 def test_scalar_metrics() -> None:
     flat = scalar_metrics(aggregate([score_document(GOLD, GOLD)]))
     assert flat["cell_f1"] == flat["value_accuracy"] == flat["exact_match"] == 1.0
-    assert len(flat) == len(METRICS) * 3 + 2 and all(isinstance(v, float) for v in flat.values())
+    assert flat["row_recall"] == flat["cell_recall"] == flat["value_recall"] == 1.0
+    assert set(flat) == set(SCALAR_METRICS)
+    assert len(flat) == len(METRICS) * len(SCORES) + 2 and all(isinstance(v, float) for v in flat.values())
     assert "exact_match" not in scalar_metrics(aggregate([]))
 
 
