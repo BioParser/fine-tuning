@@ -1,9 +1,10 @@
 # Notebooks
 
-- `Qwen3_5_0_8B.ipynb`: the steps of the table pipeline with Qwen3.5-0.8B. The notebook makes the
-  dataset of the mapping task, trains a LoRA adapter, maps the tables of the test articles and
-  scores the records. It uses the functions of the `bioparser_ft` package, as the commands do
-  (`README.md` of the repository). Use it for a small test on a computer with one GPU.
+- `Qwen3_5_0_8B.ipynb`: end-to-end walkthrough of the block-model pipeline (`ets-v6`) with
+  Qwen3.5-0.8B. It builds a fold dataset, trains a LoRA adapter, calibrates the `no records`
+  threshold, scores held-out test blocks, and produces ETS JSON with PDF evidence. It calls the
+  same `bioparser_ft` functions as the CLI (`README.md`). Use it for small interactive tests on a
+  single GPU.
 - `Qwen3_5_0_8B_original_tutorial.ipynb`: the original test notebook. We keep it as a reference.
   Its install cell is a Markdown cell, so that nobody runs it: the commands install packages that
   are not in `uv.lock`, and one of them has security advisories. Also, the notebook does not follow

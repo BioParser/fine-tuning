@@ -185,7 +185,9 @@ def test_build_ets_targets_preserves_split_with_drop_references(tmp_path: Path) 
         drop_references=True,
         min_evidence_coverage=0.65,
     )
-    assert report["counts"]["train"] == 1 and report["ets_targets"] is True and report["drop_references"] is True
+    assert (
+        report["counts"]["train"] == 1 and report["ets_targets"] is True and report["drop_references"] is True
+    )
     [ex] = [json.loads(line) for line in (tmp_path / "out" / "train.jsonl").read_text().splitlines()]
     [rec] = parse_model_text(ex["messages"][-1]["content"]).records
     assert rec["verbatimScientificName"] == "M. ater" and rec["verbatimTraitName"] == "Forearm length (FA)"

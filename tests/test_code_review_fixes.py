@@ -1,15 +1,12 @@
-"""Regression tests for codebase review fixes across training, RLVR, postprocessing, and serving."""
+"""Regression tests for codebase review fixes across training, postprocessing, and serving."""
 
 from __future__ import annotations
 
 import json
-import math
 import random
 from pathlib import Path
 
 import pytest
-import torch
-from safetensors.torch import save_file
 
 from bioparser_ft.augment import Block, table_permute_variant
 from bioparser_ft.blocks import block_doc_context, enrich_head, prune_cells
@@ -17,8 +14,6 @@ from bioparser_ft.contextfields import _STATISTIC, _effective_captions
 from bioparser_ft.document import Block as DocBlock
 from bioparser_ft.document import Document, Table
 from bioparser_ft.ets_targets import _has_unit
-from bioparser_ft.gate import _logit
-from bioparser_ft.grpo_v2 import gspo_token_weights
 from bioparser_ft.infer import LOOP_WINDOW, adapter_fingerprint, stop_loop
 from bioparser_ft.markdown import clean_markdown
 from bioparser_ft.rowformat import parse_model_text
@@ -26,7 +21,6 @@ from bioparser_ft.soup import merge_lora_adapters
 from bioparser_ft.tables import CellRecord, pool_records
 from bioparser_ft.train import TrainConfig
 from bioparser_ft.verifier_reward import score_block_full
-from bioparser_ft.verify_loop import build_table_zoom_messages, merge_continuation_output
 
 
 def test_clean_markdown_idempotent_with_zero_width_combining() -> None:
@@ -56,18 +50,10 @@ def test_score_block_full_penalizes_exact_duplicate_spam() -> None:
     assert "duplicate_spam" in r.error_tags
 
 
-def test_gspo_token_weights_length_normalized_and_gspo_clip() -> None:
-    lp_pol = [-1.0] * 10
-    lp_rol = [-1.0] * 10
-    w, s_i = gspo_token_weights(lp_pol, lp_rol, advantage=2.0)
-    assert math.isclose(s_i, 1.0, rel_tol=1e-6)
-    assert math.isclose(sum(w), -2.0, rel_tol=1e-6)  # -A * s_i total across sequence
-    # Ratio 1.001 exceeds GSPO eps_high=4e-4 -> clipped to 0
-    w_clip, _ = gspo_token_weights([-0.999] * 10, [-1.0] * 10, advantage=1.0)
-    assert all(x == 0.0 for x in w_clip)
-
-
 def test_soup_skips_optimizer_state_and_updates_meta(tmp_path: Path) -> None:
+    torch = pytest.importorskip("torch")
+    save_file = pytest.importorskip("safetensors.torch").save_file
+
     a1 = tmp_path / "a1"
     a2 = tmp_path / "a2"
     a1.mkdir()
@@ -83,7 +69,9 @@ def test_soup_skips_optimizer_state_and_updates_meta(tmp_path: Path) -> None:
             str(d / "adapter_model.safetensors"),
         )
         (d / "bioparser_ft.json").write_text(
-            json.dumps({"config": {"lora_r": 4, "lora_alpha": 4, "use_rslora": True, "target_modules": ["q_proj"]}}),
+            json.dumps(
+                {"config": {"lora_r": 4, "lora_alpha": 4, "use_rslora": True, "target_modules": ["q_proj"]}}
+            ),
             encoding="utf-8",
         )
         (d / "tokenizer_config.json").write_text("{}", encoding="utf-8")
@@ -117,11 +105,18 @@ def test_effective_captions_inherits_continued_table_caption() -> None:
     b1 = DocBlock(index=0, page=1, type="table", bbox=(0.0, 0.0, 1.0, 1.0), text="", section="")
     b2 = DocBlock(index=1, page=2, type="table", bbox=(0.0, 0.0, 1.0, 1.0), text="", section="")
     t1 = Table(
-        id="T1", block=b1, caption="Table 1. Measurements (mm) of adult Hylomys.", footnotes=("n = sample size",), grid=[], kind="html"
+        id="T1",
+        block=b1,
+        caption="Table 1. Measurements (mm) of adult Hylomys.",
+        footnotes=("n = sample size",),
+        grid=[],
+        kind="html",
     )
     t2 = Table(id="T2", block=b2, caption="Table 1. Continued", footnotes=(), grid=[], kind="html")
     t3 = Table(id="T3", block=b2, caption="", footnotes=(), grid=[], kind="html", continues="T1")
-    doc = Document(key="070", title="Hylomys", pages=2, parse_mode="txt", blocks=[b1, b2], tables=[t1, t2, t3])
+    doc = Document(
+        key="070", title="Hylomys", pages=2, parse_mode="txt", blocks=[b1, b2], tables=[t1, t2, t3]
+    )
     assert any("adult Hylomys" in c for c in _effective_captions(t2, doc))
     assert any("adult Hylomys" in c for c in _effective_captions(t3, doc))
 
@@ -174,40 +169,48 @@ def test_table_permute_skips_colspan_section_headers() -> None:
         "<tr><td>HF</td><td>9.8</td></tr>"
         "</table>"
     )
-    blk = Block("001", 1, 1, html, "", ({"verbatimScientificName": "Myotis blythii", "verbatimTraitValue": "40.1"},))
+    blk = Block(
+        "001", 1, 1, html, "", ({"verbatimScientificName": "Myotis blythii", "verbatimTraitValue": "40.1"},)
+    )
     res = table_permute_variant(blk, random.Random(0))
-    assert isinstance(res, str)  # Skipped cleanly rather than corrupting rows across mid-table colspan divider
+    assert isinstance(
+        res, str
+    )  # Skipped cleanly rather than corrupting rows across mid-table colspan divider
 
 
 def test_pool_records_handles_empty_string_keys() -> None:
     r1 = CellRecord(
-        {"verbatimScientificName": "Myotis ater", "verbatimTraitName": "FA", "verbatimTraitValue": "40.0", "dispersion": ""},
-        "t1", 1, ((1, 1),), "40.0",
+        {
+            "verbatimScientificName": "Myotis ater",
+            "verbatimTraitName": "FA",
+            "verbatimTraitValue": "40.0",
+            "dispersion": "",
+        },
+        "t1",
+        1,
+        ((1, 1),),
+        "40.0",
     )
     r2 = CellRecord(
-        {"verbatimScientificName": "Myotis ater", "verbatimTraitName": "FA", "verbatimTraitValue": "42.0", "dispersion": ""},
-        "t1", 1, ((2, 1),), "42.0",
+        {
+            "verbatimScientificName": "Myotis ater",
+            "verbatimTraitName": "FA",
+            "verbatimTraitValue": "42.0",
+            "dispersion": "",
+        },
+        "t1",
+        1,
+        ((2, 1),),
+        "42.0",
     )
     pooled = pool_records([r1, r2], [0, 0])
     assert len(pooled) == 1
     assert pooled[0].record["verbatimTraitValue"] == "41.0"
 
 
-def test_gate_logit_nan_and_train_packing_guard() -> None:
-    assert _logit(float("nan")) == 0.0
+def test_train_packing_guard() -> None:
     with pytest.raises(ValueError, match="packing=True"):
         TrainConfig(packing=True, length_alpha=0.5)
-
-
-def test_verify_loop_merges_overlapping_table_zoom_and_drop_tail() -> None:
-    body = "A" * 5000 + "<table><tr><td>1</td></tr></table>" + "B" * 200 + "<table><tr><td>2</td></tr></table>" + "C" * 5000
-    msgs = [{"role": "user", "content": body}]
-    zoomed = build_table_zoom_messages(msgs)
-    assert zoomed is not None
-    # Two nearby tables must be merged into one continuous snippet (no "---" separator duplicating B*200)
-    assert "\n\n---\n\n" not in zoomed[0]["content"]
-    merged = merge_continuation_output("line1\nline2", "line3", drop_tail=False)
-    assert merged == "line1\nline2\nline3"
 
 
 def test_adapter_fingerprint_hashes_sharded_merged_model(tmp_path: Path) -> None:
@@ -222,12 +225,8 @@ def test_adapter_fingerprint_hashes_sharded_merged_model(tmp_path: Path) -> None
 
 
 def test_soup_preserves_string_regex_target_modules(tmp_path: Path) -> None:
-    import json
-
-    import torch
-    from safetensors.torch import save_file
-
-    from bioparser_ft.soup import merge_lora_adapters
+    torch = pytest.importorskip("torch")
+    save_file = pytest.importorskip("safetensors.torch").save_file
 
     regex = "(?:.*?(?:language).*?(?:q_proj|v_proj)$)"
     a1, a2, out = tmp_path / "a1", tmp_path / "a2", tmp_path / "out"

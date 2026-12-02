@@ -60,7 +60,9 @@ def verify_and_format(
     else:
         parsed = parse_model_text(text, complete=True, dedupe=True)
         if parsed.malformed_rows > 0:
-            raise ValueError(f"{bid}: {parsed.malformed_rows} malformed/unknown key fields: {parsed.warnings[:3]}")
+            raise ValueError(
+                f"{bid}: {parsed.malformed_rows} malformed/unknown key fields: {parsed.warnings[:3]}"
+            )
         if not parsed.records:
             raise ValueError(f"{bid}: parsed 0 records from non-empty output (use '{NO_RECORDS}' if empty)")
         invented, generated = invented_numbers(parsed.records, f"{block_text}\n{head}")
@@ -74,7 +76,11 @@ def verify_and_format(
         ev_rate = linked / len(parsed.records)
         if ev_rate < min_evidence_rate:
             unlinked = [
-                (r.get("verbatimScientificName", ""), r.get("verbatimTraitName", ""), r.get("verbatimTraitValue", ""))
+                (
+                    r.get("verbatimScientificName", ""),
+                    r.get("verbatimTraitName", ""),
+                    r.get("verbatimTraitValue", ""),
+                )
                 for r, ev in zip(parsed.records, evs, strict=True)
                 if ev.kind == "none"
             ][:5]
@@ -90,7 +96,9 @@ def verify_and_format(
         kept: list[dict[str, str]] = []
         for rec in purified:
             pruned, _ = prune_cells(rec, block_text, head)
-            if any(pruned.get(c) for c in ("verbatimTraitValue", "measurementValue_min", "measurementValue_max")):
+            if any(
+                pruned.get(c) for c in ("verbatimTraitValue", "measurementValue_min", "measurementValue_max")
+            ):
                 kept.append(pruned)
         if not kept:
             raise ValueError(f"{bid}: 0 records remained after PDF purification and block pruning")

@@ -155,7 +155,10 @@ def _has_individual_count(
     nums = numbers_in(cleaned, min_value=0)
     if len(nums) != 1:
         blob = "\n".join([*local_texts, *caption_texts]).casefold()
-        return _text_share(cleaned, set(_TEXT_WORD.findall(blob)), numbers_in(blob, min_value=0)) >= MIN_TEXT_SHARE
+        return (
+            _text_share(cleaned, set(_TEXT_WORD.findall(blob)), numbers_in(blob, min_value=0))
+            >= MIN_TEXT_SHARE
+        )
     target = next(iter(nums))
     joined = "\n".join([*local_texts, *caption_texts])
     explicit = re.compile(
@@ -181,7 +184,9 @@ def _has_individual_count(
                 return True
             if target != "1":
                 # Value cell itself holds n alongside mean/range (e.g. "40.1 ± 1.2 (38-42) 12")
-                val_nums = {x for col in SUPPORT_COLUMNS for x in numbers_in(record.get(col, ""), min_value=0)}
+                val_nums = {
+                    x for col in SUPPORT_COLUMNS for x in numbers_in(record.get(col, ""), min_value=0)
+                }
                 if target not in val_nums:
                     return True
         return bool(target == "1" and _SINGLE_SPECIMEN_CUE.search(joined))
@@ -345,9 +350,7 @@ def purify_article_records(
             n_ok = (
                 is_single_specimen
                 or (bool(n_nums) and n_nums != {"1"} and n_nums <= full_nums)
-                or _has_individual_count(
-                    n_val, record, ev, local_texts, caption_texts, table, line_cache
-                )
+                or _has_individual_count(n_val, record, ev, local_texts, caption_texts, table, line_cache)
             )
             if not n_ok:
                 record["individualCount"] = ""

@@ -34,7 +34,9 @@ class SftLossConfig:
     """Configuration for weighted fused-LM-head SFT loss."""
 
     dft: bool = False
-    dft_floor: float = 0.35  # Minimum probability weight under DFT; prevents p -> 0 dead-zone collapse on novel formats
+    dft_floor: float = (
+        0.35  # Minimum probability weight under DFT; prevents p -> 0 dead-zone collapse on novel formats
+    )
     length_alpha: float = 0.5  # 1.0 = standard token average; 0.5 = sqrt length balancing; 0.0 = per-example
     boilerplate_weight: float = 0.85
     salient_weight: float = 1.25
@@ -104,7 +106,9 @@ def compute_token_weights(
     seq_lens = valid.sum(dim=1, keepdim=True).to(torch.float32)  # [B, 1]
     seq_wsum = weights.sum(dim=1, keepdim=True).clamp(min=1e-8)  # [B, 1]
     has_tokens = seq_lens > 0
-    target_total = torch.where(has_tokens, seq_lens.clamp(min=1.0).pow(cfg.length_alpha), torch.zeros_like(seq_lens))
+    target_total = torch.where(
+        has_tokens, seq_lens.clamp(min=1.0).pow(cfg.length_alpha), torch.zeros_like(seq_lens)
+    )
     weights = weights * (target_total / seq_wsum)
     return weights
 
@@ -184,7 +188,9 @@ def attach_weighted_sft_loss(trainer: Any, tok: Any, cfg: SftLossConfig) -> None
         num_items_in_batch: Any = None,
     ) -> Any:
         if not model.training or inputs.get("labels") is None:
-            return original(model, inputs, return_outputs=return_outputs, num_items_in_batch=num_items_in_batch)
+            return original(
+                model, inputs, return_outputs=return_outputs, num_items_in_batch=num_items_in_batch
+            )
         labels = inputs["labels"]
         dev = labels.device
         if dev not in device_cache:

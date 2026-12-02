@@ -1,11 +1,9 @@
 """Select one output from several outputs of the same block: minimum Bayes risk (MBR).
 
 With a temperature above 0 the model writes different outputs for the same block, and some of them
-are better than the greedy output (GRPO on fold 0: the mean reward of 8 samples 0.62, the best of the
-8 samples 0.81). MBR selects the output that agrees most with the other outputs. The agreement of two
-outputs is the reward of GRPO (grpo.make_block_rewards) with the other output as the target: the mean
-of the numbers F1 and the value_lenient F1 of their rows. MBR needs no labels, so it can run at
-inference.
+are better than the greedy output. MBR selects the output that agrees most with the other outputs.
+The agreement of two outputs is the mean of the numbers F1 and the value_lenient F1 of their rows,
+treating one output as the target. MBR needs no labels, so it can run at inference.
 
 The vote of the outputs (ensemble.vote_values) is the other selection: it keeps only the values that
 a minimum number of outputs give. The kept record has the other fields of the first output with the

@@ -30,7 +30,6 @@ from typing import Any
 
 from bioparser_ft.chat import render_prompt, text_tokenizer
 from bioparser_ft.decision import RECORDS_START, calibrated_threshold, records_start_tokens
-from bioparser_ft.grpo_server import VllmServer
 from bioparser_ft.infer import (
     _write_atomic,
     article_markdown,
@@ -42,6 +41,7 @@ from bioparser_ft.infer import (
 )
 from bioparser_ft.schema import NO_RECORDS, PROMPT_VERSION, article_blocks, block_messages
 from bioparser_ft.selection import select_text
+from bioparser_ft.vllm_client import VllmServer
 
 
 def calibrate(
@@ -156,7 +156,9 @@ def main() -> None:
         )
         seed_basis = f"{name}:{base_key.get('weights_sha256', str(args.adapter.resolve()))}"
         sample_seed = (
-            args.seed if args.seed is not None else 1 + int(hashlib.sha256(seed_basis.encode()).hexdigest()[:7], 16)
+            args.seed
+            if args.seed is not None
+            else 1 + int(hashlib.sha256(seed_basis.encode()).hexdigest()[:7], 16)
         )
         # Keep default cache key compatible with bioparser-extract --cache-only!
         key = base_key

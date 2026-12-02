@@ -1,8 +1,6 @@
-"""Full-record anti-hacking composite verifier for RFT, SimPO/DPO pair mining, and RLVR (stdlib only).
+"""Full-record composite verifier for RFT rollout filtering and block-output checking (stdlib only).
 
-Unlike the legacy 2-metric block reward in grpo.py (which only scored numbers F1 + value_lenient F1,
-leaving context columns, full-record coherence, taxon grounding, and repetition unguarded), this
-verifier scores all ETS columns plus grounding and structural integrity:
+Scores all ETS columns plus grounding and structural integrity:
 
     R_base = 0.25 * numbers_f1 + 0.30 * value_lenient_f1 + 0.25 * cell_f1 + 0.20 * record_lenient_f1
 
@@ -14,8 +12,7 @@ minus explicit penalties for:
   - excessive duplicate records beyond gold multiplicity (-0.25 * excess_dup_fraction)
 
 It also assigns structured error tags (e.g. "false_positive_empty", "false_negative_empty",
-"invented_number", "truncated", "species_mixup", "context_mismatch") used for balanced SimPO pair
-mining and OOF error-taxonomy diagnostics.
+"invented_number", "truncated", "species_mixup", "context_mismatch") for rollout diagnostics.
 """
 
 from __future__ import annotations
@@ -63,9 +60,7 @@ def _taxon_grounded_in_block(taxon: str, block_cf: str) -> bool:
     return words[0].casefold() in block_cf
 
 
-def _excess_duplicate_fraction(
-    got: Sequence[Mapping[str, str]], want: Sequence[Mapping[str, str]]
-) -> float:
+def _excess_duplicate_fraction(got: Sequence[Mapping[str, str]], want: Sequence[Mapping[str, str]]) -> float:
     if not got:
         return 0.0
     got_c = Counter(tuple(_field(r, c) for c in SCORED_COLUMNS) for r in got)
@@ -115,12 +110,7 @@ def score_block_full(
             value_lenient_f1 = float(summary["value_lenient"]["f1"])
             cell_f1 = float(summary["cell"]["f1"])
             record_lenient_f1 = float(summary["record_lenient"]["f1"])
-            base = (
-                0.25 * numbers_f1
-                + 0.30 * value_lenient_f1
-                + 0.25 * cell_f1
-                + 0.20 * record_lenient_f1
-            )
+            base = 0.25 * numbers_f1 + 0.30 * value_lenient_f1 + 0.25 * cell_f1 + 0.20 * record_lenient_f1
             format_pen = 0.0
             num_p = float(summary["numbers"]["precision"])
             num_r = float(summary["numbers"]["recall"])
@@ -145,7 +135,9 @@ def score_block_full(
             tags.append("invented_number")
         block_cf = block.casefold()
         ungrounded_taxa = sum(
-            1 for r in got if (t := r.get("verbatimScientificName", "")) and not _taxon_grounded_in_block(t, block_cf)
+            1
+            for r in got
+            if (t := r.get("verbatimScientificName", "")) and not _taxon_grounded_in_block(t, block_cf)
         )
         if ungrounded_taxa > 0:
             taxon_pen = -0.30 * (ungrounded_taxa / len(got))
@@ -177,7 +169,7 @@ def score_block_full(
 
 
 def full_block_verifier() -> Callable[[str, str, str], float]:
-    """Return a Verifier callable compatible with dpo.build_pairs: (output, target, block) -> float."""
+    """Return a verifier callable (output, target, block) -> float using score_block_full."""
 
     def verify(output: str, target: str, block: str) -> float:
         return score_block_full(output, target, block).total

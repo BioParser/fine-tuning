@@ -86,7 +86,9 @@ def build_predictions(
                         continue
                     outs = [str(t) for t in row["outputs"]]
                     comps = [bool(c) for c in row.get("complete", [True] * len(outs))]
-                    by_art_samples.setdefault(aid, []).append((order_key, list(zip(outs, comps, strict=True))))
+                    by_art_samples.setdefault(aid, []).append(
+                        (order_key, list(zip(outs, comps, strict=True)))
+                    )
 
         if include_greedy and preds_path.is_file():
             with preds_path.open(encoding="utf-8") as fh:

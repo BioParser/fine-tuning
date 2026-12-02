@@ -214,15 +214,30 @@ def test_negative_table_table_permute_trinomial_and_caps() -> None:
 
     # Trinomial + sp. nov. support in taxon_variant
     tri_row = {**ROW, "verbatimScientificName": "Myotis ater ater sp. nov."}
-    tri_text = PROSE.replace("Myotis ater", "Myotis ater ater").replace("M. ater", "M. ater ater") + "\n\n" + TABLE.replace("M. ater", "M. ater ater")
+    tri_text = (
+        PROSE.replace("Myotis ater", "Myotis ater ater").replace("M. ater", "M. ater ater")
+        + "\n\n"
+        + TABLE.replace("M. ater", "M. ater ater")
+    )
     tri_out = taxon_variant(block(tri_text, (tri_row,)), POOL, {"Myotis"}, random.Random(0))
     assert isinstance(tri_out, Block)
     assert tri_out.rows[0]["verbatimScientificName"].endswith(" sp. nov.")
     assert len(tri_out.rows[0]["verbatimScientificName"].removesuffix(" sp. nov.").split()) == 3
 
     # Percentage values are not scaled past bounds
-    pct_row = {**ROW, "verbatimTraitUnit": "%", "verbatimTraitValue": "95.5", "measurementValue_min": "", "measurementValue_max": "", "dispersion": "", "statisticalMethod": ""}
-    assert value_variant(block(PROSE + " 95.5 %, n = 12.", (pct_row,)), random.Random(0)) == "no decimal value in the rows"
+    pct_row = {
+        **ROW,
+        "verbatimTraitUnit": "%",
+        "verbatimTraitValue": "95.5",
+        "measurementValue_min": "",
+        "measurementValue_max": "",
+        "dispersion": "",
+        "statisticalMethod": "",
+    }
+    assert (
+        value_variant(block(PROSE + " 95.5 %, n = 12.", (pct_row,)), random.Random(0))
+        == "no decimal value in the rows"
+    )
 
     # Per-article cap in _select prevents one article from monopolizing variants
     cands = {

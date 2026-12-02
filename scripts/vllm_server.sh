@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# A vLLM server on one GPU, for the samples of GRPO (bioparser-grpo-vllm): the image of the BioParser
-# service (vllm/vllm-openai:v0.33.0, the same digest), with runtime LoRA loading. The server reads the
+# A vLLM server on one GPU for block-model inference and sampling (scripts/vllm_predict.py,
+# scripts/vllm_extract.py): the image of the BioParser service (vllm/vllm-openai:v0.33.0, the same
+# digest), with optional runtime LoRA loading and MTP speculative decoding. The server reads the
 # project folder as /project (read-only) and the Hugging Face cache (offline).
 #
 #   scripts/vllm_server.sh GPU PORT [MODEL] [REVISION] [VLLM OPTIONS]  # start (container bioparser-vllm-<GPU>)

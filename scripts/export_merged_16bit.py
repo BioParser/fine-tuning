@@ -1,5 +1,5 @@
-"""Export ANY single LoRA adapter (SWA / Thin QR-SVD Soup / RFT / SimPO / SAPO) into a standalone
-merged_16bit Qwen3.5 checkpoint with bioparser_ft.json for single-model production deployment.
+"""Export a single LoRA adapter (SWA / Thin QR-SVD Soup / RFT) into a standalone
+merged_16bit Qwen3.5 checkpoint with bioparser_ft.json and preserved MTP weights for single-model deployment.
 
 Usage:
     CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 uv run --offline python scripts/export_merged_16bit.py \
@@ -26,7 +26,9 @@ from bioparser_ft.infer import read_training_metadata
 from bioparser_ft.train import merged_metadata
 
 
-def _load_extra_mtp_tensors(base_name: str, revision: str | None, dtype: torch.dtype) -> dict[str, torch.Tensor]:
+def _load_extra_mtp_tensors(
+    base_name: str, revision: str | None, dtype: torch.dtype
+) -> dict[str, torch.Tensor]:
     """Load any base-checkpoint MTP tensors (e.g. Qwen3.5 `mtp.*`) omitted by AutoModelForImageTextToText."""
     snap_dir = Path(snapshot_download(base_name, revision=revision, local_files_only=True))
     extra: dict[str, torch.Tensor] = {}

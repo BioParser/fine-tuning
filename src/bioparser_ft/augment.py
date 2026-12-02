@@ -523,7 +523,12 @@ def table_permute_variant(block: Block, rng: random.Random) -> Block | str:
         safe_body = True
         for row_html in body:
             cells = [re.sub(r"\s+", " ", _HTML_TAG.sub(" ", c)).strip() for c in _HTML_CELL.findall(row_html)]
-            if len(cells) < 2 or not cells[0] or is_number_cell(cells[0]) or not any(is_number_cell(c) for c in cells[1:]):
+            if (
+                len(cells) < 2
+                or not cells[0]
+                or is_number_cell(cells[0])
+                or not any(is_number_cell(c) for c in cells[1:])
+            ):
                 safe_body = False
                 break
         if not safe_body:

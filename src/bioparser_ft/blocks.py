@@ -276,14 +276,25 @@ _TABLE_CAP_NUM_RE = re.compile(
     re.IGNORECASE,
 )
 _DOC_CONTEXT_CUES: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b(?:study area|study site|collected (?:in|at|from)|trapped (?:in|at|from)|captured (?:in|at|from)|sampling site|locality|localities)\b", re.I),
-    re.compile(r"\b(?:millimet(?:er|re)s?|centimet(?:er|re)s?|grams?|in\s+mm\b|\(mm\)|\(g\)|measured (?:to|in|with))\b", re.I),
+    re.compile(
+        r"\b(?:study area|study site|collected (?:in|at|from)|trapped (?:in|at|from)|captured (?:in|at|from)|sampling site|locality|localities)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:millimet(?:er|re)s?|centimet(?:er|re)s?|grams?|in\s+mm\b|\(mm\)|\(g\)|measured (?:to|in|with))\b",
+        re.I,
+    ),
     re.compile(r"\b(?:adults?|sub-?adults?|juveniles?|both sexes|males? and females?)\b", re.I),
-    re.compile(r"(?:±|\b(?:standard deviations?|standard errors?(?: of the mean)?|S\.E\.M\.|S\.D\.|S\.E\.|SD|SE)\b)", re.I),
+    re.compile(
+        r"(?:±|\b(?:standard deviations?|standard errors?(?: of the mean)?|S\.E\.M\.|S\.D\.|S\.E\.|SD|SE)\b)",
+        re.I,
+    ),
 )
 
 
-def block_doc_context(blocks: Sequence[str], index: int, head: str = "", max_chars: int = DOC_CONTEXT_CHARS) -> str:
+def block_doc_context(
+    blocks: Sequence[str], index: int, head: str = "", max_chars: int = DOC_CONTEXT_CHARS
+) -> str:
     """Compact cross-block context for blocks[index] (index > 0): continued-table parent captions
     plus up to 3 high-signal Methods/locality/unit/stage sentences from earlier blocks."""
     if index <= 0 or index >= len(blocks):
@@ -353,7 +364,9 @@ def enrich_head(blocks: Sequence[str], index: int, head: str, *, doc_header: boo
     ctx = block_doc_context(blocks, index, head)
     if not ctx:
         return head
-    return f"{head.strip()}\n\n<context>\n{ctx}\n</context>" if head.strip() else f"<context>\n{ctx}\n</context>"
+    return (
+        f"{head.strip()}\n\n<context>\n{ctx}\n</context>" if head.strip() else f"<context>\n{ctx}\n</context>"
+    )
 
 
 # The glossary of a block: the definitions of its abbreviations that are in other blocks.
@@ -559,12 +572,20 @@ def _has_vocab_evidence(value: str, lower: str, raw_text: str) -> bool:
     if evidence.search(lower) is not None:
         return True
     if key == "mixed":
-        has_m = _VOCABULARY_EVIDENCE["male"].search(lower) is not None or _SEX_CELL_CODES["male"].search(raw_text) is not None
-        has_f = _VOCABULARY_EVIDENCE["female"].search(lower) is not None or _SEX_CELL_CODES["female"].search(raw_text) is not None
+        has_m = (
+            _VOCABULARY_EVIDENCE["male"].search(lower) is not None
+            or _SEX_CELL_CODES["male"].search(raw_text) is not None
+        )
+        has_f = (
+            _VOCABULARY_EVIDENCE["female"].search(lower) is not None
+            or _SEX_CELL_CODES["female"].search(raw_text) is not None
+        )
         return has_m and has_f
     if key in _SEX_CELL_CODES:
         return _SEX_CELL_CODES[key].search(raw_text) is not None
     return False
+
+
 MIN_TEXT_SHARE = 0.5  # A text cell is in the block if this share of its words and numbers is in it
 
 

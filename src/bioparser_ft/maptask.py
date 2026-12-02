@@ -290,8 +290,7 @@ def normalize_model_json(data: Mapping[str, Any]) -> dict[str, Any]:
 
 def read_output(text: str, table: Table) -> tuple[dict[str, Any] | None, TableMapping | None, str]:
     """The JSON of a model output, its mapping (None if it is not valid for the table) and the error
-    message ("" if there is no error): parse_output, then read_mapping. The inference, the dataset
-    filter (mapdata) and the GRPO rewards read an output with this function."""
+    message ("" if there is no error): parse_output, then read_mapping."""
     data, error = parse_output(text, table.id)
     if error:
         return data, None, error
@@ -476,9 +475,7 @@ def accepted_name(verbatim: str, text: str, *, hint: str = "") -> str:
                 m.group(1) for m in re.finditer(rf"\b{re.escape(out[i - 1])}\s+({stem}[a-z]+)\b", text)
             )
         hint_word = (
-            hint_words[i]
-            if i < len(hint_words) and not _ABBREVIATED_WORD.fullmatch(hint_words[i])
-            else ""
+            hint_words[i] if i < len(hint_words) and not _ABBREVIATED_WORD.fullmatch(hint_words[i]) else ""
         )
         chosen = _pick_candidate(found, hint_word)
         if not chosen:

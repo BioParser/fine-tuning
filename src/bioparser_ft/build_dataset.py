@@ -528,7 +528,9 @@ def build(
                     partly = support.count("some")
                     kept_pairs = [
                         (rec, ev)
-                        for rec, ev, s in zip(purified_records, purified_evidences or [], support, strict=True)
+                        for rec, ev, s in zip(
+                            purified_records, purified_evidences or [], support, strict=True
+                        )
                         if s != "none"
                     ]
                     unsupported = len(records) - len(kept_pairs)
@@ -563,7 +565,9 @@ def build(
             if ets_targets and doc is not None and purified_evidences is not None:
                 part_blocks = split_blocks(markdown, block_chars)
                 part_head = article_head(markdown) if len(part_blocks) > 1 else ""
-                block_of_row = assign_rows_with_evidence(part_blocks, records, purified_evidences, doc, part_head)
+                block_of_row = assign_rows_with_evidence(
+                    part_blocks, records, purified_evidences, doc, part_head
+                )
                 labelled = LabelledBlocks(part_blocks, part_head, [], list(records))
                 labelled.cells_removed.update(purify_cells_removed)
                 kept_rows: list[dict[str, str]] = []

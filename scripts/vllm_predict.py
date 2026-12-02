@@ -28,10 +28,10 @@ from pathlib import Path
 
 from bioparser_ft.chat import render_prompt, text_tokenizer
 from bioparser_ft.decision import RECORDS_START, calibrated_threshold, records_start_tokens
-from bioparser_ft.grpo_server import Sample, VllmServer
 from bioparser_ft.infer import stop_loop
 from bioparser_ft.rowformat import DITTO
 from bioparser_ft.schema import NO_RECORDS
+from bioparser_ft.vllm_client import Sample, VllmServer
 
 
 def first_p_no(server: VllmServer, adapter: str, prompt: list[int]) -> float:
@@ -76,7 +76,9 @@ def main() -> None:
         default=0.0,
         help="the samples: no token under min_p times the probability of the most probable token",
     )
-    ap.add_argument("--top-p", type=float, default=1.0, help="nucleus sampling probability mass for --samples")
+    ap.add_argument(
+        "--top-p", type=float, default=1.0, help="nucleus sampling probability mass for --samples"
+    )
     ap.add_argument("--samples-out", type=Path, help="the file of the outputs of --samples")
     ap.add_argument(
         "--calibrate-on",
@@ -88,7 +90,7 @@ def main() -> None:
     ap.add_argument(
         "--skip-augment",
         action="store_true",
-        help="skip augmented rows (row.get('augment')) when predicting on a train.jsonl for RFT/SimPO rollouts",
+        help="skip augmented rows (row.get('augment')) when predicting on a train.jsonl for RFT rollouts",
     )
     ap.add_argument(
         "--seed-offset",

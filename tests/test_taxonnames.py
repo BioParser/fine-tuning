@@ -213,7 +213,12 @@ def test_full_genus_requires_space_against_ocr_glue() -> None:
         "<tr><td>Hylomyscuswalterverheyeni</td><td>40.1</td></tr></table>"
     )
     items: list[dict[str, Any]] = [
-        {"record": rec("Hylomyscus walterverheyeni", "40.1"), "table": "T1", "cells": ((1, 1),), "text": "40.1"}
+        {
+            "record": rec("Hylomyscus walterverheyeni", "40.1"),
+            "table": "T1",
+            "cells": ((1, 1),),
+            "text": "40.1",
+        }
     ]
     hints = article_taxon_names(items, doc)
     assert items[0]["record"]["verbatimScientificName"] == "Hylomyscus walterverheyeni"

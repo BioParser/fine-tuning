@@ -1,7 +1,7 @@
 """bioparser-train: LoRA fine-tuning of Qwen3.5 with Unsloth (GPU). `uv run bioparser-train --help`
 
-The dataset is a folder with train.jsonl and, if you want a validation, val.jsonl: the examples of the
-mapping task (bioparser-build-mapping). The loss is only on the target (the JSON mapping).
+The dataset is a folder with train.jsonl and, optionally, val.jsonl (from bioparser-build-dataset).
+The loss is computed only on the assistant target tokens.
 
 Memory on a small GPU:
 * use_gradient_checkpointing="unsloth" moves the activations of the checkpoints to the CPU memory, so
@@ -170,7 +170,9 @@ class TrainConfig:
             or self.decision_boost != 1.0
             or self.decision_weight > 0.0
         ):
-            raise ValueError("packing=True is incompatible with custom per-example SFT/decision loss weighting")
+            raise ValueError(
+                "packing=True is incompatible with custom per-example SFT/decision loss weighting"
+            )
 
 
 # A profile value has the type of the default of its TrainConfig field. These fields have the
@@ -494,7 +496,7 @@ def run(cfg: TrainConfig) -> Path:
     if train_raw:
         _info(f"prompt: {dataset_prompt(train_raw + val_raw)}")  # Stops here for mixed settings
     if not train_raw:
-        raise SystemExit(f"no training data in {cfg.dataset_dir}: run bioparser-build-mapping first")
+        raise SystemExit(f"no training data in {cfg.dataset_dir}: run bioparser-build-dataset first")
     if cfg.model_revision is None:
         _info(f"WARNING: no --model-revision. The Hub gives the newest commit of {cfg.model_name}.")
     resume_from = last_checkpoint(cfg.output_dir / "checkpoints") if cfg.resume else None

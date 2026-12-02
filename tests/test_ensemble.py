@@ -342,8 +342,18 @@ def test_vote_values_normalizes_sp_nov_and_article_items_uses_taxon_hint() -> No
                 {
                     "page_idx": "0",
                     "blocks": [
-                        {"type": "text", "bbox": [0, 0, 1, 1], "content": "Trachops cirrhosus (syn. Trachyops cirrhosus)."},
-                        {"type": "table", "bbox": [0, 0, 1, 1], "content": html, "captions": [], "footnotes": []},
+                        {
+                            "type": "text",
+                            "bbox": [0, 0, 1, 1],
+                            "content": "Trachops cirrhosus (syn. Trachyops cirrhosus).",
+                        },
+                        {
+                            "type": "table",
+                            "bbox": [0, 0, 1, 1],
+                            "content": html,
+                            "captions": [],
+                            "footnotes": [],
+                        },
                     ],
                 }
             ]

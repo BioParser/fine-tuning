@@ -247,12 +247,16 @@ def merge_lora_adapters(
             if all_targets:
                 meta["config"]["target_modules"] = all_targets
         meta["soup"] = report
-        (out_dir / "bioparser_ft.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+        (out_dir / "bioparser_ft.json").write_text(
+            json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
     return report
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(description="Merge PEFT LoRA adapters via exact Delta-SVD / TIES / DARE-TIES.")
+    ap = argparse.ArgumentParser(
+        description="Merge PEFT LoRA adapters via exact Delta-SVD / TIES / DARE-TIES."
+    )
     ap.add_argument("--adapters", type=Path, nargs="+", required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--weights", type=float, nargs="+", default=None)

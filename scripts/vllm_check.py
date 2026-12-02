@@ -7,7 +7,7 @@
 
 For each block: the greedy output of the server (temperature 0) and the output of bioparser-predict
 (--hf). The requests go to the server at the same time (--workers), so that the server batches them. The report gives the part of the blocks with the same text, the mean reward of the server
-output with the Hugging Face output as the target (dpo.block_verifier: 1.0 is the same rows), the
+output with the Hugging Face output as the target (verifier_reward.full_block_verifier: 1.0 is the same rows), the
 time, and the time of --samples outputs at temperature 0.8 for --sample-blocks blocks. The outputs
 (the predictions format of bioparser-predict) go to --out, for bioparser-map-score.
 """
@@ -21,8 +21,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from bioparser_ft.chat import render_prompt, text_tokenizer
-from bioparser_ft.dpo import block_verifier
-from bioparser_ft.grpo_server import Sample, VllmServer
+from bioparser_ft.verifier_reward import full_block_verifier
+from bioparser_ft.vllm_client import Sample, VllmServer
 
 
 def main() -> None:
@@ -49,7 +49,7 @@ def main() -> None:
         rows = [json.loads(line) for line in fh]
     with args.hf.open(encoding="utf-8") as fh:
         hf = {json.loads(line)["id"]: json.loads(line) for line in fh}
-    verify = block_verifier()
+    verify = full_block_verifier()
     prompts = [
         tok(render_prompt(processor, row["messages"]), add_special_tokens=False)["input_ids"] for row in rows
     ]

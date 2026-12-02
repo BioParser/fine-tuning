@@ -1,10 +1,10 @@
-"""Unit tests for Phase 3/4 full-record composite verifier and RFT / SimPO pair builders."""
+"""Unit tests for the full-record composite verifier and RFT dataset builder."""
 
 from __future__ import annotations
 
 import pytest
 
-from bioparser_ft.rft import build_rft_examples, build_taxonomy_pairs
+from bioparser_ft.rft import build_rft_examples
 from bioparser_ft.schema import NO_RECORDS
 from bioparser_ft.verifier_reward import score_block_full
 
@@ -66,7 +66,7 @@ def test_score_block_full_penalizes_context_mismatch_invented_number_and_ungroun
     assert fp_empty.base == 0.0 and "false_positive_empty" in fp_empty.error_tags
 
 
-def test_build_rft_examples_and_taxonomy_pairs() -> None:
+def test_build_rft_examples() -> None:
     block = "Table 1. Myotis myotis forearm length (FA): male 58.2 mm; female 60.4 mm."
     gold = "\n".join(
         [
@@ -74,7 +74,7 @@ def test_build_rft_examples_and_taxonomy_pairs() -> None:
             _rec("Myotis myotis", "forearm length (FA)", "60.4", "mm", "Female"),
         ]
     )
-    # Equivalent good trajectory (reordered rows, abbreviated trait "FA" -> lenient match high!)
+    # Equivalent good trajectory (reordered rows -> full verifier score 1.0)
     good_alt = "\n".join(
         [
             _rec("Myotis myotis", "forearm length (FA)", "60.4", "mm", "Female"),
@@ -113,10 +113,3 @@ def test_build_rft_examples_and_taxonomy_pairs() -> None:
     assert rft_counts["gold_rows"] == 1
     assert rft_counts["rft_rows_added"] == 1
     assert rft_rows[1]["rft"] is True and rft_rows[1]["messages"][-1]["content"] == good_alt
-
-    pairs, rep = build_taxonomy_pairs(rows, cands, margin=0.06, max_per_block=2)
-    assert len(pairs) == 2
-    assert rep["pairs"] == 2
-    # Diverse error tags selected rather than identical duplicates
-    primary_tags = {p["error_tags"][0] for p in pairs}
-    assert len(primary_tags) == 2

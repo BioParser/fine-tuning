@@ -53,7 +53,9 @@ class _FakeTok:
 def test_salience_table_and_sublinear_length_weights() -> None:
     torch = pytest.importorskip("torch")
     tok = _FakeTok()
-    cfg = SftLossConfig(dft=True, length_alpha=0.5, boilerplate_weight=0.5, salient_weight=1.5, decision_boost=2.0)
+    cfg = SftLossConfig(
+        dft=True, length_alpha=0.5, boilerplate_weight=0.5, salient_weight=1.5, decision_boost=2.0
+    )
     table = build_vocab_salience_table(tok, cfg)
     assert table[3].item() == pytest.approx(1.0)  # TAB structural delimiter stays at 1.0
     assert table[4].item() == pytest.approx(0.5)  # taxon= boilerplate
@@ -118,7 +120,8 @@ def test_loraplus_param_groups_separate_lora_b_lr() -> None:
 
 def test_merge_lora_adapters_exact_svd_and_ties(tmp_path: Path) -> None:
     torch = pytest.importorskip("torch")
-    from safetensors.torch import load_file, save_file
+    st = pytest.importorskip("safetensors.torch")
+    load_file, save_file = st.load_file, st.save_file
 
     gen = torch.Generator().manual_seed(0)
     r, d_in, d_out, alpha = 4, 16, 12, 8.0
@@ -141,7 +144,9 @@ def test_merge_lora_adapters_exact_svd_and_ties(tmp_path: Path) -> None:
         (ad / "adapter_config.json").write_text(
             json.dumps({"r": r, "lora_alpha": alpha, "target_modules": ["q_proj"]})
         )
-        (ad / "bioparser_ft.json").write_text(json.dumps({"prompt_version": "ets-v6", "decision": {"threshold": 0.9}}))
+        (ad / "bioparser_ft.json").write_text(
+            json.dumps({"prompt_version": "ets-v6", "decision": {"threshold": 0.9}})
+        )
         adapters.append(ad)
 
     # Merging at rank 2*r must reconstruct the exact mean delta to bf16 precision!

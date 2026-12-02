@@ -52,7 +52,7 @@ RECORDS_START = "ref"  # The first token of an answer with records on the vLLM p
 
 def records_start_tokens(tok: Any) -> list[int]:
     """The tokens that start an answer when the calibrated decision says records (scripts/vllm_predict.py,
-    scripts/vllm_extract.py, bioparser-grpo-vllm --records-only): only the token "ref", then the model
+    scripts/vllm_extract.py): only the token "ref", then the model
     writes the rest. The tokenizer often joins "=" with the first letter of the citation ("ref", "=B",
     "enda"), so "ref=" as the two tokens "ref" and "=" is a start that the training did not have (31 of
     the 109 record targets of data/cv5/base_f0)."""
@@ -124,11 +124,19 @@ def decision_term(
     return ce, len(rows), correct
 
 
+def _decoder_and_head(model: Any) -> tuple[Any, Any]:
+    """Return the text decoder (outputting final hidden states) and output embedding head.
+
+    Qwen3.5 uses Qwen3_5ForConditionalGeneration where model.language_model is the text decoder.
+    """
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    inner = base.model
+    return getattr(inner, "language_model", inner), base.get_output_embeddings()
+
+
 def add_decision_loss(trainer: Any, tok: Any, weight: float) -> DecisionState:
     """Add weight times the decision loss to the loss of the trainer, and decision_loss and
     decision_accuracy (the means since the last log) to its logs."""
-    from .dpo import _decoder_and_head
-
     state = DecisionState(weight=weight, skip=skip_tokens(tok))
     decoder, head = _decoder_and_head(trainer.model)
 
