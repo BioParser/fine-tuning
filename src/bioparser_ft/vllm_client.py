@@ -62,7 +62,7 @@ class VllmServer:
 
     def container_path(self, path: Path) -> str:
         """Translate a path under the repository root into its path inside the server container."""
-        return f"{self.container_root}/{path.resolve().relative_to(HOST_ROOT)}"
+        return f"{self.container_root}/{path.resolve().relative_to(HOST_ROOT).as_posix()}"
 
     def _model_list(self) -> list[dict[str, Any]]:
         with urllib.request.urlopen(self.url + "/v1/models", timeout=60) as response:

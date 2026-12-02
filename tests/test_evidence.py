@@ -350,7 +350,7 @@ def test_link_articles_report_and_links_file(tmp_path: Path) -> None:
     result = report(articles)
     assert result["per_article"][a.id]["found"] == 1.0
     write_links(articles, tmp_path / "links.jsonl")
-    lines = [json.loads(line) for line in (tmp_path / "links.jsonl").read_text().splitlines()]
+    lines = [json.loads(line) for line in (tmp_path / "links.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [line["row"] for line in lines] == [0, 1, 2]
     assert (
         lines[0]["evidence"]["table"] == "T1"

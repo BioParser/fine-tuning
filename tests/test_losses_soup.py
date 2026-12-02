@@ -154,7 +154,7 @@ def test_merge_lora_adapters_exact_svd_and_ties(tmp_path: Path) -> None:
     rep = merge_lora_adapters(adapters, out_exact, method="svd", out_rank=2 * r)
     assert rep["mean_svd_energy_retained"] == pytest.approx(1.0, abs=1e-4)
     merged_sd = load_file(str(out_exact / "adapter_model.safetensors"))
-    cfg = json.loads((out_exact / "adapter_config.json").read_text())
+    cfg = json.loads((out_exact / "adapter_config.json").read_text(encoding="utf-8"))
     out_scale = cfg["lora_alpha"] / cfg["r"]
     recon = out_scale * (
         merged_sd["base_model.model.layers.0.self_attn.q_proj.lora_B.weight"].float()
@@ -163,7 +163,7 @@ def test_merge_lora_adapters_exact_svd_and_ties(tmp_path: Path) -> None:
     target = 0.5 * (deltas[0] + deltas[1])
     assert torch.allclose(recon, target, atol=2e-3)
     # Decision calibration must be cleared on merged metadata
-    meta = json.loads((out_exact / "bioparser_ft.json").read_text())
+    meta = json.loads((out_exact / "bioparser_ft.json").read_text(encoding="utf-8"))
     assert "decision" not in meta and meta["soup"]["method"] == "svd"
 
     # TIES and DARE-TIES also run cleanly

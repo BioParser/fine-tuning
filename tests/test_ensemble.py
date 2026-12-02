@@ -54,7 +54,7 @@ def test_the_command_writes_the_vote_of_the_runs(tmp_path: Path) -> None:
     predictions.write_text("".join(json.dumps(x) + "\n" for x in lines))
     out = tmp_path / "vote.jsonl"
     main(["--predictions", str(predictions), "--runs", "s1", "s2", "--name", "vote", "--out", str(out)])
-    [item] = [json.loads(line) for line in out.read_text().splitlines()]
+    [item] = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
     assert (item["run"], item["fold"], item["article"]) == ("vote", 0, "x1")
     assert item["records"] == [rec("M. ater", "40.1")]
 
@@ -116,11 +116,11 @@ def test_the_extract_command_votes_over_the_adapters(tmp_path: Path, monkeypatch
     out, predictions = tmp_path / "out", tmp_path / "predictions.jsonl"
     args = ["--articles", str(parsed_article(tmp_path)), "--models", "m1", "m2"]
     infer.extract_main([*args, "--out-dir", str(out), "--predictions", str(predictions)])
-    records = json.loads((out / "x1.json").read_text())["records"]
+    records = json.loads((out / "x1.json").read_text(encoding="utf-8"))["records"]
     assert [(r["verbatimScientificName"], r["verbatimTraitValue"]) for r in records] == [
         ("Myotis ater", "40.1")
     ]
-    [line] = [json.loads(x) for x in predictions.read_text().splitlines()]
+    [line] = [json.loads(x) for x in predictions.read_text(encoding="utf-8").splitlines()]
     assert (line["run"], line["article"], len(line["records"])) == ("extract", "x1", 1)
 
     # With a cache, a second run uses the outputs again and does not load the adapters
@@ -128,7 +128,9 @@ def test_the_extract_command_votes_over_the_adapters(tmp_path: Path, monkeypatch
     infer.extract_main([*args, "--out-dir", str(out), "--cache-dir", str(cache)])
     monkeypatch.setattr(infer, "load_for_inference", lambda path, **kw: pytest.fail("the adapter loads"))
     infer.extract_main([*args, "--out-dir", str(tmp_path / "again"), "--cache-dir", str(cache)])
-    assert (tmp_path / "again" / "x1.json").read_text() == (out / "x1.json").read_text()
+    assert (tmp_path / "again" / "x1.json").read_text(encoding="utf-8") == (out / "x1.json").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_the_extract_cache_follows_the_article_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -208,7 +210,7 @@ def test_the_command_writes_the_extract_form(tmp_path: Path) -> None:
         str(out),
     ]
     main([*args, "--extract-form", "--links", str(links)])
-    [item] = [json.loads(line) for line in out.read_text().splitlines()]
+    [item] = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
     [record] = item["records"]  # 77.7 has no place in the article
     assert (record["verbatimScientificName"], record["verbatimTraitName"], record["scientificName"]) == (
         "Myotis ater",

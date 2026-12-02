@@ -193,7 +193,7 @@ def test_the_command_copies_all_pdfs_and_reports_the_repairs(tmp_path: Path) -> 
     report = tmp_path / "report.json"
     main([str(pdfs), str(tmp_path / "out"), "--report", str(report)])
     assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["001.pdf", "002.pdf"]
-    assert json.loads(report.read_text()) == {
+    assert json.loads(report.read_text(encoding="utf-8")) == {
         "001.pdf": {
             "fonts": 1,
             "drawn": 1,

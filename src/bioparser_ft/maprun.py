@@ -45,7 +45,7 @@ GOLD_ARTICLES = frozenset(
 
 def cv_articles(report_path: Path = Path("outputs/evidence/report.json")) -> list[str]:
     """The used articles of the evidence report, without the gold articles."""
-    report = json.loads(report_path.read_text())
+    report = json.loads(report_path.read_text(encoding="utf-8"))
     return sorted(
         a for a, v in report["per_article"].items() if v["excluded"] is None and a not in GOLD_ARTICLES
     )
@@ -320,7 +320,7 @@ def score_main(argv: Sequence[str] | None = None) -> None:
         silver, silver_tables = silver_set(args.silver, run_articles)
         scores = {}
         for article, want in silver.items():
-            results = json.loads((args.run / f"{article}.json").read_text())
+            results = json.loads((args.run / f"{article}.json").read_text(encoding="utf-8"))
             got = [
                 r["record"]
                 for res in results
@@ -355,7 +355,7 @@ def score_main(argv: Sequence[str] | None = None) -> None:
         for path in sorted(args.run.glob("*.json")):
             if path.stem == "run" or path.stem not in reference:
                 continue
-            results = json.loads(path.read_text())
+            results = json.loads(path.read_text(encoding="utf-8"))
             tables += len(results)
             errors += sum(bool(r["error"]) for r in results)
             run_records[path.stem] = [r["record"] for res in results for r in res["records"]]

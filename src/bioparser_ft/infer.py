@@ -590,7 +590,7 @@ def extract_cache_path(
     """The cache file of the outputs of one adapter for one article: <adapter>/<article>.<digest>.json.
     The digest is of the article text and the generation settings, so a new parse of the article
     (for example after bioparser-repair-fonts) or other settings do not use old outputs."""
-    key = str(Path(model_path).resolve()).strip("/").replace("/", "_")
+    key = str(Path(model_path).resolve()).strip("/\\").replace("/", "_").replace("\\", "_").replace(":", "_")
     data = json.dumps([markdown, dict(settings)], sort_keys=True, ensure_ascii=False, default=str)
     digest = hashlib.sha256(data.encode("utf-8")).hexdigest()[:16]
     return cache_dir / key / f"{article.stem}.{digest}.json"

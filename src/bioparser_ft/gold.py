@@ -257,7 +257,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         path = args.out_dir / article / "gold.json"
         if not path.is_file():
             continue
-        gold = json.loads(path.read_text())
+        gold = json.loads(path.read_text(encoding="utf-8"))
         items = links[article]
         doc = load_document(Path(items[0]["path"]), key=article)
         records = gold_records(gold, doc, items[0]["record"].get("references", "") if items else "")
