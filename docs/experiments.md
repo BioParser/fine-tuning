@@ -1434,7 +1434,143 @@ SAPO RLVR directly on `b4dh_distill_3view_soup_f0/lora_adapter` (`--dataset-dir 
     **1.61x** step 0, **1.58x** Plan v5!), silver micro **`cell +0.009 [+0.000, +0.028] (P=0.97, 3:0)`** (`0.719 -> 0.729`),
     silver macro **`record_lenient +0.103`** (`0.175 -> 0.277`) and **`cell +0.011 [+0.000, +0.031] (P=0.97, 3:0)`**
     (`0.698 -> 0.709`, exceeding Plan v5's `0.703`!). On `1x1` greedy, `record_lenient` reached **`0.368`** (`2.41x`
-    Plan v5's `0.153`) with `0` incomplete blocks. **Accepted — scaling full Plan v6 (`#1+#2+RFT+SAPO`) across all 5 CV5 folds.**
+    Plan v5's `0.153`) with `0` incomplete blocks. Passed Fold 0 gate; proceeded to Fold 1 & post-RLVR souping
+    verification (`E30c`).
+
+**E30c: Multi-fold SAPO RLVR & post-RLVR QR-SVD souping gate (2026-12-01; Fold 0 + Fold 1: 31 client / 20
+silver articles, `b4dh_distill_3view_{soup,sapo25,sapo50,sapo_s45}_f{0,1}`).**
+Ran identical 45-step SAPO on Fold 1 (`123` eligible positive blocks) and tested lossless post-RLVR weight
+souping (`75/25` `sapo25`, `50/50` `sapo50`, `mean_svd_energy_retained = 1.0000`) to check whether SAPO's
+full-record gain generalizes cleanly across folds without hurting dense-table recall:
+
+| Fold 0 + Fold 1 (`31` client / `20` silver, `v5` calibrated) | Client micro `num / vl` | Client macro `num / vl` | Silver micro `rec_len / cell / val_len / num` | Silver macro `rec_len / cell / val_len / num` |
+|---|---|---|---|---|
+| **`b4dh_distill_3view_soup` (`0%` SAPO)** | **0.742 / 0.556** | 0.709 / **0.446** | 0.192 / **0.770 / 0.782 / 0.801** | 0.175 / 0.720 / 0.703 / 0.722 |
+| `b4dh_distill_3view_sapo25` (`75/25` soup) | 0.731 / 0.546 | **0.712** / 0.445 | 0.198 / 0.760 / 0.759 / 0.779 | 0.178 / 0.720 / **0.718 / 0.736** |
+| `b4dh_distill_3view_sapo50` (`50/50` soup) | 0.724 / 0.541 | 0.701 / 0.438 | 0.189 / 0.760 / 0.756 / 0.777 | 0.149 / 0.715 / 0.711 / 0.729 |
+| `b4dh_distill_3view_sapo_s45` (`100%` SAPO) | 0.724 / 0.543 | 0.700 / 0.440 | **0.248** / 0.754 / 0.750 / 0.772 | **0.222 / 0.721** / 0.716 / 0.735 |
+
+- **Clear long-table tradeoff & rejection for `b4v6`:** Standalone SAPO (`100%`) delivers a real full-record gain
+  across both folds (`record_lenient +0.055 [+0.001, +0.178] P=1.00, 3:1` micro; `+0.047 P=0.96` macro; silver
+  macro `numbers +0.013`), and `sapo25` also lifts Fold 0 (`12/14` positive, `3:0` silver `P=0.97`, `rl +0.012`)
+  and 2-fold `record_lenient` (`+0.006 P=0.96, 2:0`) + silver macro `numbers` (`+0.015`). **However**, because
+  `grpo_v2.py` excludes training blocks whose gold target exceeds `max_tokens=6144` (multi-hundred-row tables) and
+  masks truncated rollouts, even `25%` SAPO pulls down micro recall on Fold 1's giant dense tables (`067`, `156`,
+  `139#2`: `-0.021/-0.018` C micro, `-0.034` S micro numbers on Fold 1; net 2-fold `-0.011/-0.010` C micro,
+  `-0.022` S micro numbers), while `50%` SAPO degrades both folds (`P=0.05/0.04` C micro). **Rejected for `b4v6`:**
+  keep the pure SFT + RFT + QR-SVD Soup pipeline until future RLVR supports full-length (`>=16,384`-token) rollouts.
+
+**E31a: Full 5-fold CV5-nogold Plan v6 2-view checkpoint (`#1+#2`, before Phase 3 RFT) & text-duplicate audit
+(2026-12-01; `b4dh_distill_v2wc_soup_f0..f4`, 89 client / 57 silver articles, exact 202 blocks).**
+- **Corpus text-duplicate audit:** SHA256 audit over all `131` parsed PDFs caught the only duplicate pair in the
+  corpus (`077.zip == 054.zip`; `0` gold overlap; `054` is Fold 3 test). Quarantined `077_p1.json` ->
+  `outputs/distill_teacher/quarantined/077_p1.json`, yielding `30` unique verified distilled blocks across `18`
+  unseen non-gold articles (`12` positive blocks with `220` verified records + `18` authentic hard-negative blocks;
+  `0` gold/CV5/duplicate overlap). Fold 3 was cleanly re-trained from scratch without `077`.
+- **Full 5-fold CV5-nogold (`89` client / `57` silver, `v5` calibrated):** Even **before** adding Phase 3 RFT,
+  Plan v6 2-view (`b4dh_distill_v2wc_soup`) already outperforms Plan v5 3-view (`E25`) on client micro
+  (**`0.790 / 0.614`** vs `0.781 / 0.605`, **`+0.009 / +0.009`**, `P=0.73 / 0.78`, `35:33`) and ties/edges silver
+  micro (**`0.248 rl / 0.800 cell / 0.842 num`** vs `0.249 / 0.800 / 0.841`) and silver macro `numbers`
+  (**`0.771`** vs `0.765`, `+0.006`). Fold 4 alone jumped `+0.021/+0.018` client micro (`0.845/0.754 -> 0.866/0.772`,
+  `11:5`) and **`+0.058`** silver `record_lenient` (`0.337 -> 0.395`, `4:1`; macro `0.199 -> 0.256`, `P=0.93`).
+- Completed full 5-fold Phase 3 RFT (`b4dh_distill_rft_f0..f4`) and evaluated `b4dh_distill_3view_soup_f0..f4`
+  in `E31b`.
+
+**E31b: Full 5-fold CV5-nogold Plan v6 3-view vs 2-view vs Plan v5 (`E25`) & `defined_trait_name` bugfix
+(2026-12-01; 89 client / 57 silver articles, exact 202 blocks; `src/bioparser_ft/maptask.py`).**
+
+| Full 5-fold CV5-nogold (`89` client / `57` silver, `202` blocks) | Client micro `num / vl` | Client macro `num / vl` | Silver micro `rec_len / cell / val / num` | Silver macro `rec_len / cell / val / num` | Incomplete (`greedy / samples`) |
+|---|---|---|---|---|---|
+| `b4clean_3view_soup` (Plan v5 `E25`, `v5`) | 0.781 / 0.605 | **0.711 / 0.488** | **0.249 / 0.800 / 0.819** / 0.841 | 0.197 / 0.730 / 0.728 / 0.765 | 3 / 21 (`1.59%`) |
+| `b4dh_distill_v2wc_soup` (Plan v6 2-view, `v5`) | **0.790 / 0.614** | 0.707 / 0.485 | 0.248 / **0.800** / 0.814 / **0.842** | 0.185 / 0.723 / 0.730 / 0.771 | 2 / 10 (`0.77%`) |
+| `b4dh_distill_3view_soup` (Plan v6 3-view, `v5`) | 0.779 / 0.594 | 0.705 / 0.484 | 0.243 / 0.798 / 0.810 / 0.838 | **0.202 / 0.737 / 0.732 / 0.773** | **0 / 2 (`0.15%`)** |
+| `b4clean_3view_soup` (Plan v5 `E25`, `1x1` greedy) | 0.743 / **0.578** | **0.686 / 0.476** | 0.231 / **0.788** / **0.795 / 0.813** | 0.170 / 0.715 / 0.704 / 0.737 | 3 |
+| `b4dh_distill_3view_soup` (Plan v6 3-view, `1x1` greedy) | **0.744** / 0.566 | 0.668 / 0.464 | **0.248** / 0.773 / 0.786 / 0.812 | **0.199 / 0.723 / 0.731 / 0.771** | **0** |
+
+- **Key diagnostic findings across all 5 folds:**
+  1. **10.5x reduction in looping/truncation:** Plan v6 3-view hit **`0 / 202`** incomplete greedy blocks and only
+     **`2 / 1,314` (`0.15%`)** incomplete stochastic rollouts (vs `3 / 202` and `21 / 1,322 = 1.59%` for Plan v5).
+     On `1x1` greedy, it beat Plan v5 on all 5 silver macro metrics (`record_lenient +0.029`, `value +0.027 P=0.93`,
+     `numbers +0.034 P=0.97`, `value_lenient +0.026 P=0.92`).
+  2. **Complementary strengths of Plan v5 vs Plan v6 (`2-view` & `3-view`):** Plan v6 2-view beat Plan v5 on client
+     micro (`0.790/0.614`, `+0.009/+0.009`) and `v4 (4/8)` voting (`+0.011/+0.009` C micro, `+0.019` S `rl`,
+     `+0.024` S macro `numbers P=0.92`), and Plan v6 3-view beat Plan v5 on all 5 silver macro metrics (`0.202 / 0.737
+     / 0.732 / 0.773`), **but** Plan v5 retained an edge on silver micro `value` (`0.819` vs `0.810`, `25:10`,
+     `p=0.017`) and client macro (`0.711/0.488`) because the teacher-distilled data over-emits `associatedReferences`
+     (`98.2%` vs `71.4%` in real ETS) and equal `1/3` RFT weight diluted `v2w` (`L^0.5`) down to `33%`.
+  3. **Deterministic `defined_trait_name` bugfix (`src/bioparser_ft/maptask.py`):** Per-article X-ray on `053` caught
+     `defined_trait_name("body mass", text)` rewriting `"body mass"` to `"three-dimensional"` (`404` rows in Plan v6,
+     `225` rows in Plan v5) from the prose phrase `"three-dimensional (body mass)"`, plus similar corruptions on
+     `006`, `011`, `027`, `122`. Added a multi-word measurement guard (`len(words) >= 2 and not is_abbreviation(words[0])
+     and _MEASUREMENT_WORD.search(label)` -> return `label` directly; unit-tested in `tests/test_maptask.py`, `565
+     passed`), fixing `3:0 (P=0.97)` articles (`+0.011` micro / `+0.022–0.031` macro `record_lenient` vs corrupted
+     `traitName`, `0` regressions).
+  4. **Next (`E31c`):** Evaluated zero-training-cost **6-view cross-regime QR-SVD soup (`b4v6_hybrid6`)** below.
+
+**E31c: Cross-regime 6-view QR-SVD soup ablation (`b4v6_hybrid6`, 2026-12-01; 89 client / 57 silver articles,
+exact 202 blocks).**
+Tested merging all 6 adapters across both prompt regimes (`0.20/0.20/0.10` × `b4dh_distill_{v2w,v2c,rft}` +
+`b4clean_{v2w,v2c,rft}` -> single `r=32` adapter, `mean_svd_energy_retained = 0.798–0.803`) evaluated with
+`--doc-header`:
+- **Full 5-fold CV5-nogold (`v5` calibrated):** Client micro `0.769 / 0.593` (`-0.013/-0.012` vs Plan v5,
+  `-0.021/-0.021` vs Plan v6 2-view), Client macro `0.704 / 0.481`, Silver micro `0.229 rl / 0.799 cell / 0.807
+  val / 0.831 num`, Silver macro `0.184 rl / 0.734 cell / 0.733 val / 0.771 num` (`1/202` greedy incomplete,
+  `6/1,298` sample incomplete).
+- **Verdict — Rejected:** Souping adapters trained on mismatched prompt formats (`doc_header=False` vs
+  `doc_header=True`) degrades both micro precision and `record_lenient` (`-0.020`) relative to homogeneous
+  `doc_header=True` soups. Keeping strictly homogeneous `doc_header=True` Plan v6 views (`v2w`, `v2c`, `rft`)
+  and testing balanced homogeneous `0.40 / 0.40 / 0.20` (`w442`) weighting in `E31d`.
+
+**E31d: Homogeneous 3-view soup weighting ablation (`0.40 / 0.40 / 0.20` vs equal `1/3, 1/3, 1/3`, 2026-12-02;
+`b4dh_distill_w442_f0..f4`, 89 client / 57 silver articles, exact 202 blocks).**
+Tested down-weighting the RFT view from `33.4%` to `20%` (`0.40 v2w + 0.40 v2c + 0.20 rft` -> `r=32` QR-SVD):
+- **Full 5-fold CV5-nogold (`v5` calibrated):** Client micro `0.776 / 0.597`, Client macro `0.706 / 0.480`,
+  Silver micro `0.229 rl / 0.789 cell / 0.793 val / 0.820 num`, Silver macro `0.165 rl / 0.724 cell / 0.716
+  val / 0.756 num` (`2/202` greedy incomplete vs `0/202` for equal 3-view).
+- **Verdict — Rejected (`equal 1/3, 1/3, 1/3` wins decisively):** Equal `1/3, 1/3, 1/3` beat `0.40/0.40/0.20` on
+  **all 10 / 10 silver ETS metrics**, including statistically significant gains across all 5 silver macro metrics
+  (`record_lenient +0.037 [+0.001, +0.085] P=0.98`, `cell +0.013 [+0.002, +0.028] P=0.99`, `value +0.016
+  [+0.002, +0.033] P=0.99`, `numbers +0.017 [+0.002, +0.034] P=0.99`, `value_lenient +0.016 [+0.002, +0.033]
+  P=0.99`). Locked **homogeneous `doc_header=True` equal `1/3, 1/3, 1/3` QR-SVD 3-view soup** for `outputs/final/b4v6` (`E32`).
+
+**E32: Final Single-Model Plan v6 Build & Standalone Packaging (`outputs/final/b4v6`, 2026-12-02; `106` non-gold
+articles, `0` gold overlap, `doc_header=True`).**
+Built the final single deployed `Qwen/Qwen3.5-4B` Plan v6 model (`outputs/final/b4v6/{lora_adapter,merged_16bit}`)
+using the CV5-validated homogeneous `doc_header=True` 3-view QR-SVD Soup recipe (`E25`–`E31d`):
+- **Training corpus (`data/final/etsclean_dh_distill_nogold`):** `472` base rows (`215` real ETS + `215` simulated
+  augmentations + `30` verified teacher-distilled blocks across `18` unseen non-gold articles, `077` quarantined,
+  `gold_overlap=[]`, `doc_header=True` on all rows).
+- **View 1 (`outputs/final/b4v6/v2w`, seed `3407`, `rtx3090x2_4b_v2.toml`):** `train_loss 0.03932`, `7,372s` on
+  GPU 0, peak VRAM `14.67 GiB`, SWA (`3` checkpoints, mean SVD energy `1.0000`).
+- **View 2 (`outputs/final/b4v6/v2c`, seed `3408`, `rtx3090x2_4b_v2_clean.toml`):** `train_loss 0.03126`, `7,368s`
+  on GPU 1, peak VRAM `14.56 GiB`, SWA (`3` checkpoints, mean SVD energy `1.0000`).
+- **2-view soup + parallel RFT rollouts (`outputs/final/b4v6/soup_v2wc`, `mean_svd_energy_retained: 0.8383`):**
+  2-GPU sharded rollouts over all `245` unique non-augmented blocks (`123 + 122` balanced shards, `8x` at `T=1.0,
+  min_p=0.2`) yielded `+62` verified RFT rows (`R >= 0.90`) -> `data/final/etsclean_dh_distill_rft_nogold` (`534`
+  rows across `106` non-gold articles, `gold_overlap=[]`).
+- **View 3 (`outputs/final/b4v6/rft`, seed `3409`, 2-GPU DDP `rtx3090x2_4b_v2_clean.toml`):** `train_loss 0.02484`,
+  `5,228s` on 2× RTX 3090, SWA (`3` checkpoints, mean SVD energy `1.0000`).
+- **Final 3-view QR-SVD Soup (`outputs/final/b4v6/lora_adapter`):** Equal `0.3333 / 0.3333 / 0.3334` Thin QR-SVD
+  (`r=32`, `248` LoRA modules, `mean_svd_energy_retained: 0.7534`, `min: 0.5298`).
+- **Platt decision calibration (`bioparser-calibrate` on `data/final/etsclean_dh_nogold`, `215` real blocks):**
+  `threshold = 0.6556`, accuracy `0.912` (`0.916` at `0.50` — no upward `P("no")` drift).
+- **Standalone 16-bit export (`outputs/final/b4v6/merged_16bit`, `8.7 GiB`):** `248` LoRA modules merged in
+  `fp32 -> bf16`, all `15` base `mtp.*` speculative-decoding tensors preserved, `doc_header: true` and calibrated
+  `decision` baked into `bioparser_ft.json`. Smoke-tested end-to-end in vLLM (`VLLM_NO_LORA=1 VLLM_MTP_TOKENS=2`,
+  `/project/outputs/final/b4v6/merged_16bit`).
+- **Recommended production serving commands:**
+  - *Best-quality consensus (`2.14x` lossless speedup, or `~3.2x` with `--samples 5 --min-votes 3`):*
+    `VLLM_NO_LORA=1 scripts/vllm_server.sh 0 8000 /project/outputs/final/b4v6/merged_16bit "" --language-model-only`
+    followed by `scripts/vllm_extract.py --no-adapter --no-greedy --samples 8 --min-votes 5 --temperature 1.0 --min-p 0.2`.
+  - *Fast interactive greedy preview (`136 tok/s`, `2.31x` speedup, lossless on `1x1` greedy):*
+    `VLLM_NO_LORA=1 VLLM_MTP_TOKENS=2 scripts/vllm_server.sh 0 8000 /project/outputs/final/b4v6/merged_16bit "" --language-model-only`
+    followed by `scripts/vllm_extract.py --no-adapter --samples 0`.
+- **Gold Look 6:** Held unspent pending user go-ahead (`outputs/final/b4v5` remains preserved intact alongside `b4v6`).
+
+
+
+
+
 
 
 

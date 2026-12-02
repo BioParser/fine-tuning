@@ -270,6 +270,10 @@ def test_defined_trait_name() -> None:
     assert defined_trait_name("HF", text) == "hindfoot length excluding the claw"
     assert defined_trait_name("Body weight", text) == "Body weight"  # A full name
     assert defined_trait_name("CBL", text) == ""  # Not defined
+    # Multi-word full measurement phrases must not be rewritten by prose parentheticals
+    prose = "Two-dimensional (area) or three-dimensional (body mass) parameters; Body mass (average)."
+    assert defined_trait_name("body mass", prose) == "body mass"
+    assert defined_trait_name("Body mass", prose) == "Body mass"
 
 
 def test_verbatim_records_get_the_label_and_the_derived_fields() -> None:

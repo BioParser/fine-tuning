@@ -545,6 +545,13 @@ def defined_trait_name(label: str, text: str) -> str:
     """
     if not label:
         return ""
+    # A multi-word label whose leading word is not an abbreviation and that already contains a
+    # measurement word (e.g. "body mass", "forearm length", "Condyloincisive length (CIL)") is
+    # already a full trait name; running abbreviation-expansion regexes on it risks prose matches
+    # like "three-dimensional (body mass)" -> "three-dimensional".
+    words = label.split()
+    if len(words) >= 2 and not is_abbreviation(words[0]) and _MEASUREMENT_WORD.search(label):
+        return label
     lab = _label_pattern(label)
     candidates: list[tuple[int, int, str]] = []  # (rank, position, name)
     if re.search(lab, text):
