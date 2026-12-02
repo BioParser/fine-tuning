@@ -4,12 +4,6 @@ This guide tells how to write the ETS labels of an article, so that all the cura
 same labels for the same text. The model learns only what the labels do in the same way each time.
 If two curators label the same table in two different ways, the model cannot learn either way.
 
-Each rule shows what the delivered labels do now. The counts are for the 100 articles of the first
-training data (11,871 label rows) or for all the delivered rows (50,060). A rule with **Open** is not
-consistent in the labels. The client must decide it. The list of the open questions, with the
-articles and the examples, is in `fine_tuning_data/client_questions.md`. That file contains client
-data, so it is not in git.
-
 ## 1. The main rules
 
 1. **Copy, do not calculate.** Write each value as the article writes it. Do not convert units,
@@ -74,11 +68,8 @@ Note: section 6 (the client decisions of 2026-11-17) replaces the rules of this 
 
 ## 5. The rules of the gold set
 
-The gold set (plan v2) has 15 articles that were checked against the PDF pages (the table images
-of the parsed files, and the text). Each gold record has its evidence: the cells of its table, or
-its sentence. The gold uses these rules. Some rules differ from the delivered labels.
-Section 6 (the client decisions of 2026-11-17) changes the rules for the names, sex and life
-stage, the source, the rank and the tables of specimens (R3, R4). The gold set must be changed to section 6.
+Each gold record has its evidence: the cells of its table, or its sentence.
+The gold uses these rules.
 
 - **R1. Each stated value is a record.** A value that the article states for a specimen or for a
   group is one record, in a table or in the text.
@@ -106,10 +97,9 @@ stage, the source, the rank and the tables of specimens (R3, R4). The gold set m
 - **Trait names:** the definition of the article (methods, caption or a definition table) in the
   form of the delivered labels. Obvious typos of the labels are corrected.
 
-## 6. The output format (client decisions, 2026-11-17)
+## 6. The output format
 
-On 2026-11-17 the client accepted the rules below. With them, the output follows the ETS standard,
-so that the tool works also for other articles and other traits. The output does not copy the
+With them, the output follows the ETS standard, so that the tool works also for other articles and other traits. The output does not copy the
 special forms of the delivered TSV files. It uses only the terms that the delivered files use
 (about 20), and `scientificName`, `traitName` and `warnings`. Where these rules differ from
 sections 2 and 5, these rules apply.
