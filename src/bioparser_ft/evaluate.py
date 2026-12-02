@@ -31,7 +31,8 @@ For each level, TP is the number of extracted items that are also reference item
 of the other extracted items, and FN is the number of the other reference items:
 
 * precision = TP / (TP + FP)
-* f1 = 2 * precision * recall / (precision + recall), with recall = TP / (TP + FN)
+* recall = TP / (TP + FN)
+* f1 = 2 * precision * recall / (precision + recall)
 * accuracy = TP / (TP + FP + FN). An extraction has no true negatives, so this is the Jaccard index
   of the two multisets.
 
@@ -299,7 +300,8 @@ def format_summary(summary: Mapping[str, Any], metrics: Sequence[str] | None = N
     else:
         cell = summary["cell"]
         text = (
-            f"cell P {cell['precision']:.3f} F1 {cell['f1']:.3f} acc {cell['accuracy']:.3f}"
+            f"cell P {cell['precision']:.3f} R {cell['recall']:.3f}"
+            f" F1 {cell['f1']:.3f} acc {cell['accuracy']:.3f}"
             f", value F1 {summary['value']['f1']:.3f}, row F1 {summary['row']['f1']:.3f}"
             f", record F1 (lenient trait) {summary['record_lenient']['f1']:.3f}"
         )
@@ -310,7 +312,7 @@ def format_summary(summary: Mapping[str, Any], metrics: Sequence[str] | None = N
 
 # The block model (bioparser-evaluate): the scores of the generated outputs of a dataset split.
 
-SCORES = ("precision", "f1", "accuracy")
+SCORES = ("precision", "recall", "f1", "accuracy")
 
 
 # The keys of scalar_metrics(), for example "cell_f1"

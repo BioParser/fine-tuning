@@ -83,8 +83,8 @@ def test_predict_dataset_shows_running_metrics(
         "no-gold",
     ]
     text = capsys.readouterr().out
-    assert "all articles: cell P 1.000 F1 1.000" in text  # After the first article
-    assert "all articles: cell P 1.000 F1 0.667" in text  # The empty table finds nothing
+    assert "all articles: cell P 1.000 R 1.000 F1 1.000" in text  # After the first article
+    assert "all articles: cell P 1.000 R 0.500 F1 0.667" in text  # The empty table finds nothing
     assert '"exact_match": 0.5' in text and '"documents": 2' in text  # The final summary
 
 

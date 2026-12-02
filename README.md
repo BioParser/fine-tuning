@@ -198,6 +198,35 @@ uv run bioparser-map-score --predictions outputs/final/b4v6/gold_pred_b4v6.jsonl
 For multi-fold CV comparisons with paired article bootstrap intervals and silver ETS metrics, use
 `scripts/score_cv5_v2.py` and `scripts/compare_groups.py`.
 
+### Metrics
+
+`bioparser-evaluate` and `bioparser-map-score` normalize values (case, whitespace, decimal
+trailing zeros, and controlled-vocabulary labels) and score predictions against reference records
+at six levels:
+
+- `row`: full records across all scored columns.
+- `record_lenient`: full records with lenient trait-name matching (abbreviations and full names
+  normalized via `trait_keys`).
+- `cell`: non-empty `(taxon, trait, column, value)` facts.
+- `value`: `cell` facts restricted to numeric measurement columns.
+- `numbers`: `(taxon, column, value)` facts for numeric columns, ignoring trait names.
+- `value_lenient`: `value` facts with lenient trait-name matching.
+
+For each level, let **TP** be extracted items matching a reference item, **FP** be extra extracted
+items not in the reference, and **FN** be reference items missed by the model:
+
+| Metric | Formula | Description |
+|---|---|---|
+| `precision` | `TP / (TP + FP)` | Share of extracted items that are correct |
+| `recall` | `TP / (TP + FN)` | Share of reference (gold) items found by the model |
+| `f1` | `2 * precision * recall / (precision + recall)` | Harmonic mean of precision and recall |
+| `accuracy` | `TP / (TP + FP + FN)` | Jaccard index of extracted and reference multisets (extraction has no true negatives) |
+
+Counts are summed across documents before computing scores (micro average). `exact_match` and
+`references_exact` are document-level macro averages, `grounded_share` is the share of generated
+numbers present in the input block, and `empty_blocks_with_records` is the false-trigger rate on
+blocks with no gold records.
+
 ## Training Profiles
 
 Profiles live in `configs/` and map directly to fields of `TrainConfig` in
