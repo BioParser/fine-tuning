@@ -1,0 +1,109 @@
+name: PR title
+
+# Examines the title of each pull request. If the title does not follow Conventional Commits, the job
+# fails. If it follows them, the job sets the labels that put the pull request in a section of the
+# release notes (.github/release.yml, docs/releasing.md).
+#
+# The job uses the pull_request event, not pull_request_target: GitHub blocks pull_request_target
+# in public repositories by default (Actions policies). The job does not use actions/checkout, and
+# it does not run code from the pull request. A pull request from a fork has a read-only token. For
+# such a pull request, the job examines the title, but it does not set the labels.
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  title:
+    name: Conventional Commits title
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      # Read, add and remove the labels of the pull request. Pull requests from Dependabot also have
+      # this permission.
+      pull-requests: write
+
+    steps:
+      - name: Examine the title and set the labels
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            // The Conventional Commits types. Keep them the same as in docs/releasing.md and .github/release.yml.
+            const TYPES = {
+              feat: 'a new feature',
+              fix: 'a bug fix',
+              perf: 'a change that makes the code faster',
+              revert: 'a revert of an earlier change',
+              docs: 'documentation only',
+              refactor: 'a change of the code that keeps the behavior',
+              test: 'tests only',
+              build: 'the build system or the dependencies',
+              ci: 'the CI workflows',
+              chore: 'other work, for example the version of a release',
+              style: 'formatting only',
+            };
+            const typeLabel = (type) => `type: ${type}`;
+            const BREAKING = 'breaking change';
+            const SKIP = 'skip release notes';
+
+            const pr = context.payload.pull_request;
+            // <type>(<optional scope>)<optional !>: <description>
+            const match = /^(?<type>[A-Za-z]+)(?:\((?<scope>[^()\s][^()]*)\))?(?<bang>!)?: (?<description>\S.*)$/.exec(pr.title);
+            // The Revert button of GitHub gives the title: Revert "<title of the reverted pull request>"
+            const githubRevert = /^Revert ".+"$/.test(pr.title);
+            const type = githubRevert ? 'revert' : match?.groups.type.toLowerCase();
+            const scope = githubRevert ? undefined : match?.groups.scope?.trim().toLowerCase();
+
+            if (!Object.hasOwn(TYPES, type ?? '')) {
+              const rows = Object.entries(TYPES).map(([name, use]) => `| \`${name}\` | ${use} |`);
+              await core.summary
+                .addHeading('The PR title does not follow Conventional Commits', 2)
+                .addRaw('Use this form: `<type>(<optional scope>): <description>`. ')
+                .addRaw('Examples: `feat(extract): Add the vote of the context fields`, `fix: Keep the decimal point`.\n\n')
+                .addRaw(['| Type | Use it for |', '|---|---|', ...rows].join('\n'))
+                .addRaw('\n\nFor a breaking change, put `!` before the colon, for example `feat(train)!: Remove --num-gpus`. ')
+                .addRaw('See docs/releasing.md.\n')
+                .write();
+              core.setFailed(`The PR title ${JSON.stringify(pr.title)} does not follow Conventional Commits. The job summary shows the rules.`);
+              return;
+            }
+
+            const breaking = Boolean(match?.groups.bang) || /^BREAKING[ -]CHANGE: /m.test(pr.body ?? '');
+            if (pr.head.repo?.full_name !== pr.base.repo.full_name) {
+              core.notice(`The title is correct. This job cannot set labels on a pull request from a fork. A maintainer sets the label "${typeLabel(type)}"${breaking ? ` and the label "${BREAKING}"` : ''}.`);
+              return;
+            }
+
+            const { owner, repo } = context.repo;
+            const issue_number = pr.number;
+            // The labels at this time, not the labels in the event: an earlier run can have changed them.
+            const labels = await github.paginate(github.rest.issues.listLabelsOnIssue, { owner, repo, issue_number, per_page: 100 });
+            const current = new Set(labels.map((label) => label.name));
+            const wanted = new Set([typeLabel(type)]);
+            if (breaking) wanted.add(BREAKING);
+            // The workflow owns these labels: it removes them when the title changes.
+            const owned = new Set([...Object.keys(TYPES).map(typeLabel), BREAKING]);
+            const remove = [...current].filter((name) => owned.has(name) && !wanted.has(name));
+            const add = [...wanted].filter((name) => !current.has(name));
+            // The version pull request (chore(release): X.Y.Z) is not a change for the release notes.
+            if (type === 'chore' && scope === 'release' && !current.has(SKIP)) {
+              add.push(SKIP);
+            }
+
+            for (const name of remove) {
+              try {
+                await github.rest.issues.removeLabel({ owner, repo, issue_number, name });
+              } catch (error) {
+                if (error.status !== 404) throw error; // 404: somebody removed the label already
+              }
+            }
+            if (add.length > 0) {
+              await github.rest.issues.addLabels({ owner, repo, issue_number, labels: add });
+            }
+            core.info(`Type: ${type}. Breaking change: ${breaking}. Added: ${JSON.stringify(add)}. Removed: ${JSON.stringify(remove)}.`);
