@@ -1,6 +1,6 @@
 [project]
 name = "fine-tuning"
-version = "0.4.0"
+version = "1.0.0"
 description = "Fine-tune Qwen3.5 with Unsloth (LoRA) to extract ETS trait records with PDF evidence from parsed articles, for BioParser"
 readme = "README.md"
 authors = [
