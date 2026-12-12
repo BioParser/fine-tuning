@@ -1,0 +1,53 @@
+# The sections of the release notes that GitHub generates. These notes come from the "Generate
+# release notes" button, from `gh release create --generate-notes` and from the Release workflow
+# (.github/workflows/release.yml).
+#
+# GitHub puts each merged pull request in the first section that has one of its labels. The PR
+# title workflow (.github/workflows/pr-title.yml) sets the "type: <type>" label and the
+# "breaking change" label from the Conventional Commits title of the pull request. Dependabot sets
+# the "dependencies" label. See docs/releasing.md.
+changelog:
+  exclude:
+    labels:
+      - skip release notes
+  categories:
+    - title: 💥 Breaking changes
+      labels:
+        - breaking change
+    - title: ✨ Features
+      labels:
+        - "type: feat"
+    - title: 🐛 Bug fixes
+      labels:
+        - "type: fix"
+    - title: ⚡ Performance
+      labels:
+        - "type: perf"
+    - title: ⏪ Reverts
+      labels:
+        - "type: revert"
+    # Before "Build and CI": the Dependabot pull requests also have "type: build" or "type: ci".
+    - title: 📦 Dependencies
+      labels:
+        - dependencies
+    - title: 📝 Documentation
+      labels:
+        - "type: docs"
+    - title: ♻️ Refactoring
+      labels:
+        - "type: refactor"
+    - title: 🧪 Tests
+      labels:
+        - "type: test"
+    - title: 🏗️ Build and CI
+      labels:
+        - "type: build"
+        - "type: ci"
+    - title: 🧹 Maintenance
+      labels:
+        - "type: chore"
+        - "type: style"
+    # Pull requests without a type label, for example the pull requests before the PR title check.
+    - title: Other changes
+      labels:
+        - "*"

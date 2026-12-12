@@ -266,3 +266,12 @@ BIOPARSER_ETS_DIR=fine_tuning_data/ets_tsv BIOPARSER_PARSED_DIR=fine_tuning_data
 # Install pre-commit hooks (ruff check/format, mypy, clean notebooks, no client data/secrets)
 uv run pre-commit install
 ```
+
+## Releases
+
+The releases are on the [Releases page](https://github.com/BioParser/fine-tuning/releases). The
+title of each pull request follows [Conventional Commits](https://www.conventionalcommits.org/),
+for example `feat(extract): Add the vote of the context fields`. The release notes put the pull
+requests in sections by this type: features, bug fixes, dependencies and more. A version tag such
+as `v1.2.0` starts the Release workflow, which publishes the release. See
+[docs/releasing.md](docs/releasing.md) for the version rules and the steps.
