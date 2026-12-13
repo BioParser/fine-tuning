@@ -123,9 +123,64 @@ def _choose(levels: list[list[str]], model: str, *, caption_level: int | None, s
     return ""
 
 
-def article_context_fields(items: Sequence[dict[str, Any]], doc: Document) -> int:
-    """Set sex, lifeStage and statisticalMethod of the records from their evidence (see the module). Call it
-    after the names (traitnames, taxonnames) and before the warnings. Returns the number of changed fields."""
+def _same_token_char(a: str, b: str) -> bool:
+    return (a.isalpha() and b.isalpha()) or (a.isdigit() and b.isdigit())
+
+
+def _bounded(text: str, start: int, end: int) -> bool:
+    left_ok = start == 0 or not _same_token_char(text[start - 1], text[start])
+    right_ok = end == len(text) or not _same_token_char(text[end - 1], text[end])
+    return left_ok and right_ok
+
+
+def _text_present(needle: str, haystack: str, haystack_folded: str) -> bool:
+    """True if needle appears as a bounded span in haystack (case-insensitive, flexible whitespace)."""
+    needle = needle.strip()
+    if not needle or not haystack:
+        return False
+    folded = needle.casefold()
+    pos = 0
+    while (idx := haystack_folded.find(folded, pos)) >= 0:
+        if _bounded(haystack_folded, idx, idx + len(folded)):
+            return True
+        pos = idx + 1
+    words = needle.split()
+    if len(words) > 1:
+        pattern = re.compile(r"\s+".join(re.escape(w) for w in words), re.IGNORECASE)
+        for match in pattern.finditer(haystack):
+            if _bounded(haystack, match.start(), match.end()):
+                return True
+    return False
+
+
+def ground_locality_fields(items: Sequence[dict[str, Any]], text: str) -> int:
+    """Drop verbatimLocality values that do not appear as a bounded span in the article text."""
+    changed = 0
+    if not text:
+        for item in items:
+            if item["record"].get("verbatimLocality", "").strip():
+                item["record"].pop("verbatimLocality", None)
+                changed += 1
+        return changed
+    folded = text.casefold()
+    cache: dict[str, bool] = {}
+    for item in items:
+        rec = item["record"]
+        locality = rec.get("verbatimLocality", "").strip()
+        if not locality:
+            continue
+        if locality not in cache:
+            cache[locality] = _text_present(locality, text, folded)
+        if not cache[locality]:
+            rec.pop("verbatimLocality", None)
+            changed += 1
+    return changed
+
+
+def article_context_fields(items: Sequence[dict[str, Any]], doc: Document, *, text: str | None = None) -> int:
+    """Set sex, lifeStage and statisticalMethod of the records from their evidence (see the module),
+    and prune verbatimLocality values absent from the article text. Call it after the names
+    (traitnames, taxonnames) and before the warnings. Returns the number of changed fields."""
     changed = 0
     for item in items:
         record = item["record"]
@@ -145,9 +200,21 @@ def article_context_fields(items: Sequence[dict[str, Any]], doc: Document) -> in
                     record.pop(column, None)
         if record.get("dispersion"):
             stated = next(
-                (m.group(0) for texts in places for text in texts if (m := _STATISTIC.search(text))), ""
+                (
+                    m.group(0)
+                    for texts in places
+                    for text_part in texts
+                    if (m := _STATISTIC.search(text_part))
+                ),
+                "",
             )
             if stated and stated != record.get("statisticalMethod", ""):
                 record["statisticalMethod"] = stated
                 changed += 1
+    if any(item["record"].get("verbatimLocality", "").strip() for item in items):
+        if text is None:
+            from .maptask import article_text
+
+            text = article_text(doc)
+        changed += ground_locality_fields(items, text)
     return changed

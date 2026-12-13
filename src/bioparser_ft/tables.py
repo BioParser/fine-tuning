@@ -106,6 +106,7 @@ ETS_CODES: Mapping[str, Mapping[str, str]] = {
 
 _SUPERSCRIPTS = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
 _SUBSCRIPTS = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
+_ORDINAL = re.compile(r"(?<=\d)\^\{?(st|nd|rd|th)\}?(?![A-Za-z])", re.IGNORECASE)
 _LABEL_UNIT = re.compile(r"\s*[\(\[]\s*(?:mm|cm|m|mg|g|kg|ml|Hz|kHz|ms|s|%|°C|N/m\S*)\s*[\)\]]\s*$")
 
 
@@ -118,9 +119,9 @@ def script_digits(text: str) -> str:
 
 def plain_label(text: str) -> str:
     """A label as the article writes it, with its superscripts and subscripts (script_digits). The
-    label has no footnote marks, no unit at the end ("FA (mm)" -> "FA") and no "$" of the formulas of
-    the parser ("$M^2M^2$" -> "M²M²")."""
-    text = script_digits(text).replace("$", "")
+    label keeps ordinal suffixes ("2^nd" -> "2nd"), has no footnote marks, no unit at the end
+    ("FA (mm)" -> "FA") and no "$" of the formulas of the parser ("$M^2M^2$" -> "M²M²")."""
+    text = _ORDINAL.sub(r"\1", script_digits(text).replace("$", ""))
     return _LABEL_UNIT.sub("", " ".join(_MARKS.sub("", text).split()))
 
 

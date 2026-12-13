@@ -242,7 +242,7 @@ def article_items(
     taxon_hints = article_taxon_names(items, doc)
     derive_fields(items, text, hints=taxon_hints)
     if context:
-        article_context_fields(items, doc)
+        article_context_fields(items, doc, text=text)
     if pool:
         items = pool_specimen_items(items)
     items = drop_repeated_items(items)

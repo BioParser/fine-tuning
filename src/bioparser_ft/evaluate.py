@@ -55,7 +55,7 @@ from typing import Any
 
 from .coverage import VALUE_COLUMNS, invented_numbers
 from .rowformat import parse_model_text
-from .schema import DOCUMENT_COLUMNS, MODEL_COLUMNS
+from .schema import DOCUMENT_COLUMNS, MODEL_COLUMNS, ORIGINAL_STUDY
 from .tables import canonical_field
 
 SCORED_COLUMNS = tuple(c for c in MODEL_COLUMNS if c not in DOCUMENT_COLUMNS)
@@ -67,11 +67,19 @@ KEY_COLUMNS = (TAXON, TRAIT)
 METRICS = ("row", "record_lenient", "cell", "value", "numbers", "value_lenient")
 CLIENT_METRICS = ("numbers", "value_lenient")  # The levels to use against the client rows
 
+_THOUSANDS = re.compile(r"[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?")
+_DECIMAL_COMMA = re.compile(r"^[+-]?\d+,\d+$")
+
 
 def _norm(value: str) -> str:
     v = " ".join(value.split()).casefold()
+    num = v.replace("−", "-")
+    if _THOUSANDS.fullmatch(num.lstrip("+-")):
+        num = num.replace(",", "")
+    elif _DECIMAL_COMMA.fullmatch(num):
+        num = num.replace(",", ".")
     try:
-        d = Decimal(v)
+        d = Decimal(num)
         # Model output can contain "1e1000000". Then normalize() raises Overflow, which is not an
         # InvalidOperation, and "f" can write one million digits. Compare these values as text.
         if not d.is_finite() or abs(d.adjusted()) > 100:
@@ -81,19 +89,74 @@ def _norm(value: str) -> str:
         return v
 
 
-def _field(record: Mapping[str, str], column: str) -> str:
+def _str_value(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    return str(value)
+
+
+def ets_to_eval_records(
+    payload: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+    *,
+    own_study: str = ORIGINAL_STUDY,
+) -> list[dict[str, str]]:
+    """Convert delivered ETS v0.10 rows (from ``postprocess.ets_dataset`` or BioParser's
+    ``/api/jobs/{id}/ets``) into the evaluation record shape expected by ``score_document``.
+
+    In delivered ETS v0.10 JSON, each row omits ``associatedReferences`` and stores cited sources
+    in ``references`` (empty/None for measurements made by the paper itself), while the paper's own
+    citation sits on the outer envelope as ``bibliographicCitation``. This helper restores
+    ``associatedReferences`` (filling ``own_study`` when the row cites no external source) and
+    stringifies ``None``/boolean values without altering internal pipeline records that already
+    carry ``associatedReferences``.
+    """
+    doc_citation = ""
+    rows: Sequence[Mapping[str, Any]]
+    if isinstance(payload, Mapping):
+        doc_citation = _str_value(payload.get("bibliographicCitation"))
+        raw_rows = payload.get("records")
+        if raw_rows is None:
+            raw_rows = payload.get("rows")
+        if raw_rows is None or not isinstance(raw_rows, Sequence) or isinstance(raw_rows, (str, bytes)):
+            raise ValueError("ETS payload mapping must contain a list of 'records' or 'rows'")
+        rows = raw_rows
+    else:
+        rows = payload
+
+    out: list[dict[str, str]] = []
+    for row in rows:
+        rec = {str(k): _str_value(v) for k, v in row.items() if k != "evidence"}
+        if "associatedReferences" not in rec:
+            cited_source = rec.get("references", "").strip()
+            rec["associatedReferences"] = cited_source or own_study
+            rec["references"] = doc_citation
+        out.append(rec)
+    return out
+
+
+def load_ets_records(path: Path, *, own_study: str = ORIGINAL_STUDY) -> list[dict[str, str]]:
+    """Load a delivered ETS JSON file (``ets_dataset`` or BioParser ``/ets``) for evaluation."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, (dict, list)):
+        raise ValueError(f"{path}: expected JSON object or array")
+    return ets_to_eval_records(data, own_study=own_study)
+
+
+def _field(record: Mapping[str, Any], column: str) -> str:
     """The value of a column for a comparison: the form of the labels for a value of a vocabulary
     (tables.canonical_field), then _norm."""
-    return _norm(canonical_field(column, record.get(column, "")))
+    return _norm(canonical_field(column, _str_value(record.get(column, ""))))
 
 
 _NEW_NAME_SUFFIX = re.compile(r"\s+(?:sp\.?\s*nov\.?|n\.\s*sp\.?|sp\.\s*n\.?)$", re.IGNORECASE)
 
 
-def _taxon(record: Mapping[str, str]) -> str:
+def _taxon(record: Mapping[str, Any]) -> str:
     """The taxon of the levels numbers and value_lenient: the accepted name, else the name as written.
     Strips trailing open-nomenclature markers ("sp. nov.", "sp. nov") so punctuation variants agree."""
-    name = record.get("scientificName", "") or record.get(TAXON, "")
+    name = _str_value(record.get("scientificName", "")) or _str_value(record.get(TAXON, ""))
     return _norm(_NEW_NAME_SUFFIX.sub("", " ".join(name.split())))
 
 
@@ -232,17 +295,17 @@ def score_document(
     also has "grounding" = (the generated numbers that are in the block, the generated numbers)."""
     rows_p = Counter(tuple(_field(r, c) for c in columns) for r in pred)
     rows_g = Counter(tuple(_field(r, c) for c in columns) for r in gold)
-    groups = lenient_trait_groups(r.get(TRAIT, "") for r in (*pred, *gold))
+    groups = lenient_trait_groups(_str_value(r.get(TRAIT, "")) for r in (*pred, *gold))
 
-    def taxon_only(r: Mapping[str, str]) -> tuple[str, ...]:
+    def taxon_only(r: Mapping[str, Any]) -> tuple[str, ...]:
         return (_taxon(r),)
 
-    def lenient(r: Mapping[str, str]) -> tuple[str, ...]:
-        return (_taxon(r), groups[r.get(TRAIT, "")])
+    def lenient(r: Mapping[str, Any]) -> tuple[str, ...]:
+        return (_taxon(r), groups[_str_value(r.get(TRAIT, ""))])
 
-    def full_record(r: Mapping[str, str]) -> tuple[str, ...]:
+    def full_record(r: Mapping[str, Any]) -> tuple[str, ...]:
         """All the scored columns of a record, with the lenient trait name: a correct full record."""
-        return tuple(groups[r.get(c, "")] if c == TRAIT else _field(r, c) for c in columns)
+        return tuple(groups[_str_value(r.get(c, ""))] if c == TRAIT else _field(r, c) for c in columns)
 
     records_p = Counter(full_record(r) for r in pred)
     records_g = Counter(full_record(r) for r in gold)
@@ -257,8 +320,8 @@ def score_document(
         ("value_lenient", _facts(pred, VALUE_COLUMNS, lenient), _facts(gold, VALUE_COLUMNS, lenient)),
     ):
         out[name] = (sum((p & g).values()), sum(p.values()), sum(g.values()))
-    ref_p = _norm(pred[0].get("references", "")) if pred else ""
-    ref_g = _norm(gold[0].get("references", "")) if gold else ""
+    ref_p = _norm(_str_value(pred[0].get("references", ""))) if pred else ""
+    ref_g = _norm(_str_value(gold[0].get("references", ""))) if gold else ""
     out["references_exact"] = bool(ref_g) and ref_p == ref_g
     out["exact_match"] = rows_p == rows_g
     out["rows_pred"], out["rows_gold"] = len(pred), len(gold)

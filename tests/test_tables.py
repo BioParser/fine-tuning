@@ -624,3 +624,10 @@ def test_the_label_of_a_trait_line() -> None:
     # two lines ("Mean ± SD" and "Range") is in its second line.
     assert [trait_label(mapping, table, t) for t in mapping.traits] == ["FA", "GLS"]
     assert plain_label("$M^2M^2$ (mm)") == "M²M²"  # No "$" of a formula of the parser
+
+
+def test_plain_label_preserves_ordinals_while_stripping_footnotes() -> None:
+    assert plain_label("1^st Phalanx on 2^nd metacarpal (mm)") == "1st Phalanx on 2nd metacarpal"
+    assert plain_label("3^{rd} phalanx on 4^th digit^a *") == "3rd phalanx on 4th digit"
+    assert plain_label("Forearm length^b † (mm)") == "Forearm length"
+    assert plain_label("CM^3L / CM_3L") == "CM³L / CM₃L"
