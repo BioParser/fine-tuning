@@ -257,6 +257,20 @@ def silver_scores_of_predictions(
     return scores, {column: n / pairs if pairs else 0.0 for column, n in same.items()}
 
 
+def _ets_files_by_stem(ets_dir: Path) -> dict[str, Path]:
+    """Index delivered ETS JSON files by stem (preferring ``*.ets.json`` over plain ``*.json``,
+    skipping ``*.job.json`` and non-article metadata files)."""
+    by_stem: dict[str, Path] = {}
+    for path in sorted(ets_dir.glob("*.json")):
+        if path.name.endswith(".job.json") or path.stem in {"run", "jobs", "summary"}:
+            continue
+        is_ets = path.name.endswith(".ets.json")
+        stem = path.name.removesuffix(".ets.json") if is_ets else path.stem
+        if is_ets or stem not in by_stem:
+            by_stem[stem] = path
+    return by_stem
+
+
 def score_main(argv: Sequence[str] | None = None) -> None:
     from .analysis import INTERVAL_METRICS, format_comparison, paired_bootstrap
     from .evaluate import (
@@ -265,12 +279,13 @@ def score_main(argv: Sequence[str] | None = None) -> None:
         SCORED_COLUMNS,
         aggregate,
         format_summary,
+        load_ets_records,
         score_document,
     )
 
     ap = argparse.ArgumentParser(
-        description="Score a run (of the mapping task, or of a predictions file) and compare it with "
-        "the v10 block model."
+        description="Score a run (of the mapping task, of a predictions file, or of delivered ETS JSONs) "
+        "and compare it with the v10 block model."
     )
     source = ap.add_mutually_exclusive_group(required=True)
     source.add_argument("--run", type=Path, help="the --out-dir of bioparser-map")
@@ -279,6 +294,12 @@ def score_main(argv: Sequence[str] | None = None) -> None:
         type=Path,
         help="a predictions file (one line for each run, fold and article, as the baseline file), "
         "for example of the block model or of bioparser-ensemble; --name selects the run",
+    )
+    source.add_argument(
+        "--ets-dir",
+        type=Path,
+        help="a directory of delivered ETS v0.10 JSON files (from bioparser-extract --out-dir or "
+        "BioParser /api/jobs/{id}/ets); filenames match article stems (optionally ending in .ets.json)",
     )
     ap.add_argument("--name", help="the run of --predictions")
     ap.add_argument("--baseline-file", type=Path, default=Path("outputs/baseline/v10_predictions.jsonl"))
@@ -315,6 +336,20 @@ def score_main(argv: Sequence[str] | None = None) -> None:
             "aligned records, the same as the target: " + ", ".join(f"{c} {v:.3f}" for c, v in same.items())
         )
         return
+    if args.silver is not None and args.ets_dir is not None:
+        ets_by_article = {stem.casefold(): p for stem, p in _ets_files_by_stem(args.ets_dir).items()}
+        silver, _ = silver_set(args.silver, list(ets_by_article))
+        scores = {
+            article: score_document(load_ets_records(ets_by_article[article]), want, ETS_SCORED_COLUMNS)
+            for article, want in sorted(silver.items())
+        }
+        if not scores:
+            raise SystemExit("no ETS file matches an article with a silver target")
+        summary = aggregate(list(scores.values()))
+        print(f"{len(scores)} articles of {args.ets_dir} against the silver targets")
+        print(format_summary(summary))
+        print(format_summary(summary, INTERVAL_METRICS))
+        return
     if args.silver is not None:
         run_articles = [p.stem for p in args.run.glob("*.json") if p.stem != "run"]
         silver, silver_tables = silver_set(args.silver, run_articles)
@@ -349,6 +384,13 @@ def score_main(argv: Sequence[str] | None = None) -> None:
             a: r for a, r in baseline_records(args.predictions, args.name).items() if a in reference
         }
         print(f"{len(run_records)} articles of the run {args.name!r}")
+    elif args.ets_dir is not None:
+        run_name = args.ets_dir.name
+        for stem, path in _ets_files_by_stem(args.ets_dir).items():
+            key = stem if stem in reference else stem.casefold()
+            if key in reference:
+                run_records[key] = load_ets_records(path)
+        print(f"{len(run_records)} articles of ETS dir {args.ets_dir}")
     else:
         run_name = args.run.name
         errors = tables = 0

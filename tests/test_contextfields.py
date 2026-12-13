@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from bioparser_ft.contextfields import article_context_fields
+from bioparser_ft.contextfields import article_context_fields, ground_locality_fields
 from bioparser_ft.document import Document, build_document
 
 
@@ -79,3 +79,32 @@ def test_a_sentence_and_the_statistic() -> None:
     ]
     article_context_fields(text, doc)
     assert text[0]["record"]["sex"] == "Male" and text[0]["record"]["lifeStage"] == "Adult"
+
+
+def test_ground_locality_fields_prunes_hallucinated_localities() -> None:
+    article = "Straße am Wald: specimens were collected in Santa\nCatarina, Brazil and Panama."
+    items = [
+        item("40.1", (1, 1), verbatimLocality="Santa Catarina, Brazil"),  # flexible whitespace: kept
+        item("40.2", (1, 1), verbatimLocality="panama"),  # case-insensitive bounded after ß->ss: kept
+        item("40.3", (1, 1), verbatimLocality="an"),  # inside "Panama", not bounded: dropped
+        item("40.4", (1, 1), verbatimLocality="Secret External Site"),  # absent: dropped
+    ]
+    changed = ground_locality_fields(items, article)
+    assert changed == 2
+    assert [i["record"].get("verbatimLocality", "") for i in items] == [
+        "Santa Catarina, Brazil",
+        "panama",
+        "",
+        "",
+    ]
+
+
+def test_article_context_fields_grounds_locality_against_document_text() -> None:
+    doc = document(SEX_ROW, caption="Table 1. Specimens from Kumbira Forest, Angola.")
+    items = [
+        item("40.1", (1, 1), verbatimLocality="Kumbira Forest"),
+        item("41.2", (1, 2), verbatimLocality="Not In This Paper"),
+    ]
+    article_context_fields(items, doc)
+    assert items[0]["record"].get("verbatimLocality") == "Kumbira Forest"
+    assert "verbatimLocality" not in items[1]["record"]

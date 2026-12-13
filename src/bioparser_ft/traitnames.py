@@ -155,6 +155,23 @@ def _line_label(labels: Sequence[str]) -> str:
     return names[-1] if names else (labels[-1] if labels else "")
 
 
+def _abbrev_compatible(label: str, model_words: set[str], raw_trait: str) -> bool:
+    """True when a short abbreviation label (e.g. 'T', 'W', 'FL', 'GSL') is compatible with the
+    initials of the model's trait name, preventing step-3 taxon-position fallback from replacing a
+    valid trait name with unrelated headers (e.g. 'Species', 'SN', 'Amazonian rainforest', '-')."""
+    stripped = label.strip()
+    if not stripped or not stripped.replace("-", "").replace(".", "").isalnum():
+        return False
+    letters = re.sub(r"[^A-Za-z]", "", stripped).casefold()
+    if not (1 <= len(letters) <= 6):
+        return False
+    if len(letters) == 1:
+        raw_words = re.findall(r"[a-z]+", raw_trait.casefold())
+        return bool(raw_words) and letters == raw_words[0][0]
+    initials = {w[0] for w in model_words if w and w[0].isalpha()}
+    return bool(initials) and all(ch in initials for ch in letters)
+
+
 def table_trait_name(
     record: Mapping[str, str],
     table: Table,
@@ -180,7 +197,8 @@ def table_trait_name(
     lines = [(kind, labels) for kind, labels in lines if labels]
     if not lines:
         return ""
-    parts = name_parts(record.get("verbatimTraitName", ""))
+    raw_trait = record.get("verbatimTraitName", "")
+    parts = name_parts(raw_trait)
     keys = {key for part in parts if (key := _key(part))}
     words = set().union(*(_words(part) for part in parts))
 
@@ -207,7 +225,9 @@ def table_trait_name(
     for labels in columns if columns and (taxon_in_row or not rows) else rows:
         plain = [label for label in labels if not _words(label) & taxon and not _CITATION.search(label)]
         if any(not _qualifies(label) for label in plain):
-            return _line_label(plain)
+            candidate = _line_label(plain)
+            if _abbrev_compatible(candidate, words, raw_trait):
+                return candidate
     return ""
 
 

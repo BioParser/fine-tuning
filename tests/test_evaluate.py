@@ -20,11 +20,14 @@ from bioparser_ft.evaluate import (
     CLIENT_METRICS,
     ETS_SCORED_COLUMNS,
     aggregate,
+    ets_to_eval_records,
     format_summary,
     lenient_trait_groups,
+    load_ets_records,
     score_document,
     trait_keys,
 )
+from bioparser_ft.postprocess import ets_dataset
 from bioparser_ft.rowformat import to_model_text
 from bioparser_ft.schema import MODEL_COLUMNS, NO_RECORDS
 
@@ -262,3 +265,89 @@ def test_analyse_and_compare_files(tmp_path: Path) -> None:
         {"generated": "ZYW", "gold": "zygomatic width (ZYW)", "rows": 1}
     ]
     assert compare_files(dataset, good, worse)["value"]["difference"] < 0
+
+
+def test_decimal_comma_and_thousands_normalization() -> None:
+    gold = [
+        _rec(
+            verbatimScientificName="Eptesicus furinalis",
+            verbatimTraitName="Maximum skull length",
+            verbatimTraitValue="15.5",
+            measurementValue_min="0.125",
+            measurementValue_max="1234.5",
+            dispersion="-0.5",
+        )
+    ]
+    pred = [
+        _rec(
+            verbatimScientificName="Eptesicus furinalis",
+            verbatimTraitName="Maximum skull length",
+            verbatimTraitValue="15,5",
+            measurementValue_min="0,125",
+            measurementValue_max="1,234.5",
+            dispersion="−0,50",
+        )
+    ]
+    s = aggregate([score_document(pred, gold)])
+    assert s["numbers"]["f1"] == s["value_lenient"]["f1"] == s["row"]["f1"] == 1.0
+
+
+def test_ets_to_eval_records_supports_fine_tuning_and_bioparser_envelopes(tmp_path: Path) -> None:
+    gold = [
+        dict(
+            GOLD[0],
+            scientificName="Mus spretus",
+            traitName="zygomatic width",
+            associatedReferences="Original study",
+            references="Doe, 2020.",
+        ),
+        dict(
+            GOLD[1],
+            scientificName="Mus spretus",
+            traitName="head-body length",
+            associatedReferences="Smith 1990",
+            references="Doe, 2020.",
+        ),
+    ]
+    # 1. fine-tuning postprocess.ets_dataset() envelope ("records")
+    ft_payload = ets_dataset([{"record": r, "page": 1, "table": "T1"} for r in gold])
+    ft_eval = ets_to_eval_records(ft_payload)
+    assert [r["associatedReferences"] for r in ft_eval] == ["Original study", "Smith 1990"]
+    assert all("evidence" not in r for r in ft_eval)
+    s_ft = aggregate([score_document(ft_eval, gold, ETS_SCORED_COLUMNS)])
+    assert s_ft["record_lenient"]["f1"] == 1.0 and s_ft["references_exact"] == 1.0
+
+    # 2. BioParser API /api/jobs/{id}/ets envelope ("rows") with None & bool fields
+    bp_payload = {
+        "bibliographicCitation": "Doe, 2020.",
+        "author": "BioParser",
+        "rows": [
+            {
+                "verbatimScientificName": "Mus spretus",
+                "scientificName": "Mus spretus",
+                "verbatimTraitName": "zygomatic width (ZYW)",
+                "traitName": "zygomatic width",
+                "verbatimTraitValue": "12,4",
+                "sex": "female",
+                "aggregateMeasure": True,
+                "references": None,
+            },
+            {
+                "verbatimScientificName": "Mus spretus",
+                "scientificName": "Mus spretus",
+                "verbatimTraitName": "HB - head-body length",
+                "traitName": "head-body length",
+                "verbatimTraitValue": "81.7",
+                "sex": "female",
+                "aggregateMeasure": False,
+                "references": "Smith 1990",
+            },
+        ],
+    }
+    p = tmp_path / "doc.ets.json"
+    p.write_text(json.dumps(bp_payload), encoding="utf-8")
+    bp_eval = load_ets_records(p)
+    assert [r["associatedReferences"] for r in bp_eval] == ["Original study", "Smith 1990"]
+    assert [r["aggregateMeasure"] for r in bp_eval] == ["TRUE", "FALSE"]
+    s_bp = aggregate([score_document(bp_eval, gold, ETS_SCORED_COLUMNS)])
+    assert s_bp["record_lenient"]["f1"] == 1.0 and s_bp["references_exact"] == 1.0

@@ -203,3 +203,24 @@ def test_a_unit_is_not_the_trait_name_of_a_sentence() -> None:
     # Review: "Mass (g)" with the sentence "It weighed 8.5 g." gave the trait name "g"
     assert text_trait_name({"verbatimTraitName": "Mass (g)"}, "It weighed 8.5 g.") == ""
     assert text_trait_name({"verbatimTraitName": "Mass (g)"}, "The mass was 8.5 g.") == "mass"
+
+
+def test_step3_fallback_refuses_unrelated_headers_and_keeps_compatible_abbreviations() -> None:
+    # Compatible abbreviation: "W" for "Weight", "GSL" for "Greatest skull length"
+    compat = table(
+        "<table><tr><td>Species</td><td>W</td><td>GSL</td></tr>"
+        "<tr><td>Myotis ater</td><td>12.5</td><td>15.2</td></tr></table>"
+    )
+    assert table_trait_name(rec("Weight", "12.5"), compat, [(1, 1)], no_definitions) == "W"
+    assert table_trait_name(rec("Greatest skull length", "15.2"), compat, [(1, 2)], no_definitions) == "GSL"
+
+    # Unrelated headers must NOT overwrite a valid model trait name
+    unrelated = table(
+        "<table><tr><td>Species</td><td>SN</td><td>Amazonian rainforest</td><td>GLS</td></tr>"
+        "<tr><td>Myotis ater</td><td>12.5</td><td>14.0</td><td>15.2</td></tr></table>"
+    )
+    assert table_trait_name(rec("Body mass", "12.5"), unrelated, [(1, 1)], no_definitions) == ""
+    assert table_trait_name(rec("Ear length", "14.0"), unrelated, [(1, 2)], no_definitions) == ""
+    assert (
+        table_trait_name(rec("condylocanine length (CCL)", "15.2"), unrelated, [(1, 3)], no_definitions) == ""
+    )
