@@ -35,9 +35,10 @@ SUSPICIOUS_CELL_CHARS = 4000  # longer usually means an unbalanced quote swallow
 MAX_WARNINGS = 50  # per file / per parse; keeps reports readable
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")  # keeps \t \n \r
-_ZERO_WIDTH = re.compile(r"[​-‍⁠﻿]")
+_ZERO_WIDTH = re.compile(r"[\u200b-\u200d\u2060\ufeff]")
 _LINE_BREAK = re.compile(r"[\r\n\u2028\u2029]")
 _INLINE_WS = re.compile(r"\s+")  # Unicode-aware: TAB, NBSP (801 cells), thin spaces, ...
+_NUMERIC_LEADING_MINUS = re.compile(r"^-(?:\d+(?:[.,]\d+)?|\.\d+)$")
 
 
 def _join_whitespace(match: re.Match[str]) -> str:
@@ -89,10 +90,10 @@ class EtsTable:
 def read_ets_tsv(path: str | Path) -> EtsTable:
     """Read one client ETS export (quote-aware), mapping columns by header name."""
     path = Path(path)
-    size = path.stat().st_size
-    if size > MAX_TSV_BYTES:
-        raise ValueError(f"{path.name}: {size} bytes exceeds MAX_TSV_BYTES")
-    raw = path.read_bytes()
+    with path.open("rb") as fh:
+        raw = fh.read(MAX_TSV_BYTES + 1)
+    if len(raw) > MAX_TSV_BYTES:
+        raise ValueError(f"{path.name}: exceeds MAX_TSV_BYTES ({MAX_TSV_BYTES} bytes)")
     warnings: list[str] = []
     try:
         text = raw.decode("utf-8-sig")  # tolerate a BOM from Excel
@@ -139,11 +140,25 @@ def read_ets_tsv(path: str | Path) -> EtsTable:
 # --------------------------------------------------------------------------- model dialect
 
 
+def _safe_tsv_cell(value: str) -> str:
+    """Normalize a cell and neutralize spreadsheet formula triggers (=, +, @, non-numeric -)."""
+    cell = normalize_cell(value)
+    if not cell:
+        return cell
+    first = cell[0]
+    if first in ("=", "+", "@") or (first == "-" and not _NUMERIC_LEADING_MINUS.fullmatch(cell)):
+        return "'" + cell
+    return cell
+
+
 def to_ets_tsv(records: Sequence[Mapping[str, str]]) -> str:
-    """Write records in the client's full 20-column ETS layout (plain TSV, LF)."""
-    lines = ["\t".join(ETS_COLUMNS)]
-    lines += ["\t".join(normalize_cell(r.get(c, "")) for c in ETS_COLUMNS) for r in records]
-    return "\n".join(lines) + "\n"
+    """Write records in the client's full 20-column ETS layout (quote-safe TSV, LF)."""
+    buf = io.StringIO()
+    writer = csv.writer(buf, delimiter="\t", quotechar='"', quoting=csv.QUOTE_MINIMAL, lineterminator="\n")
+    writer.writerow(ETS_COLUMNS)
+    for rec in records:
+        writer.writerow([_safe_tsv_cell(rec.get(c, "")) for c in ETS_COLUMNS])
+    return buf.getvalue()
 
 
 # The output of the block model: the rows as a TSV table (schema.OUTPUT_FORMATS "tsv"), and its parser.
@@ -188,13 +203,26 @@ class ParsedTsv:
     malformed_rows: int
 
 
-_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S)
-
-
 _FENCE = re.compile(r"^\s*```")
 
 
 REPETITION_WARN_RUN = 25  # identical consecutive rows usually mean a degenerate loop
+
+
+def _strip_think_blocks_tsv(text: str) -> tuple[str, bool]:
+    """Remove closed <think>...</think> spans in linear O(N) time."""
+    out: list[str] = []
+    pos = 0
+    while True:
+        start = text.find("<think>", pos)
+        if start < 0:
+            out.append(text[pos:])
+            return "".join(out), False
+        out.append(text[pos:start])
+        end = text.find("</think>", start + len("<think>"))
+        if end < 0:
+            return "".join(out), True
+        pos = end + len("</think>")
 
 
 def parse_model_tsv(text: str, columns: Sequence[str] = MODEL_COLUMNS, *, complete: bool = True) -> ParsedTsv:
@@ -207,10 +235,9 @@ def parse_model_tsv(text: str, columns: Sequence[str] = MODEL_COLUMNS, *, comple
     the wrong number of cells (padded/truncated), code fences, think blocks.
     """
     warnings: list[str] = []
-    text = _THINK_BLOCK.sub("", text)
-    if "<think>" in text:
+    text, unterminated_think = _strip_think_blocks_tsv(text)
+    if unterminated_think:
         warnings.append("unterminated <think> block; text after it ignored")
-        text = text.split("<think>", 1)[0]
     lines = [ln.rstrip("\r") for ln in text.split("\n")]
     after_last_break = lines[-1]  # The text after the last line break. It is "" if the cut is after a row.
     if any(_FENCE.match(ln) for ln in lines):

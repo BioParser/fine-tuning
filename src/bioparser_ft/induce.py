@@ -36,7 +36,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
@@ -382,10 +382,16 @@ def _same(column: str, a: str, b: str) -> bool:
     a, b = canonical_field(column, a), canonical_field(column, b)
     if a == b:
         return True
-    if column in NUMBER_COLUMNS and a and b:
+    if column in NUMBER_COLUMNS and a and b and len(a) <= 64 and len(b) <= 64:
         try:
-            return Decimal(a.replace(",", ".")).normalize() == Decimal(b.replace(",", ".")).normalize()
-        except InvalidOperation:
+            da = Decimal(a.replace(",", "."))
+            db = Decimal(b.replace(",", "."))
+            if not (da.is_finite() and db.is_finite()):
+                return False
+            if abs(da.adjusted()) > 100 or abs(db.adjusted()) > 100:
+                return False
+            return da.normalize() == db.normalize()
+        except ArithmeticError:
             return False
     return False
 

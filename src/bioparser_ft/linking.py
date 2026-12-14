@@ -56,9 +56,10 @@ class MarkdownSource:
     def read_text(self, max_bytes: int = MAX_MARKDOWN_BYTES) -> str:
         """Return the text. Raises OSError or ValueError if the file is too large or damaged."""
         if self.member is None:
-            if self.path.stat().st_size > max_bytes:
+            with self.path.open("rb") as fh:
+                data = fh.read(max_bytes + 1)
+            if len(data) > max_bytes:
                 raise ValueError(f"{self.path.name}: larger than {max_bytes} bytes")
-            data = self.path.read_bytes()
         else:
             try:
                 data = read_zip_member(self.path, self.member, max_bytes)
@@ -94,8 +95,12 @@ def discover_markdown(root: Path) -> tuple[dict[str, MarkdownSource], list[str]]
     """All parsed documents under root: *.md/*.markdown/*.txt files and MinerU zips."""
     sources: dict[str, MarkdownSource] = {}
     warnings: list[str] = []
+    resolved_root = root.resolve()
     for path in sorted(root.rglob("*")):
         if not path.is_file() or any(part.startswith(".") for part in path.relative_to(root).parts):
+            continue
+        if not path.resolve().is_relative_to(resolved_root):
+            warnings.append(f"{path.name}: symlink escapes {root.name}, skipped")
             continue
         suffix = path.suffix.lower()
         if suffix in MARKDOWN_SUFFIXES:
@@ -158,7 +163,11 @@ def link(tsv_dir: Path, markdown_dir: Path, manifest: Path | None = None) -> Lin
 
     grouped: dict[str, Pair] = {}
     unmatched: list[Path] = []
+    resolved_tsv_dir = tsv_dir.resolve()
     for tsv in sorted(tsv_dir.glob("*.tsv")):
+        if not tsv.resolve().is_relative_to(resolved_tsv_dir):
+            warnings.append(f"{tsv.name}: symlink escapes {tsv_dir.name}, skipped")
+            continue
         if tsv.name in explicit:
             src = by_name.get(explicit[tsv.name]) or sources.get(paper_key(Path(explicit[tsv.name]).stem))
             if src is None:

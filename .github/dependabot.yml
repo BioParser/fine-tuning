@@ -49,10 +49,12 @@ updates:
       - dependency-name: "peft"
       - dependency-name: "torch"
       - dependency-name: "torchao"
+      - dependency-name: "torchvision"
       - dependency-name: "transformers"
       - dependency-name: "trl"
       - dependency-name: "unsloth"
       - dependency-name: "unsloth-zoo"
+      - dependency-name: "xformers"
     groups:
       uv-minor-patch:
         update-types:

@@ -31,7 +31,7 @@ FURNITURE_TYPES = frozenset({"header", "footer", "page_number", "aside_text"})
 # The largest rowspan and colspan that the grid accepts. A larger value is an error in the HTML, and
 # a hostile value (rowspan="100000000") can make a very large grid.
 MAX_SPAN = 1_000
-MAX_GRID_CELLS = 2_000_000
+MAX_GRID_CELLS = 200_000
 _PIPE_SEPARATOR = re.compile(r":?-{3,}:?")
 # Inline tags in the text of a pipe-table cell. The character limits keep the time linear.
 _SUP = re.compile(r"<sup>([^<]{0,200})</sup>", re.IGNORECASE)
@@ -364,7 +364,7 @@ def read_structured(path: Path, max_bytes: int = MAX_JSON_BYTES) -> dict[str, An
         raise ValueError(f"{path.name}: no readable {STRUCTURED_MEMBER} ({exc})") from exc
     try:
         content = json.loads(data.decode("utf-8", errors="replace"))
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise ValueError(f"{path.name}:{STRUCTURED_MEMBER}: not JSON ({exc})") from exc
     if not isinstance(content, dict) or not isinstance(content.get("pages"), list):
         raise ValueError(f"{path.name}:{STRUCTURED_MEMBER}: no page list")

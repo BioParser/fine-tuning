@@ -41,20 +41,24 @@ repos:
       # CI runs this hook and the next one on all files.
       - id: no-client-data
         name: no client data or model weights
-        entry: Client data, PDF files and model weights must not be in git. Remove these files from the commit.
+        entry: Client data, PDF files, parser blobs, browser profiles and model weights must not be in git. Remove these files from the commit.
         language: fail
         files: |
           (?x)^(
               fine_tuning_data/(?!README\.md$|manifest\.example\.tsv$|ets_tsv/\.gitkeep$|pdfs/_unverified/\.gitkeep$).*
             | data/.*
             | outputs/.*
+            | (?:.*/)?blobs/.*
+            | (?:.*/)?\.mineru-service\.lock
+            | .*\.browser_profile/.*
             | lora_model/.*
             | unsloth_compiled_cache/.*
-            | .*\.(pdf|safetensors|gguf|pt|pth|ckpt|bin|jsonl)
+            | (?:.*/)?(?:\.env(?:\.(?!example$)[^/]+)?)
+            | .*\.(pdf|zip|safetensors|gguf|pt|pth|ckpt|bin|jsonl)
           )$
 
       - id: no-secrets
         name: no tokens or private keys
-        entry: '(hf_[A-Za-z0-9]{30,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)'
+        entry: '(hf_[A-Za-z0-9]{30,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{24,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)'
         language: pygrep
         exclude: ^\.pre-commit-config\.yaml$

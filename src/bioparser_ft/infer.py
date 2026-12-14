@@ -8,11 +8,13 @@ bioparser_ft.json, and check_prompt_version stops if the code has another versio
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import logging
 import os
 import sys
+import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -30,6 +32,7 @@ from .schema import (
     TRAITS_PROMPT,
     article_blocks,
     block_messages,
+    sanitize_untrusted_text,
 )
 
 log = logging.getLogger(__name__)
@@ -406,7 +409,8 @@ def with_traits(messages: Sequence[dict[str, str]], traits: str) -> list[dict[st
     marker = "\n<traits>\n"
     if marker not in user:
         raise ValueError("the example has no <traits> list")
-    out[1]["content"] = user[: user.index(marker)] + f"{marker}{traits.strip()}\n</traits>"
+    safe_traits = sanitize_untrusted_text(traits.strip())
+    out[1]["content"] = user[: user.index(marker)] + f"{marker}{safe_traits}\n</traits>"
     return out
 
 
@@ -584,25 +588,59 @@ def extract_cache_key(
     }
 
 
+def _truncate_utf8(text: str, max_bytes: int) -> str:
+    """Truncate `text` so its UTF-8 encoding is at most `max_bytes` bytes (never splitting a codepoint)."""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
 def extract_cache_path(
     cache_dir: Path, model_path: str | Path, article: Path, markdown: str, settings: Mapping[str, Any]
 ) -> Path:
     """The cache file of the outputs of one adapter for one article: <adapter>/<article>.<digest>.json.
     The digest is of the article text and the generation settings, so a new parse of the article
     (for example after bioparser-repair-fonts) or other settings do not use old outputs."""
-    key = str(Path(model_path).resolve()).strip("/\\").replace("/", "_").replace("\\", "_").replace(":", "_")
+    resolved = str(Path(model_path).resolve())
+    raw_key = resolved.strip("/\\").replace("/", "_").replace("\\", "_").replace(":", "_")
+    if len(raw_key.encode("utf-8")) > 120:
+        path_hash = hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:16]
+        key = f"{_truncate_utf8(raw_key, 80)}_{path_hash}"
+    else:
+        key = raw_key or "root"
     data = json.dumps([markdown, dict(settings)], sort_keys=True, ensure_ascii=False, default=str)
     digest = hashlib.sha256(data.encode("utf-8")).hexdigest()[:16]
-    return cache_dir / key / f"{article.stem}.{digest}.json"
+    stem = article.stem
+    if len(stem.encode("utf-8")) > 160:
+        stem_hash = hashlib.sha256(stem.encode("utf-8")).hexdigest()[:12]
+        stem = f"{_truncate_utf8(stem, 80)}_{stem_hash}"
+    return cache_dir / key / f"{stem}.{digest}.json"
 
 
 def _write_atomic(path: Path, text: str) -> None:
     """Write a file in one step: another process (a second GPU with the same cache) reads the
     complete file or no file, never a part."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    tmp_prefix = f".{_truncate_utf8(path.name, 120)}."
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=tmp_prefix,
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = fh.name
+            fh.write(text)
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_path)
 
 
 def extract_main(argv: Sequence[str] | None = None) -> None:

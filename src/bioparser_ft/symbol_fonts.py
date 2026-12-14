@@ -35,6 +35,7 @@ import json
 import logging
 import re
 import shutil
+import zlib
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
@@ -305,13 +306,92 @@ def base_name(font: Mapping[str, Any]) -> str:
     return str(font.get("/BaseFont", "")).lstrip("/").split("+")[-1].strip("'")
 
 
+MAX_STREAM_BYTES = 16 * 1024 * 1024
+MAX_FORM_DEPTH = 8
+_MAX_FILTER_CHAIN = 4
+_MAX_CONTENT_ARRAY = 256
+
+
+def _has_nonempty_decode_parms(parms: Any) -> bool:
+    parms = _value(parms)
+    if parms is None:
+        return False
+    if isinstance(parms, (list, tuple)):
+        return any(_has_nonempty_decode_parms(p) for p in parms)
+    if isinstance(parms, Mapping):
+        return bool(parms)
+    return True
+
+
+def _flate_decompress_bounded(raw: bytes | bytearray, max_bytes: int) -> bytes | None:
+    try:
+        decomp = zlib.decompressobj()
+        out = decomp.decompress(raw, max_bytes + 1)
+        if len(out) > max_bytes or decomp.unconsumed_tail:
+            return None
+        tail = decomp.flush(max_bytes + 1 - len(out))
+        if len(out) + len(tail) > max_bytes or decomp.unconsumed_tail:
+            return None
+        return out + tail
+    except zlib.error:
+        return None
+
+
+def _safe_stream_data(stream: Any, max_bytes: int = MAX_STREAM_BYTES) -> bytes | None:
+    """Safely extract PDF stream bytes with a decompression size cap (fail-closed on unsupported filters)."""
+    stream = _value(stream)
+    if stream is None:
+        return None
+    raw = getattr(stream, "_data", None)
+    if not isinstance(raw, (bytes, bytearray)):
+        return None
+    filt = _value(stream.get("/Filter")) if hasattr(stream, "get") else None
+    if filt is None:
+        return bytes(raw) if len(raw) <= max_bytes else None
+    filters = [_value(f) for f in filt] if isinstance(filt, (list, tuple)) else [filt]
+    if not filters or len(filters) > _MAX_FILTER_CHAIN:
+        return None
+    parms = _value(stream.get("/DecodeParms")) if hasattr(stream, "get") else None
+    if _has_nonempty_decode_parms(parms):
+        return None
+    buf: bytes | bytearray = raw
+    for f in filters:
+        if str(f) in ("/FlateDecode", "/Fl"):
+            decompressed = _flate_decompress_bounded(buf, max_bytes)
+            if decompressed is None:
+                return None
+            buf = decompressed
+        else:
+            return None
+    return bytes(buf)
+
+
+def _iter_cmap_blocks(data: bytes, start_marker: bytes, end_marker: bytes) -> Iterator[bytes]:
+    """Yield slices between start_marker and end_marker in linear O(N) time."""
+    pos = 0
+    while True:
+        start = data.find(start_marker, pos)
+        if start < 0:
+            return
+        body_start = start + len(start_marker)
+        end = data.find(end_marker, body_start)
+        if end < 0:
+            return
+        yield data[body_start:end]
+        pos = end + len(end_marker)
+
+
 def _type1_encoding(font: Mapping[str, Any]) -> dict[int, str] | None:
     """The built-in encoding of an embedded Type 1 font program (FontFile), if it has one."""
     descriptor = _value(font.get("/FontDescriptor"))
     program = _value(descriptor.get("/FontFile")) if descriptor is not None else None
     if program is None:
         return None
-    data = program.get_data()[: int(_value(program.get("/Length1", 0))) or None]
+    raw_data = _safe_stream_data(program)
+    if raw_data is None:
+        return None
+    length1 = int(_value(program.get("/Length1", 0)))
+    data = raw_data[: length1 if length1 > 0 else None]
     if b"/Encoding StandardEncoding" in data:
         return dict(ENCODINGS["/StandardEncoding"])
     names = {int(c): n.decode("latin-1") for c, n in re.findall(rb"dup\s+(\d+)\s*/(\S+)\s+put", data)}
@@ -366,12 +446,12 @@ def parse_to_unicode(data: bytes) -> dict[int, str] | None:
     """The map of a ToUnicode CMap: code -> text. None if a code has more than one byte."""
     out: dict[int, str] = {}
     hex_token = rb"<([0-9A-Fa-f\s]*)>"
-    for block in re.finditer(rb"beginbfchar(.*?)endbfchar", data, re.S):
-        values = re.findall(hex_token, block.group(1))
+    for block in _iter_cmap_blocks(data, b"beginbfchar", b"endbfchar"):
+        values = re.findall(hex_token, block)
         for source, target in zip(values[::2], values[1::2], strict=False):
             out[_code(source)] = _utf16(target)
-    for block in re.finditer(rb"beginbfrange(.*?)endbfrange", data, re.S):
-        tokens = re.findall(rb"<[0-9A-Fa-f\s]*>|\[|\]", block.group(1))
+    for block in _iter_cmap_blocks(data, b"beginbfrange", b"endbfrange"):
+        tokens = re.findall(rb"<[0-9A-Fa-f\s]*>|\[|\]", block)
         i = 0
         while i + 2 < len(tokens):
             low, high = _code(tokens[i][1:-1]), _code(tokens[i + 1][1:-1])
@@ -446,7 +526,10 @@ def font_fix(font: Mapping[str, Any]) -> FontFix | None:
     stream = _value(font.get("/ToUnicode"))
     old: dict[int, str] | None = {}
     if stream is not None and hasattr(stream, "get_data"):
-        old = parse_to_unicode(stream.get_data())
+        raw_cmap = _safe_stream_data(stream)
+        if raw_cmap is None:
+            return None
+        old = parse_to_unicode(raw_cmap)
         if old is None:  # Codes of more than one byte: not a simple font map
             return None
     assert old is not None
@@ -465,33 +548,65 @@ def font_fix(font: Mapping[str, Any]) -> FontFix | None:
     return FontFix(base, codes, mapping) if codes else None
 
 
-def _fonts(resources: Any, seen: set[int]) -> Iterator[Any]:
+def _fonts(resources: Any, seen: set[int], depth: int = 0) -> Iterator[Any]:
     """The font objects of a resource dictionary and of its form XObjects."""
     resources = _value(resources)
-    if resources is None:
+    if resources is None or depth > MAX_FORM_DEPTH:
         return
     for ref in (_value(resources.get("/Font")) or {}).values():
         yield _value(ref)
     for ref in (_value(resources.get("/XObject")) or {}).values():
         xobject = _value(ref)
-        if xobject.get("/Subtype") == "/Form" and id(xobject) not in seen:
+        if xobject is not None and xobject.get("/Subtype") == "/Form" and id(xobject) not in seen:
             seen.add(id(xobject))
-            yield from _fonts(xobject.get("/Resources"), seen)
+            yield from _fonts(xobject.get("/Resources"), seen, depth + 1)
+
+
+def _safe_content_bytes(content: Any, max_bytes: int = MAX_STREAM_BYTES) -> bytes | None:
+    """Extract and bound one content stream or an array of content streams before ContentStream parses it."""
+    content = _value(content)
+    if content is None:
+        return None
+    if isinstance(content, (list, tuple)):
+        if len(content) > _MAX_CONTENT_ARRAY:
+            return None
+        parts: list[bytes] = []
+        total = 0
+        for item in content:
+            resolved = _value(item)
+            if resolved is None:
+                continue
+            chunk = _safe_stream_data(resolved, max_bytes=max_bytes - total)
+            if chunk is None:
+                return None
+            parts.append(chunk)
+            total += len(chunk) + 1
+            if total > max_bytes:
+                return None
+        return b"\n".join(parts)
+    return _safe_stream_data(content, max_bytes=max_bytes)
 
 
 def _drawn(
     pdf: Any, content: Any, resources: Any, fonts: Mapping[int, FontFix], counts: Counter[Any], depth: int = 0
 ) -> None:
     """Count the drawn codes of the fonts to fix in one content stream (and its form XObjects)."""
-    from pypdf.generic import ContentStream
+    from pypdf.generic import ContentStream, DecodedStreamObject
 
     resources = _value(resources)
-    if content is None or resources is None or depth > 8:  # A form that draws itself stops at depth 8
+    if (
+        content is None or resources is None or depth > MAX_FORM_DEPTH
+    ):  # A form that draws itself stops at depth 8
         return
+    raw_content = _safe_content_bytes(content)
+    if raw_content is None:
+        return
+    safe_stream = DecodedStreamObject()
+    safe_stream.set_data(raw_content)
     font_refs = _value(resources.get("/Font")) or {}
     stack: list[int | None] = []
     current: int | None = None
-    for operands, operator in ContentStream(content, pdf).operations:
+    for operands, operator in ContentStream(safe_stream, pdf).operations:
         if operator == b"q":
             stack.append(current)
         elif operator == b"Q":

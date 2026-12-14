@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -145,12 +146,50 @@ def verify_and_format(
     return row, report
 
 
+_SAFE_STEM_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _load_cv5_test_articles(folds_path: Path | None = None) -> set[str]:
+    """Load CV5 test article IDs, failing closed if configs/cv_folds.json is missing or empty."""
+    default_folds = Path(__file__).resolve().parents[1] / "configs" / "cv_folds.json"
+    cfg_path = folds_path if folds_path is not None else default_folds
+    if not cfg_path.is_file():
+        raise SystemExit(f"BLOCKED: required CV5 folds file not found: {cfg_path}")
+    data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    folds = data.get("folds")
+    if not isinstance(folds, list) or not folds:
+        raise SystemExit(f"BLOCKED: invalid or empty folds in {cfg_path}")
+    cv5_test: set[str] = {str(aid) for fold in folds if isinstance(fold, list) for aid in fold}
+    for k in range(5):
+        p = Path(f"data/cv5/base_f{k}/test.jsonl")
+        if p.is_file():
+            with p.open(encoding="utf-8") as fh:
+                for line in fh:
+                    if line.strip():
+                        cv5_test.add(str(json.loads(line)["article_id"]))
+    if not cv5_test:
+        raise SystemExit(f"BLOCKED: CV5 test article set is empty ({cfg_path})")
+    return cv5_test
+
+
+def _safe_output_path(out_dir: Path, block_id: str) -> Path:
+    safe_id = block_id.replace("#", "_p")
+    if not safe_id or safe_id in (".", "..") or not _SAFE_STEM_RE.fullmatch(safe_id):
+        raise ValueError(f"unsafe block-id for filename: {block_id!r}")
+    root = out_dir.resolve()
+    target = (root / f"{safe_id}.json").resolve()
+    if not target.is_relative_to(root):
+        raise ValueError(f"output path escapes out-dir: {target}")
+    return target
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="Deterministically verify teacher-distilled block annotations.")
     ap.add_argument("--block-meta", type=Path, required=True)
     ap.add_argument("--block-id", required=True)
     ap.add_argument("--tsv", type=Path, required=True)
     ap.add_argument("--out-dir", type=Path, default=Path("outputs/distill_teacher/verified"))
+    ap.add_argument("--cv-folds", type=Path, default=None, help="override path to configs/cv_folds.json")
     ap.add_argument("--min-evidence-rate", type=float, default=0.85)
     args = ap.parse_args(argv)
 
@@ -158,13 +197,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.block_id not in all_meta:
         raise SystemExit(f"unknown block-id: {args.block_id}")
 
-    cv5_test: set[str] = set()
-    for k in range(5):
-        p = Path(f"data/cv5/base_f{k}/test.jsonl")
-        if p.is_file():
-            for line in p.open(encoding="utf-8"):
-                if line.strip():
-                    cv5_test.add(str(json.loads(line)["article_id"]))
+    cv5_test = _load_cv5_test_articles(args.cv_folds)
 
     raw = args.tsv.read_text(encoding="utf-8")
     row, report = verify_and_format(
@@ -174,8 +207,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         min_evidence_rate=args.min_evidence_rate,
     )
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    safe_id = args.block_id.replace("#", "_p")
-    (args.out_dir / f"{safe_id}.json").write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
+    out_path = _safe_output_path(args.out_dir, args.block_id)
+    out_path.write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False))
 
 

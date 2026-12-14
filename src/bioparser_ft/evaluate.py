@@ -78,6 +78,8 @@ def _norm(value: str) -> str:
         num = num.replace(",", "")
     elif _DECIMAL_COMMA.fullmatch(num):
         num = num.replace(",", ".")
+    if len(num) > 64:
+        return v
     try:
         d = Decimal(num)
         # Model output can contain "1e1000000". Then normalize() raises Overflow, which is not an
