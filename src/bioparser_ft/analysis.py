@@ -24,6 +24,7 @@ from .coverage import SUPPORT_COLUMNS, VALUE_COLUMNS
 from .evaluate import (
     SCORED_COLUMNS,
     TRAIT,
+    _field,
     _norm,
     _read_jsonl,
     aggregate,
@@ -189,7 +190,7 @@ def document_errors(pred: Sequence[Record], gold: Sequence[Record]) -> dict[str,
     pairs = align_rows(pred, gold)
     for i, j in pairs:
         for c in SCORED_COLUMNS:
-            p, g = _norm(pred[i].get(c, "")), _norm(gold[j].get(c, ""))
+            p, g = _field(pred[i], c), _field(gold[j], c)
             if p or g:
                 columns[c][1] += 1
                 columns[c][0] += p == g

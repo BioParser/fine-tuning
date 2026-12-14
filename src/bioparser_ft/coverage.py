@@ -28,33 +28,70 @@ _WORD = re.compile(r"[a-z]+")
 _NAME_STOPWORDS = frozenset({"cf", "aff", "sp", "spp", "nov", "nr", "n", "var", "ssp", "subsp"})
 
 
-def _canonical_numbers(token: str) -> set[str]:
-    """'5.20' -> {'5.2'}; '1,234' -> {'1234', '1.234'} (thousands or decimal comma)."""
-    variants = {token}
-    if "," in token:
-        variants.add(token.replace(",", ""))
+_THOUSANDS = re.compile(r"[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?")
+
+
+def _canonical_numbers(token: str) -> set[tuple[str, bool]]:
+    """Return {(canonical_str, had_decimal)} for one numeric token.
+
+    '5.20' -> {('5.2', True)}; '5.0' -> {('5', True)}; '1,5' -> {('1.5', True)};
+    '1,234' -> {('1234', False), ('1.234', True)} (ambiguous thousands vs decimal comma);
+    '1,234.5' -> {('1234.5', True)}.
+    """
+    candidates: list[tuple[str, bool]] = []
+    if "," not in token:
+        candidates.append((token, "." in token))
+    elif _THOUSANDS.fullmatch(token):
+        candidates.append((token.replace(",", ""), "." in token))
         if token.count(",") == 1 and "." not in token:
-            variants.add(token.replace(",", "."))
-    out: set[str] = set()
-    for v in variants:
+            candidates.append((token.replace(",", "."), True))
+    elif token.count(",") == 1 and "." not in token:
+        candidates.append((token.replace(",", "."), True))
+    out: set[tuple[str, bool]] = set()
+    for v, is_decimal in candidates:
         try:
-            out.add(format(Decimal(v).normalize(), "f"))
-        except InvalidOperation:
+            d = Decimal(v)
+            if not d.is_finite() or abs(d.adjusted()) > 100:
+                continue
+            out.add((format(d.normalize(), "f"), is_decimal))
+        except (InvalidOperation, ArithmeticError):
             continue
     return out
 
 
-def numbers_in(text: str, *, min_value: int = 10) -> set[str]:
-    """The canonical numbers of the text, without the integers below min_value. A small count such as
-    "3" is in almost all articles, so it does not show if a value is in the text."""
-    out: set[str] = set()
+def token_number_sets(text: str, *, min_value: int = 10) -> list[set[str]]:
+    """Return one set of canonical interpretations per numeric token in `text`.
+
+    Each numeric token yields a non-empty set (size 1 for unambiguous numbers, size 2 only for
+    ambiguous `1,234` thousands-vs-decimal-comma tokens). Decimals like `5.0` are always kept even
+    when their normalized form is an integer below `min_value`.
+    """
+    groups: list[set[str]] = []
     for token in _NUMBER.findall(text):
         if len(token) > MAX_NUMBER_CHARS:
             continue  # int() below stops with an error above 4,300 digits
-        for canon in _canonical_numbers(token):
-            if "." in canon or int(canon) >= min_value:
-                out.add(canon)
+        alts: set[str] = set()
+        for canon, is_decimal in _canonical_numbers(token):
+            if is_decimal or "." in canon or int(canon) >= min_value:
+                alts.add(canon)
+        if alts:
+            groups.append(alts)
+    return groups
+
+
+def numbers_in(text: str, *, min_value: int = 10) -> set[str]:
+    """The canonical numbers of the text, without plain integers below min_value. A small integer
+    such as "3" is in almost all articles, so it does not show if a value is in the text; decimals
+    such as "5.0" are always kept."""
+    out: set[str] = set()
+    for alts in token_number_sets(text, min_value=min_value):
+        out |= alts
     return out
+
+
+def all_numbers_in(text: str, allowed: set[str], *, min_value: int = 0) -> bool:
+    """True if every numeric token in `text` has at least one canonical interpretation in `allowed`."""
+    return all(bool(alts & allowed) for alts in token_number_sets(text, min_value=min_value))
 
 
 def _name_key(name: str) -> str:
@@ -90,23 +127,25 @@ def row_support(record: Mapping[str, str], text_numbers: set[str]) -> str:
     text_numbers is numbers_in(text). The result is "unchecked" for a row without a number that
     the check can use, for example a text value or only small integers.
     """
-    numbers: set[str] = set()
+    groups: list[set[str]] = []
     for column in SUPPORT_COLUMNS:
-        numbers |= numbers_in(record.get(column, ""))
-    if not numbers:
+        groups.extend(token_number_sets(record.get(column, "")))
+    if not groups:
         return "unchecked"
-    found = numbers & text_numbers
-    return "all" if found == numbers else "some" if found else "none"
+    found = sum(bool(alts & text_numbers) for alts in groups)
+    return "all" if found == len(groups) else "some" if found else "none"
 
 
 def label_coverage(markdown: str, records: Iterable[Mapping[str, str]], sample: int = 10) -> Coverage:
     records = list(records)
     md_numbers = numbers_in(markdown)
-    gold_numbers: set[str] = set()
+    gold_groups: set[frozenset[str]] = set()
     for rec in records:
         for col in VALUE_COLUMNS:
-            gold_numbers |= numbers_in(rec.get(col, ""))
-    found = gold_numbers & md_numbers
+            for alts in token_number_sets(rec.get(col, "")):
+                gold_groups.add(frozenset(alts))
+    found_groups = {g for g in gold_groups if g & md_numbers}
+    missing = {min(g) for g in (gold_groups - found_groups)}
 
     md_words = set(_WORD.findall(markdown.casefold()))
     names = {k for r in records if (k := _name_key(r.get("verbatimScientificName", "")))}
@@ -116,11 +155,11 @@ def label_coverage(markdown: str, records: Iterable[Mapping[str, str]], sample: 
         return sorted(values, key=lambda s: (-len(s), s))[:sample]
 
     return Coverage(
-        values_total=len(gold_numbers),
-        values_found=len(found),
+        values_total=len(gold_groups),
+        values_found=len(found_groups),
         names_total=len(names),
         names_found=len(names_found),
-        missing_values=by_magnitude(gold_numbers - found),
+        missing_values=by_magnitude(missing),
         missing_names=sorted(names - names_found)[:sample],
     )
 
@@ -133,6 +172,9 @@ def invented_numbers(records: Iterable[Mapping[str, str]], text: str) -> tuple[i
     """
     allowed = numbers_in(text, min_value=0)
     generated = [
-        n for rec in records for col in VALUE_COLUMNS for n in numbers_in(rec.get(col, ""), min_value=0)
+        alts
+        for rec in records
+        for col in VALUE_COLUMNS
+        for alts in token_number_sets(rec.get(col, ""), min_value=0)
     ]
-    return sum(n not in allowed for n in generated), len(generated)
+    return sum(not (alts & allowed) for alts in generated), len(generated)

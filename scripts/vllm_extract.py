@@ -154,14 +154,36 @@ def main() -> None:
         base_key = extract_cache_key(
             args.adapter, threshold, max_new_tokens=args.max_new_tokens, max_seq_length=args.max_seq_length
         )
-        seed_basis = f"{name}:{base_key.get('weights_sha256', str(args.adapter.resolve()))}"
+        seed_basis = f"{args.adapter.resolve().parent.name}:{base_key.get('weights_sha256', str(args.adapter.resolve()))}"
         sample_seed = (
             args.seed
             if args.seed is not None
             else 1 + int(hashlib.sha256(seed_basis.encode()).hexdigest()[:7], 16)
         )
-        # Keep default cache key compatible with bioparser-extract --cache-only!
-        key = base_key
+        decoding_extra = (
+            {
+                "samples": args.samples,
+                "no_greedy": args.no_greedy,
+                "sample_min_votes": args.min_votes,
+                "temperature": args.temperature,
+                "min_p": args.min_p,
+                "top_p": args.top_p,
+                "seed": sample_seed,
+            }
+            if args.samples > 0
+            else None
+        )
+        key = (
+            extract_cache_key(
+                args.adapter,
+                threshold,
+                max_new_tokens=args.max_new_tokens,
+                max_seq_length=args.max_seq_length,
+                extra=decoding_extra,
+            )
+            if decoding_extra is not None
+            else base_key
+        )
 
         def block_output(messages: list[dict[str, str]]) -> list[Any]:
             """[text, complete, raw_texts, raw_completes] of one block for bioparser-extract."""
@@ -214,6 +236,10 @@ def main() -> None:
                     doc_header=bool(settings.get("doc_header", False)),
                 )
             ]
+            if not blocks:
+                _write_atomic(cache, "[]")
+                print(f"{path.name}: 0 blocks (cached empty)", flush=True)
+                continue
             jobs.append((path, cache, blocks))
         start = time.perf_counter()
         results: list[list[Any]] = [[None] * len(blocks) for _, _, blocks in jobs]

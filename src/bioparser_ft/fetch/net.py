@@ -474,10 +474,18 @@ class PoliteClient:
         headers = dict(WEB_HEADERS)
         if referer:
             headers["Referer"] = referer
-        for attempt in range(2):
+        attempts = 3
+        for attempt in range(attempts):
             try:
                 # The request hook does the rate limit of each host, also after a redirect
                 with self._slot(host), self.http.stream("GET", url, headers=headers) as resp:
+                    final = host_of(resp.url)
+                    self._note_rate_limit(final, resp.headers)
+                    if resp.status_code in RETRY_STATUS and attempt < attempts - 1:
+                        retry_after = resp.headers.get("Retry-After", "")
+                        wait = float(retry_after) if retry_after.isdigit() else 2 ** (attempt + 1)
+                        self._pause_host(final, min(wait, 60.0))
+                        continue
                     deadline = time.monotonic() + max_seconds
                     chunks, size = [], 0
                     for chunk in resp.iter_bytes():
@@ -492,7 +500,7 @@ class PoliteClient:
                         body=b"".join(chunks),
                     )
             except httpx.HTTPError as exc:
-                if _is_ssrf_error(exc) or attempt == 1:
+                if _is_ssrf_error(exc) or attempt == attempts - 1:
                     return None
-                self._sleep(2)
+                self._sleep(2 ** (attempt + 1))
         return None

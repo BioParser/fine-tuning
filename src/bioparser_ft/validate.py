@@ -23,9 +23,9 @@ from .coverage import VALUE_COLUMNS as NUMBER_COLUMNS
 from .schema import LIST_SEPARATOR
 from .tables import POOLED, number_value, script_digits
 
-# The ETS vocabulary of the fields. A capital letter or a plural ("Males") is the same term.
+# The ETS vocabulary of the fields. A capital letter, hyphen ("sub-adult") or plural ("Males") is the same term.
 VOCABULARIES: Mapping[str, frozenset[str]] = {
-    "sex": frozenset({"male", "female", "hermaphrodite", "unknown"}),
+    "sex": frozenset({"male", "female", "mixed", "hermaphrodite", "unknown"}),
     "lifeStage": frozenset({"adult", "subadult", "juvenile", "unknown"}),
 }
 # The columns that the article must write as they are in the record
@@ -41,7 +41,10 @@ def normalized_text(text: str) -> str:
 def _in_vocabulary(column: str, value: str) -> bool:
     word = " ".join(value.split()).casefold()
     terms = VOCABULARIES[column]
-    return word in terms or (word.endswith("s") and word[:-1] in terms)
+    for candidate in (word, word.replace("-", "")):
+        if candidate in terms or (candidate.endswith("s") and candidate[:-1] in terms):
+            return True
+    return False
 
 
 def record_warnings(item: Mapping[str, Any], article: str) -> list[str]:

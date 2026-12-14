@@ -59,14 +59,22 @@ SLOT_FIELDS: Mapping[str, str] = {
 }
 _SLOT_KEYS = {slot: OUTPUT_KEYS[column] for slot, column in SLOT_FIELDS.items()}  # "sd" -> "disp"
 _SLOT = re.compile(r"\{(mean|sd|min|max|n|text|_)\}")
-# A number of a template: thousands groups ("1,234.5"), or one decimal separator. A number with two
-# decimal points is two numbers that the parser joined: "0.392.93" is "0.39" and "2.93" ({sd}{min}).
-_NUMBER = r"(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:[.,]\d+)?)"
+# A number of a template: optional minus sign, thousands groups ("1,234.5"), or one decimal separator.
+# A number with two decimal points is two numbers that the parser joined: "0.392.93" is "0.39" and "2.93" ({sd}{min}).
+_NUMBER = r"[-−]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:[.,]\d+)?)"
 _DASHES = "-–—−‒"
 # A cell with one of these texts has no value: skip it
 EMPTY_CELLS = frozenset({"", "-", "–", "—", "−", "na", "n/a", "nd", "n.d.", "?", "/", "x", "…", "..."})
-# Marks after a value: footnotes ("^a"), asterisks and daggers
-_MARKS = re.compile(r"\^\S*|[*†‡§¶]+")
+# Marks after a value: footnote superscripts ("^a", "^{a}", "^1" after digits/parens) and asterisks/daggers.
+# Preserves tooth/unit exponents ("M^2-M^2"), ordinals ("2^nd"), and trailing punctuation ("41.3^a-45.2", "(38.0-45.2^a)").
+_MARKS = re.compile(
+    r"\^(?!\{?(?:st|nd|rd|th)\}?(?![A-Za-z]))"
+    r"(?:\{(?:[A-Za-z]{1,2}(?:,[A-Za-z]{1,2})*|[*†‡§¶#]+|\d{1,2})\}"
+    r"|[A-Za-z]{1,2}(?:,[A-Za-z]{1,2})*(?![A-Za-z0-9])"
+    r"|[*†‡§¶#]+"
+    r"|(?<=[0-9)\]]\^)\d{1,2}(?![0-9A-Za-z]))"
+    r"|[*†‡§¶]+"
+)
 TRAITS_IN = ("rows", "columns")
 MAX_LINES = 100_000
 # The limits of a template and of a value cell. A number slot can take any part of a run of digits,
@@ -217,7 +225,7 @@ def compile_template(template: str) -> re.Pattern[str]:
 
 def clean_cell(text: str) -> str:
     """The cell text without footnote marks and with single spaces: "41.3^a *" -> "41.3"."""
-    return " ".join(_MARKS.sub(" ", text).split())
+    return " ".join(_MARKS.sub("", text).split())
 
 
 def is_empty_cell(text: str) -> bool:

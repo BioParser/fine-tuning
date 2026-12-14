@@ -36,20 +36,26 @@ CONTEXT_COLUMNS = (
     "verbatimLocality",
     "associatedReferences",
 )
-_MAIN_VALUES = ("verbatimTraitValue", "measurementValue_min", "measurementValue_max")
+_SIGNATURE_VALUE_COLUMNS = (
+    "verbatimTraitValue",
+    "measurementValue_min",
+    "measurementValue_max",
+    "dispersion",
+    "individualCount",
+)
 
 
-def _signature(record: Mapping[str, str]) -> tuple[str, str, str]:
-    """The taxon, the trait and the first main value of a record."""
-    value = next((v for c in _MAIN_VALUES if (v := _field(record, c))), "")
-    return _taxon(record), _norm(record.get(TRAIT, "")), value
+def _signature(record: Mapping[str, str]) -> tuple[str, str, tuple[str, ...]]:
+    """The taxon, normalized trait, and all numeric value columns of a record."""
+    vals = tuple(_field(record, c) for c in _SIGNATURE_VALUE_COLUMNS)
+    return _taxon(record), _norm(record.get(TRAIT, "")), vals
 
 
 def vote_context(kept: Sequence[Mapping[str, str]], outputs: Sequence[Records]) -> list[dict[str, str]]:
     """The kept records, each context field (CONTEXT_COLUMNS) set to the value of most of the records
-    of the outputs with the same taxon, trait and first main value (a tie keeps the value of the
-    record; an empty field counts as a value)."""
-    pool: dict[tuple[str, str, str], list[Mapping[str, str]]] = defaultdict(list)
+    of the outputs with the same taxon, trait and numeric values (voting on normalized/canonicalized
+    values; a tie keeps the value of the record; an empty field counts as a value)."""
+    pool: dict[tuple[str, str, tuple[str, ...]], list[Mapping[str, str]]] = defaultdict(list)
     for output in outputs:
         for record in output:
             pool[_signature(record)].append(record)
@@ -58,13 +64,21 @@ def vote_context(kept: Sequence[Mapping[str, str]], outputs: Sequence[Records]) 
         new = dict(record)
         same = pool.get(_signature(record), [])
         for column in CONTEXT_COLUMNS:
-            counts = Counter(r.get(column, "") for r in same)
-            if not counts:
+            norm_counts: Counter[str] = Counter()
+            raw_by_norm: dict[str, Counter[str]] = defaultdict(Counter)
+            for r in same:
+                raw = r.get(column, "")
+                key = _field(r, column) if raw else ""
+                norm_counts[key] += 1
+                raw_by_norm[key][raw] += 1
+            if not norm_counts:
                 continue
-            best, n = counts.most_common(1)[0]
-            if n > counts[record.get(column, "")]:
-                if best:
-                    new[column] = best
+            cur_raw = record.get(column, "")
+            cur_key = _field(record, column) if cur_raw else ""
+            best_key, n = norm_counts.most_common(1)[0]
+            if n > norm_counts[cur_key]:
+                if best_key:
+                    new[column] = raw_by_norm[best_key].most_common(1)[0][0]
                 else:
                     new.pop(column, None)
         result.append(new)

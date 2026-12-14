@@ -20,6 +20,7 @@ import argparse
 import difflib
 import hashlib
 import io
+import logging
 import re
 import shutil
 from collections.abc import Sequence
@@ -459,6 +460,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
+    logging.getLogger("pypdf").setLevel(logging.ERROR)
     run(build_parser().parse_args(argv))
 
 

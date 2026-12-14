@@ -12,6 +12,9 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
+import shutil
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -92,6 +95,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--out", type=Path, required=True, help="output directory for merged_16bit model")
     ap.add_argument("--dtype", choices=("bf16", "fp16"), default="bf16")
     args = ap.parse_args(argv)
+    if args.out.resolve() == args.adapter.resolve():
+        raise SystemExit(f"--out ({args.out}) must not overwrite --adapter ({args.adapter})")
 
     meta = read_training_metadata(args.adapter)
     if meta is None:
@@ -116,23 +121,41 @@ def main(argv: Sequence[str] | None = None) -> None:
     for k, v in mtp_tensors.items():
         state_dict.setdefault(k, v)
 
-    args.out.mkdir(parents=True, exist_ok=True)
-    for old_sf in args.out.glob("*.safetensors*"):
-        old_sf.unlink()
-    base.save_pretrained(str(args.out), state_dict=state_dict, safe_serialization=True, max_shard_size="10GB")
-    processor.save_pretrained(str(args.out))
-    out_meta = {
-        **merged_metadata(meta),
-        "merged_from_adapter": str(args.adapter),
-        "merged_lora_modules": n_merged,
-        "preserved_mtp_tensors": len(mtp_tensors),
-    }
-    if cfg.get("load_in_4bit"):
-        out_meta.pop("decision", None)
-    (args.out / "bioparser_ft.json").write_text(
-        json.dumps(out_meta, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
-    _restrict_dir_permissions(args.out)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    # Stage into a sibling temporary directory so an OOM/disk-full crash never destroys existing weights.
+    stage_dir = Path(tempfile.mkdtemp(prefix=f".{args.out.name}.", suffix=".tmp", dir=args.out.parent))
+    try:
+        base.save_pretrained(
+            str(stage_dir), state_dict=state_dict, safe_serialization=True, max_shard_size="10GB"
+        )
+        processor.save_pretrained(str(stage_dir))
+        out_meta = {
+            **merged_metadata(meta),
+            "merged_from_adapter": str(args.adapter),
+            "merged_lora_modules": n_merged,
+            "preserved_mtp_tensors": len(mtp_tensors),
+        }
+        if cfg.get("load_in_4bit"):
+            out_meta.pop("decision", None)
+        (stage_dir / "bioparser_ft.json").write_text(
+            json.dumps(out_meta, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        _restrict_dir_permissions(stage_dir)
+        if not args.out.exists():
+            os.replace(stage_dir, args.out)
+        else:
+            written_names = {p.name for p in stage_dir.iterdir()}
+            for item in stage_dir.iterdir():
+                dst = args.out / item.name
+                if dst.is_dir():
+                    shutil.rmtree(dst)
+                os.replace(item, dst)
+            for old_sf in args.out.glob("*.safetensors*"):
+                if old_sf.name not in written_names:
+                    old_sf.unlink()
+            _restrict_dir_permissions(args.out)
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
     print(
         f"merged_16bit model saved to {args.out} "
         f"({n_merged} LoRA modules merged in fp32 -> {args.dtype}, {len(mtp_tensors)} MTP tensors preserved)"

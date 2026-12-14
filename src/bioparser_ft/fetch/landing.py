@@ -34,6 +34,20 @@ def _attr(tag: Tag, name: str) -> str:
     return value or ""
 
 
+def _safe_urlsplit(url: str) -> Any | None:
+    try:
+        return urlsplit(url)
+    except ValueError:
+        return None
+
+
+def _safe_urljoin(base: str, ref: str) -> str | None:
+    try:
+        return urljoin(base, ref)
+    except ValueError:
+        return None
+
+
 def pdf_links_from_html(html: str | bytes, base_url: str, limit: int = 12) -> list[str]:
     """Return the PDF URLs of an HTML page. The best URLs come first: the meta tags, then the links."""
     soup = BeautifulSoup(html, "html.parser")
@@ -42,19 +56,26 @@ def pdf_links_from_html(html: str | bytes, base_url: str, limit: int = 12) -> li
     weak: list[str] = []
     for m in soup.find_all("meta"):
         name = (_attr(m, "name") or _attr(m, "property")).strip().lower()
-        if name in PDF_META and _attr(m, "content"):
-            meta.append(urljoin(base_url, _attr(m, "content").strip()))
+        if (
+            name in PDF_META
+            and _attr(m, "content")
+            and (joined := _safe_urljoin(base_url, _attr(m, "content").strip()))
+        ):
+            meta.append(joined)
     for link in soup.find_all("link", href=True):
-        if "pdf" in _attr(link, "type").lower():
-            links.append(urljoin(base_url, _attr(link, "href")))
+        if "pdf" in _attr(link, "type").lower() and (joined := _safe_urljoin(base_url, _attr(link, "href"))):
+            links.append(joined)
     for a in soup.find_all("a", href=True):
         href = _attr(a, "href").strip()
         low = href.lower()
         if low.startswith(("javascript:", "mailto:", "#", "tel:")):
             continue
+        parts = _safe_urlsplit(low)
+        if parts is None:
+            continue
         text = " ".join(a.get_text(" ", strip=True).split()).lower()[:80]
         label = " ".join([text, _attr(a, "title").lower(), _attr(a, "aria-label").lower()])
-        path = urlsplit(low).path
+        path = parts.path
         looks_pdf = (
             path.endswith(".pdf")
             or "/pdf" in path
@@ -64,13 +85,13 @@ def pdf_links_from_html(html: str | bytes, base_url: str, limit: int = 12) -> li
             or ("download" in low and "pdf" in label)
             or bool(_PDF_TEXT.search(label))
         )
-        if looks_pdf:
-            url = urljoin(base_url, href)
+        if looks_pdf and (url := _safe_urljoin(base_url, href)):
             (weak if _DEPRIORITISE.search(low + " " + label) else links).append(url)
     out: list[str] = []
     seen: set[str] = set()
     for url in meta + links + weak:
-        if url not in seen and urlsplit(url).scheme in ("http", "https"):
+        parts = _safe_urlsplit(url)
+        if url not in seen and parts is not None and parts.scheme.lower() in ("http", "https"):
             seen.add(url)
             out.append(url)
     return out[:limit]

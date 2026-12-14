@@ -124,13 +124,27 @@ def rft_main(argv: Sequence[str] | None = None) -> None:
         train_rows = [json.loads(line) for line in fh if line.strip()]
     test_path = args.dataset_dir / "test.jsonl"
     test_ids: set[str] = set()
+    test_articles: set[str] = set()
     if test_path.is_file():
         with test_path.open(encoding="utf-8") as fh:
-            test_ids = {json.loads(line)["id"] for line in fh if line.strip()}
-    if test_ids & {r["id"] for r in train_rows}:
-        raise SystemExit("train/test leakage detected")
+            for line in fh:
+                if not line.strip():
+                    continue
+                item = json.loads(line)
+                bid = str(item["id"])
+                test_ids.add(bid)
+                test_articles.add(str(item.get("article_id") or bid.split("#", 1)[0]))
+    train_ids = {str(r["id"]) for r in train_rows}
+    train_articles = {str(r.get("article_id") or str(r["id"]).split("#", 1)[0]) for r in train_rows}
+    if (test_ids & train_ids) or (test_articles & train_articles):
+        raise SystemExit("train/test leakage detected (overlapping block or article IDs)")
 
     samples_by_id = read_sample_files(args.samples)
+    sample_ids = set(samples_by_id)
+    sample_articles = {bid.split("#", 1)[0] for bid in sample_ids}
+    if (test_ids & sample_ids) or (test_articles & sample_articles):
+        raise SystemExit("RFT samples contain test split leakage")
+
     out_rows, counts = build_rft_examples(
         train_rows,
         samples_by_id,
@@ -138,10 +152,17 @@ def rft_main(argv: Sequence[str] | None = None) -> None:
         max_per_block=args.max_per_block,
         include_gold=not args.no_gold,
     )
+    from .infer import _write_atomic
+
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    with (args.out_dir / "train.jsonl").open("w", encoding="utf-8") as fh:
-        fh.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in out_rows)
+    _write_atomic(
+        args.out_dir / "train.jsonl",
+        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in out_rows),
+    )
+    val_path = args.dataset_dir / "val.jsonl"
+    if val_path.is_file():
+        _write_atomic(args.out_dir / "val.jsonl", val_path.read_text(encoding="utf-8"))
     if test_path.is_file():
-        (args.out_dir / "test.jsonl").write_text(test_path.read_text(encoding="utf-8"), encoding="utf-8")
-    (args.out_dir / "rft_report.json").write_text(json.dumps(counts, indent=2), encoding="utf-8")
+        _write_atomic(args.out_dir / "test.jsonl", test_path.read_text(encoding="utf-8"))
+    _write_atomic(args.out_dir / "rft_report.json", json.dumps(counts, indent=2))
     print(f"{args.out_dir}: {counts}")

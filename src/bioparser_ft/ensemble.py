@@ -153,7 +153,7 @@ def pool_specimen_items(items: Sequence[Mapping[str, Any]]) -> list[dict[str, An
                     sorted(
                         (k, v)
                         for k, v in record.items()
-                        if k not in ("verbatimTraitValue", "individualCount")
+                        if k not in ("verbatimTraitValue", "individualCount") and v
                     )
                 ),
             )

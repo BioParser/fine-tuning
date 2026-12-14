@@ -180,6 +180,16 @@ def load_for_inference(
             use_exact_model_name=four_bit,  # The pinned weights, as in train.load_model
         )
         model = PeftModel.from_pretrained(model, str(model_path))
+        adapter_path = Path(model_path)
+        if (adapter_path / "tokenizer_config.json").is_file() or (
+            adapter_path / "chat_template.jinja"
+        ).is_file():
+            from transformers import AutoProcessor, AutoTokenizer
+
+            try:
+                processor = AutoProcessor.from_pretrained(str(adapter_path))
+            except Exception:
+                processor = AutoTokenizer.from_pretrained(str(adapter_path))
     else:
         model, processor = FastLanguageModel.from_pretrained(
             model_name=str(model_path),
@@ -718,6 +728,22 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
         help="when cache entries contain raw multi-sample outputs (from scripts/vllm_extract.py --samples), "
         "expand them into separate runs for article-level with_taxon_keys voting (recommended for single-model deployment)",
     )
+    ap.add_argument(
+        "--samples",
+        type=int,
+        default=0,
+        help="match sampled cache entries written by scripts/vllm_extract.py --samples N (0: greedy default)",
+    )
+    ap.add_argument("--no-greedy", action="store_true", help="match vllm_extract.py --no-greedy cache key")
+    ap.add_argument(
+        "--sample-min-votes", type=int, default=4, help="match vllm_extract.py --min-votes cache key"
+    )
+    ap.add_argument(
+        "--temperature", type=float, default=1.0, help="match vllm_extract.py --temperature cache key"
+    )
+    ap.add_argument("--min-p", type=float, default=0.2, help="match vllm_extract.py --min-p cache key")
+    ap.add_argument("--top-p", type=float, default=1.0, help="match vllm_extract.py --top-p cache key")
+    ap.add_argument("--seed", type=int, default=None, help="match vllm_extract.py --seed cache key")
     args = ap.parse_args(argv)
     if not args.expand_samples and not 1 <= args.min_votes <= len(args.models):
         ap.error(f"--min-votes must be 1 to {len(args.models)}")
@@ -727,13 +753,49 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
             ap.error(f"{option} has a path two times")
     if args.cache_only and args.cache_dir is None:
         ap.error("--cache-only needs --cache-dir")
-    markdowns = {path: article_markdown(path) for path in args.articles}  # Stops early for a bad file
+    # Disambiguate duplicate basenames (e.g. dir1/001.zip, dir2/001.zip) so outputs never overwrite each other.
+    stem_counts: dict[str, int] = {}
+    for p in args.articles:
+        stem_counts[p.stem] = stem_counts.get(p.stem, 0) + 1
+    out_keys: dict[Path, str] = {}
+    for p in args.articles:
+        if stem_counts[p.stem] > 1:
+            h = hashlib.sha256(str(p.resolve()).encode("utf-8")).hexdigest()[:8]
+            out_keys[p] = f"{p.stem}__{h}"
+        else:
+            out_keys[p] = p.stem
+    # Validate MinerU zips (structured_content.json) BEFORE running GPU inference so .md or corrupt zips fail fast.
+    docs = {path: load_document(path, key=out_keys[path]) for path in args.articles}
+    markdowns = {path: article_markdown(path) for path in args.articles}
     runs: dict[Path, list[list[dict[str, str]]]] = {path: [] for path in args.articles}
     for model_path in args.models:
         settings = prompt_settings(model_path)
         threshold = decision_threshold_of(model_path, args.decision_threshold)
+        decoding_extra: dict[str, Any] | None = None
+        if args.samples > 0:
+            base_fp = adapter_fingerprint(model_path)
+            model_name = Path(model_path).resolve().parent.name
+            seed_basis = f"{model_name}:{base_fp or str(Path(model_path).resolve())}"
+            sample_seed = (
+                args.seed
+                if args.seed is not None
+                else 1 + int(hashlib.sha256(seed_basis.encode()).hexdigest()[:7], 16)
+            )
+            decoding_extra = {
+                "samples": args.samples,
+                "no_greedy": args.no_greedy,
+                "sample_min_votes": args.sample_min_votes,
+                "temperature": args.temperature,
+                "min_p": args.min_p,
+                "top_p": args.top_p,
+                "seed": sample_seed,
+            }
         key = extract_cache_key(
-            model_path, threshold, max_new_tokens=args.max_new_tokens, max_seq_length=args.max_seq_length
+            model_path,
+            threshold,
+            max_new_tokens=args.max_new_tokens,
+            max_seq_length=args.max_seq_length,
+            extra=decoding_extra,
         )
         caches = {
             path: extract_cache_path(args.cache_dir, model_path, path, markdown, key)
@@ -791,7 +853,8 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     lines = []
     for path in args.articles:
-        doc = load_document(path, key=path.stem)
+        art_key = out_keys[path]
+        doc = docs[path]
         eff_min_votes = min(args.min_votes, max(1, len(runs[path])))
         items = article_items(
             doc,
@@ -803,15 +866,13 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
             context_vote=args.context_vote,
         )
         payload = json.dumps(ets_dataset(items), ensure_ascii=False, indent=1)
-        (args.out_dir / f"{path.stem}.json").write_text(payload + "\n", encoding="utf-8")
+        _write_atomic(args.out_dir / f"{art_key}.json", payload + "\n")
         lines.append(
-            {"run": "extract", "fold": 0, "article": path.stem, "records": [i["record"] for i in items]}
+            {"run": "extract", "fold": 0, "article": art_key, "records": [i["record"] for i in items]}
         )
-        print(f"{path.stem}: {len(items)} records", file=sys.stderr)
+        print(f"{art_key}: {len(items)} records", file=sys.stderr)
     if args.predictions:
-        args.predictions.write_text(
-            "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in lines), encoding="utf-8"
-        )
+        _write_atomic(args.predictions, "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in lines))
 
 
 if __name__ == "__main__":

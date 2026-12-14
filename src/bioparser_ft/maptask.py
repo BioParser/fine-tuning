@@ -221,7 +221,8 @@ class TableResult:
     first_error: str = ""  # The error of the first output, when the model wrote a second one (retry)
 
 
-_EMPTY_VALUES = frozenset({"", "n/a", "na", "none", "null", "-", "unknown?", "not stated", "not given"})
+# Omit "na" so real trait abbreviations such as "NA" (Nasal Aperture) are not deleted.
+_EMPTY_VALUES = frozenset({"", "n/a", "none", "null", "-", "unknown?", "not stated", "not given"})
 _INDEX = re.compile(r"^\s*[rc]?\s*(\d+)\s*$", re.IGNORECASE)
 
 
@@ -337,7 +338,15 @@ def continued_mapping(first_mapping: TableMapping, first: Table, table: Table) -
         texts = tuple(clean_cell(c.text) for c in row)
         if texts in header or all(is_empty_cell(t) for t in texts):
             continue
-        groups.append(GroupLine(r, template_group.fields, template_group.cells))
+        groups.append(
+            GroupLine(
+                r,
+                template_group.fields,
+                template_group.cells,
+                template_group.template,
+                template_group.extra,
+            )
+        )
     return TableMapping(
         table=table.id,
         records=bool(groups),
@@ -346,6 +355,7 @@ def continued_mapping(first_mapping: TableMapping, first: Table, table: Table) -
         fields=first_mapping.fields,
         traits=first_mapping.traits,
         groups=groups,
+        pool=first_mapping.pool,
     )
 
 
@@ -397,8 +407,10 @@ def _continued_rows(first_mapping: TableMapping, first: Table, table: Table) -> 
 
 
 def chain_first(doc: Document, table: Table) -> Table:
-    """The first table of a chain of continued tables."""
-    while table.continues is not None:
+    """The first table of a chain of continued tables (cycle-safe)."""
+    seen: set[str] = {table.id}
+    while table.continues is not None and table.continues not in seen:
+        seen.add(table.continues)
         table = doc.table(table.continues)
     return table
 

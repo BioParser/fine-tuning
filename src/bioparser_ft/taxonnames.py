@@ -95,8 +95,11 @@ def name_pattern(name: str, *, subspecies: bool = False) -> re.Pattern[str] | No
         dotted = rf"{re.escape(genus[:-1])}[a-z]*\."
         plain = rf"{re.escape(genus[:-1])}[a-z]+"
     elif re.fullmatch(r"[A-Z][a-z]+", genus):
-        dotted = rf"{re.escape(genus[0])}[a-z]{{0,2}}\."
-        plain = rf"(?:{re.escape(genus)}|{re.escape(genus[0])}[a-z]{{0,2}})"
+        # Only actual prefixes of `genus` (e.g. M., My., Myo. for Myotis; never Mi. = Miniopterus)
+        prefixes = [re.escape(genus[:k]) for k in range(min(3, len(genus)), 0, -1)]
+        prefix_pat = "(?:" + "|".join(prefixes) + ")"
+        dotted = rf"{prefix_pat}\."
+        plain = rf"(?:{re.escape(genus)}|{prefix_pat})"
     else:
         return None
     if not epithets:
@@ -182,7 +185,11 @@ def _taxa_pattern(genera: frozenset[str]) -> re.Pattern[str] | None:
         return None
     stop = "|".join(sorted(_NOT_EPITHETS))
     full = "|".join(re.escape(g) for g in sorted(genera))
-    abbr = "|".join(rf"{re.escape(g[0])}[a-z]{{0,2}}\." for g in sorted(genera))
+    abbr_prefixes = sorted(
+        {g[:k] for g in genera for k in range(1, min(3, len(g)) + 1)},
+        key=lambda p: (-len(p), p),
+    )
+    abbr = "|".join(rf"{re.escape(p)}\." for p in abbr_prefixes)
     word = rf"(?!(?:{stop})\b)[a-z]{{3,}}"
     return re.compile(rf"(?<!\w)(?:(?:{full})\s+|(?:{abbr})\s*){word}(?:\s+{word}{_MARK_AFTER})?(?!\w)")
 
@@ -203,10 +210,21 @@ def label_taxa(labels: Sequence[str], genera: set[str] | frozenset[str]) -> list
     return found
 
 
-def _name_key(name: str) -> tuple[str, tuple[str, ...]]:
-    """The genus initial and the epithets of a name: "N. macrotis" and "Nyctinomops macrotis" agree."""
+def _name_key(name: str, genera: frozenset[str] = frozenset()) -> tuple[str, tuple[str, ...]]:
+    """Normalized (genus_key, epithets): preserves distinct full genera sharing an initial while
+    resolving unambiguous genus abbreviations ("N. macrotis" -> "Nyctinomops") when `genera` is given."""
     words = name_words(name)
-    return (words[0][:1], tuple(words[1:])) if words else ("", ())
+    if not words:
+        return ("", ())
+    genus = words[0]
+    epithets = tuple(words[1:])
+    if genus.endswith(".") or len(genus) <= 2:
+        prefix = genus.rstrip(".")
+        matches = [g for g in genera if g.startswith(prefix)]
+        if len(matches) == 1:
+            return (matches[0], epithets)
+        return (prefix, epithets)
+    return (genus, epithets)
 
 
 class _TableCells:
@@ -232,7 +250,7 @@ class _TableCells:
 
     def keys(self, r: int, c: int) -> set[tuple[str, tuple[str, ...]]]:
         if (r, c) not in self._keys:
-            self._keys[(r, c)] = {_name_key(n) for n in self.names(r, c)}
+            self._keys[(r, c)] = {_name_key(n, self.genera) for n in self.names(r, c)}
         return self._keys[(r, c)]
 
     def numbers(self, r: int, c: int) -> set[str]:
