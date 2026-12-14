@@ -784,18 +784,15 @@ def test_maptask_symbol_fonts_selection_evaluate_augment_and_vllm_retry() -> Non
         srv_http.shutdown()
 
     # VllmServer must NOT retry TimeoutError (avoids multiplying 1-4h completion timeouts)
-    import urllib.error
-
     timeout_attempts = 0
 
-    class _TimeoutOpener:
-        def open(self, req: Any, timeout: float = 1.0) -> Any:
-            nonlocal timeout_attempts
-            timeout_attempts += 1
-            raise urllib.error.URLError(TimeoutError("timed out"))
+    def _fake_timeout(*args: Any, **kwargs: Any) -> Any:
+        nonlocal timeout_attempts
+        timeout_attempts += 1
+        raise TimeoutError("timed out")
 
     tclient = VllmServer("http://127.0.0.1:1", max_retries=3, retry_backoff=0.0)
-    tclient._opener = _TimeoutOpener()  # type: ignore[assignment]
-    with pytest.raises(urllib.error.URLError):
+    tclient._send_once = _fake_timeout  # type: ignore[method-assign]
+    with pytest.raises(TimeoutError):
         tclient.models()
     assert timeout_attempts == 1

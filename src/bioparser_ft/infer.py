@@ -231,18 +231,60 @@ def is_looping(text: str, window: int = LOOP_WINDOW, max_distinct: int = LOOP_MA
 
 
 class _LoopStop:
-    """A transformers stopping criterion: stop when is_looping() is True for the generated text."""
+    """A transformers stopping criterion: stop when is_looping() is True for the generated text.
+
+    Decodes newly generated tokens incrementally in O(N) total time instead of re-decoding from
+    token 0 on every check (which is O(N^2) on long outputs).
+    """
 
     def __init__(self, tok: Any, n_prompt: int) -> None:
-        self.tok, self.n_prompt, self.calls, self.stopped = tok, n_prompt, 0, False
+        from collections import Counter, deque
+
+        self.tok = tok
+        self.n_prompt = n_prompt
+        self.calls = 0
+        self.stopped = False
+        self._pos = n_prompt
+        self._tail = ""
+        self._window: deque[str] = deque()
+        self._counts: Counter[str] = Counter()
+
+    def _consume(self, token_ids: list[int]) -> None:
+        if not token_ids:
+            return
+        chunk = self.tok.decode(token_ids, skip_special_tokens=True)
+        # If the slice ends mid-UTF-8 multibyte sequence, defer trailing 1..3 tokens to the next check.
+        deferred = 0
+        while chunk.endswith("\ufffd") and deferred < 3 and len(token_ids) - deferred > 1:
+            deferred += 1
+            chunk = self.tok.decode(token_ids[:-deferred], skip_special_tokens=True)
+        self._pos += len(token_ids) - deferred
+        if not chunk:
+            return
+        combined = self._tail + chunk
+        parts = combined.split("\n")
+        self._tail = parts[-1]
+        for line in parts[:-1]:
+            if not line.strip():
+                continue
+            self._window.append(line)
+            self._counts[line] += 1
+            if len(self._window) > LOOP_WINDOW:
+                old = self._window.popleft()
+                self._counts[old] -= 1
+                if self._counts[old] == 0:
+                    del self._counts[old]
+            if len(self._window) == LOOP_WINDOW and len(self._counts) <= LOOP_MAX_DISTINCT:
+                self.stopped = True
 
     def __call__(self, input_ids: Any, scores: Any, **kwargs: Any) -> Any:
         import torch
 
         self.calls += 1
-        if self.calls % _LOOP_CHECK_EVERY == 0:
-            text = self.tok.decode(input_ids[0, self.n_prompt :].tolist(), skip_special_tokens=True)
-            self.stopped = self.stopped or is_looping(text)
+        if not self.stopped and self.calls % _LOOP_CHECK_EVERY == 0:
+            total = int(input_ids.shape[1])
+            if total > self._pos:
+                self._consume(input_ids[0, self._pos : total].tolist())
         return torch.full((input_ids.shape[0],), self.stopped, dtype=torch.bool, device=input_ids.device)
 
 
@@ -550,28 +592,102 @@ def _free_gpu_memory() -> None:
         torch.cuda.empty_cache()
 
 
-def adapter_fingerprint(model_path: str | Path) -> str | None:
-    """Short SHA-256 of the local adapter/model weights file(s) if present, else None."""
-    folder = Path(model_path)
+_FINGERPRINT_CACHE: dict[tuple[str, tuple[tuple[str, int, int], ...]], str] = {}
+_LARGE_WEIGHT_CACHE_THRESHOLD = 1_048_576  # Skip stat-based caching for tiny (<1 MiB) test fixtures
+
+
+def _weight_files_of(folder: Path) -> list[Path]:
+    """Return the ordered list of local weight/index files that define a model folder's fingerprint."""
     for filename in ("adapter_model.safetensors", "adapter_model.bin", "model.safetensors"):
         path = folder / filename
         if path.is_file():
-            digest = hashlib.sha256()
-            with path.open("rb") as fh:
-                for chunk in iter(lambda: fh.read(1 << 20), b""):
-                    digest.update(chunk)
-            return digest.hexdigest()[:16]
+            return [path]
     index_path = folder / "model.safetensors.index.json"
     if index_path.is_file():
-        digest = hashlib.sha256()
-        digest.update(index_path.read_bytes())
-        for shard in sorted(folder.glob("model-*.safetensors")):
-            digest.update(shard.name.encode("utf-8"))
-            with shard.open("rb") as fh:
-                for chunk in iter(lambda: fh.read(1 << 20), b""):
-                    digest.update(chunk)
+        return [index_path, *sorted(folder.glob("model-*.safetensors"))]
+    return []
+
+
+def _hash_weight_files(files: Sequence[Path]) -> str:
+    digest = hashlib.sha256()
+    if len(files) == 1:
+        with files[0].open("rb") as fh:
+            for chunk in iter(lambda: fh.read(4 << 20), b""):
+                digest.update(chunk)
         return digest.hexdigest()[:16]
-    return None
+    # Sharded model: index_path first, then each shard preceded by its filename (exact legacy order)
+    digest.update(files[0].read_bytes())
+    for shard in files[1:]:
+        digest.update(shard.name.encode("utf-8"))
+        with shard.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(4 << 20), b""):
+                digest.update(chunk)
+    return digest.hexdigest()[:16]
+
+
+def weights_metadata(folder: Path) -> dict[str, Any]:
+    """Compute `{weights_sha256, weights_files}` to store in `bioparser_ft.json` at save/export time."""
+    files = _weight_files_of(folder)
+    if not files:
+        return {}
+    return {
+        "weights_sha256": _hash_weight_files(files),
+        "weights_files": {p.name: p.stat().st_size for p in files},
+    }
+
+
+def adapter_fingerprint(model_path: str | Path, *, cache_dir: Path | None = None) -> str | None:
+    """Short SHA-256 of the local adapter/model weights file(s) if present, else None.
+
+    Fast paths avoid re-streaming multi-GB safetensors on every invocation:
+    1. Reads precomputed `weights_sha256` from `bioparser_ft.json` when `weights_files` sizes match.
+    2. For large (>1 MiB) legacy checkpoints lacking stored digests, uses an in-process and optional
+       `cache_dir/.fingerprints.json` stat-keyed cache `(resolved_path, name, size, mtime_ns)`.
+    """
+    folder = Path(model_path)
+    files = _weight_files_of(folder)
+    if not files:
+        return None
+    stats = [(p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in files]
+    sizes_map = {name: size for name, size, _ in stats}
+    meta = read_training_metadata(folder)
+    if (
+        meta is not None
+        and isinstance(meta.get("weights_sha256"), str)
+        and meta.get("weights_files") == sizes_map
+    ):
+        return str(meta["weights_sha256"])
+
+    total_bytes = sum(size for _, size, _ in stats)
+    use_stat_cache = total_bytes > _LARGE_WEIGHT_CACHE_THRESHOLD
+    cache_key = (str(folder.resolve()), tuple(stats))
+    if use_stat_cache and cache_key in _FINGERPRINT_CACHE:
+        return _FINGERPRINT_CACHE[cache_key]
+
+    fp_file = (cache_dir / ".fingerprints.json") if (use_stat_cache and cache_dir is not None) else None
+    disk_key = json.dumps([cache_key[0], [list(x) for x in stats]])
+    disk_map: dict[str, str] = {}
+    if fp_file is not None and fp_file.is_file():
+        try:
+            loaded = json.loads(fp_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                disk_map = {str(k): str(v) for k, v in loaded.items() if isinstance(v, str)}
+                if disk_key in disk_map:
+                    _FINGERPRINT_CACHE[cache_key] = disk_map[disk_key]
+                    return disk_map[disk_key]
+        except (OSError, ValueError):
+            disk_map = {}
+
+    fp = _hash_weight_files(files)
+    if use_stat_cache:
+        _FINGERPRINT_CACHE[cache_key] = fp
+        if fp_file is not None:
+            try:
+                disk_map[disk_key] = fp
+                _write_atomic(fp_file, json.dumps(disk_map, indent=2))
+            except OSError:
+                pass
+    return fp
 
 
 def extract_cache_key(
@@ -581,12 +697,13 @@ def extract_cache_key(
     max_new_tokens: int,
     max_seq_length: int,
     extra: Mapping[str, Any] | None = None,
+    cache_dir: Path | None = None,
 ) -> dict[str, Any]:
     """The settings of the outputs of one adapter in the cache of bioparser-extract: the prompt
     version, the settings of the training (prompt_settings), the generation limits, the decision
     threshold, the adapter weights fingerprint (when local weights exist), and optional decoding
     extras (e.g. vLLM engine/sampling params)."""
-    fingerprint = adapter_fingerprint(model_path)
+    fingerprint = adapter_fingerprint(model_path, cache_dir=cache_dir)
     return {
         "prompt_version": PROMPT_VERSION,
         **prompt_settings(model_path),
@@ -773,7 +890,7 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
         threshold = decision_threshold_of(model_path, args.decision_threshold)
         decoding_extra: dict[str, Any] | None = None
         if args.samples > 0:
-            base_fp = adapter_fingerprint(model_path)
+            base_fp = adapter_fingerprint(model_path, cache_dir=args.cache_dir)
             model_name = Path(model_path).resolve().parent.name
             seed_basis = f"{model_name}:{base_fp or str(Path(model_path).resolve())}"
             sample_seed = (
@@ -796,6 +913,7 @@ def extract_main(argv: Sequence[str] | None = None) -> None:
             max_new_tokens=args.max_new_tokens,
             max_seq_length=args.max_seq_length,
             extra=decoding_extra,
+            cache_dir=args.cache_dir,
         )
         caches = {
             path: extract_cache_path(args.cache_dir, model_path, path, markdown, key)

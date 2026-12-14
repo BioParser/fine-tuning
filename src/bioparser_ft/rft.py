@@ -16,7 +16,9 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from .verifier_reward import BlockReward, score_block_full
+from .coverage import numbers_in
+from .rowformat import parse_model_text
+from .verifier_reward import _WORD_RE, BlockReward, score_block_full
 
 
 def _user_message(messages: Sequence[Mapping[str, str]]) -> str:
@@ -73,13 +75,24 @@ def build_rft_examples(
         target = messages[-1]["content"]
         block = _user_message(messages)
         seen_texts: set[str] = {target.strip()} if require_distinct_from_gold else set()
+        want_records = parse_model_text(target).records
+        block_numbers = frozenset(numbers_in(block, min_value=0))
+        block_words = frozenset(_WORD_RE.findall(block.casefold()))
 
         scored: list[tuple[float, str, str, BlockReward]] = []
         for src, text, comp in cands:
             norm_text = text.strip()
             if not comp or not norm_text or norm_text in seen_texts:
                 continue
-            rew = score_block_full(text, target, block, complete=comp)
+            rew = score_block_full(
+                text,
+                target,
+                block,
+                complete=comp,
+                want_records=want_records,
+                block_numbers=block_numbers,
+                block_words=block_words,
+            )
             if rew.grounding_pen < 0.0 or rew.taxon_pen < 0.0 or rew.format_pen < 0.0 or rew.dup_pen < 0.0:
                 counts["rejected_ungrounded_or_bad"] += 1
                 continue

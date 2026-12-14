@@ -283,6 +283,59 @@ def lenient_trait_groups(names: Iterable[str]) -> dict[str, str]:
     return {name: root(f"trait:{name}") for name in names}
 
 
+def _collect_doc_counters(
+    records: Sequence[Mapping[str, str]],
+    columns: Sequence[str],
+    groups: Mapping[str, str],
+) -> tuple[
+    Counter[tuple[str, ...]],
+    Counter[tuple[str, ...]],
+    Counter[tuple[str, ...]],
+    Counter[tuple[str, ...]],
+    Counter[tuple[str, ...]],
+    Counter[tuple[str, ...]],
+]:
+    """Single-pass normalization producing all 6 metric Counters without normalizing each cell 6x."""
+    col_set = set(columns)
+    needed_cols = tuple(dict.fromkeys((*columns, *VALUE_COLUMNS, *KEY_COLUMNS)))
+    non_key_cols = tuple(c for c in columns if c not in KEY_COLUMNS)
+    non_key_val_cols = tuple(c for c in VALUE_COLUMNS if c not in KEY_COLUMNS)
+    has_trait_col = TRAIT in col_set
+
+    rows_c: Counter[tuple[str, ...]] = Counter()
+    records_c: Counter[tuple[str, ...]] = Counter()
+    cell_c: Counter[tuple[str, ...]] = Counter()
+    value_c: Counter[tuple[str, ...]] = Counter()
+    numbers_c: Counter[tuple[str, ...]] = Counter()
+    vl_c: Counter[tuple[str, ...]] = Counter()
+
+    for r in records:
+        norm = {c: _field(r, c) for c in needed_cols}
+        raw_trait = _str_value(r.get(TRAIT, ""))
+        trait_grp = groups[raw_trait]
+        tax = _taxon(r)
+        strict_key = tuple(norm[c] for c in KEY_COLUMNS)
+
+        row_tuple = tuple(norm[c] for c in columns)
+        rows_c[row_tuple] += 1
+        if has_trait_col:
+            rec_tuple = tuple(trait_grp if c == TRAIT else norm[c] for c in columns)
+        else:
+            rec_tuple = row_tuple
+        records_c[rec_tuple] += 1
+
+        for c in non_key_cols:
+            if v := norm[c]:
+                cell_c[(*strict_key, c, v)] += 1
+        for c in non_key_val_cols:
+            if v := norm[c]:
+                value_c[(*strict_key, c, v)] += 1
+                numbers_c[(tax, c, v)] += 1
+                vl_c[(tax, trait_grp, c, v)] += 1
+
+    return rows_c, records_c, cell_c, value_c, numbers_c, vl_c
+
+
 def score_document(
     pred: Sequence[Mapping[str, str]],
     gold: Sequence[Mapping[str, str]],
@@ -295,31 +348,18 @@ def score_document(
 
     block: the input text of the model for this example (the block model). With it, the result
     also has "grounding" = (the generated numbers that are in the block, the generated numbers)."""
-    rows_p = Counter(tuple(_field(r, c) for c in columns) for r in pred)
-    rows_g = Counter(tuple(_field(r, c) for c in columns) for r in gold)
     groups = lenient_trait_groups(_str_value(r.get(TRAIT, "")) for r in (*pred, *gold))
-
-    def taxon_only(r: Mapping[str, Any]) -> tuple[str, ...]:
-        return (_taxon(r),)
-
-    def lenient(r: Mapping[str, Any]) -> tuple[str, ...]:
-        return (_taxon(r), groups[_str_value(r.get(TRAIT, ""))])
-
-    def full_record(r: Mapping[str, Any]) -> tuple[str, ...]:
-        """All the scored columns of a record, with the lenient trait name: a correct full record."""
-        return tuple(groups[_str_value(r.get(c, ""))] if c == TRAIT else _field(r, c) for c in columns)
-
-    records_p = Counter(full_record(r) for r in pred)
-    records_g = Counter(full_record(r) for r in gold)
+    rows_p, records_p, cell_p, value_p, numbers_p, vl_p = _collect_doc_counters(pred, columns, groups)
+    rows_g, records_g, cell_g, value_g, numbers_g, vl_g = _collect_doc_counters(gold, columns, groups)
 
     out: dict[str, Any] = {}
     for name, p, g in (
         ("row", rows_p, rows_g),
         ("record_lenient", records_p, records_g),
-        ("cell", _facts(pred, columns), _facts(gold, columns)),
-        ("value", _facts(pred, VALUE_COLUMNS), _facts(gold, VALUE_COLUMNS)),
-        ("numbers", _facts(pred, VALUE_COLUMNS, taxon_only), _facts(gold, VALUE_COLUMNS, taxon_only)),
-        ("value_lenient", _facts(pred, VALUE_COLUMNS, lenient), _facts(gold, VALUE_COLUMNS, lenient)),
+        ("cell", cell_p, cell_g),
+        ("value", value_p, value_g),
+        ("numbers", numbers_p, numbers_g),
+        ("value_lenient", vl_p, vl_g),
     ):
         out[name] = (sum((p & g).values()), sum(p.values()), sum(g.values()))
     ref_p = _norm(_str_value(pred[0].get("references", ""))) if pred else ""

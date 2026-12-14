@@ -52,16 +52,31 @@ def align_rows(pred: Sequence[Record], gold: Sequence[Record]) -> list[tuple[int
     the same taxon. A pair needs at least one shared value of coverage.SUPPORT_COLUMNS: a shared
     individualCount alone does not pair two rows.
     """
+    if not pred or not gold:
+        return []
+    g_support = [_values(g, SUPPORT_COLUMNS) for g in gold]
+    g_values = [_values(g, VALUE_COLUMNS) for g in gold]
+    g_taxon = [_norm(g.get("verbatimScientificName", "")) for g in gold]
+    gold_by_val: dict[str, list[int]] = defaultdict(list)
+    for j, gs in enumerate(g_support):
+        for val in gs:
+            gold_by_val[val].append(j)
     candidates = []
     for i, p in enumerate(pred):
-        p_support, p_values = _values(p, SUPPORT_COLUMNS), _values(p, VALUE_COLUMNS)
-        for j, g in enumerate(gold):
-            if not p_support & _values(g, SUPPORT_COLUMNS):
-                continue
-            shared = sum((p_values & _values(g, VALUE_COLUMNS)).values())
-            same_taxon = _norm(p.get("verbatimScientificName", "")) == _norm(
-                g.get("verbatimScientificName", "")
-            )
+        p_support = _values(p, SUPPORT_COLUMNS)
+        if not p_support:
+            continue
+        matched_j: set[int] = set()
+        for val in p_support:
+            if js := gold_by_val.get(val):
+                matched_j.update(js)
+        if not matched_j:
+            continue
+        p_values = _values(p, VALUE_COLUMNS)
+        p_taxon = _norm(p.get("verbatimScientificName", ""))
+        for j in matched_j:
+            shared = sum((p_values & g_values[j]).values())
+            same_taxon = p_taxon == g_taxon[j]
             candidates.append((-shared, not same_taxon, i, j))
     candidates.sort()
     used_p: set[int] = set()
@@ -75,9 +90,42 @@ def align_rows(pred: Sequence[Record], gold: Sequence[Record]) -> list[tuple[int
     return sorted(pairs)
 
 
+def _f1_from_counts(tp: int, n_pred: int, n_gold: int) -> float:
+    precision = tp / n_pred if n_pred else float(n_gold == 0)
+    recall = tp / n_gold if n_gold else float(n_pred == 0)
+    return 2.0 * precision * recall / (precision + recall) if (precision + recall) else 0.0
+
+
+def _article_metric_counts(
+    doc_scores: Mapping[str, dict[str, Any]],
+    articles: Sequence[list[str]],
+    metrics: Sequence[str],
+) -> dict[str, list[tuple[int, int, int]]]:
+    """Precompute per-article (tp, n_pred, n_gold) sums once so bootstrap resamples avoid aggregate()."""
+    out: dict[str, list[tuple[int, int, int]]] = {m: [] for m in metrics}
+    for block_ids in articles:
+        for m in metrics:
+            tp = np_ = ng = 0
+            for bid in block_ids:
+                t, p, g = doc_scores[bid][m]
+                tp += t
+                np_ += p
+                ng += g
+            out[m].append((tp, np_, ng))
+    return out
+
+
 def _f1s(doc_scores: Sequence[dict[str, Any]], metrics: Sequence[str] = INTERVAL_METRICS) -> dict[str, float]:
-    summary = aggregate(doc_scores)
-    return {m: summary[m]["f1"] for m in metrics}
+    out: dict[str, float] = {}
+    for m in metrics:
+        tp = np_ = ng = 0
+        for d in doc_scores:
+            t, p, g = d[m]
+            tp += t
+            np_ += p
+            ng += g
+        out[m] = _f1_from_counts(tp, np_, ng)
+    return out
 
 
 def article_of(block_id: str) -> str:
@@ -106,11 +154,21 @@ def bootstrap(doc_scores: Mapping[str, dict[str, Any]]) -> dict[str, list[float]
     if not doc_scores:
         return {}
     articles = _articles(doc_scores)
+    n_art = len(articles)
+    counts = _article_metric_counts(doc_scores, articles, INTERVAL_METRICS)
     rng = random.Random(BOOTSTRAP_SEED)
-    samples: dict[str, list[float]] = defaultdict(list)
+    samples: dict[str, list[float]] = {m: [] for m in INTERVAL_METRICS}
     for _ in range(BOOTSTRAP_SAMPLES):
-        for m, v in _f1s([doc_scores[i] for i in _resample(rng, articles)]).items():
-            samples[m].append(v)
+        idxs = [rng.randrange(n_art) for _ in range(n_art)]
+        for m in INTERVAL_METRICS:
+            cm = counts[m]
+            tp = np_ = ng = 0
+            for idx in idxs:
+                t, p, g = cm[idx]
+                tp += t
+                np_ += p
+                ng += g
+            samples[m].append(_f1_from_counts(tp, np_, ng))
     return {m: _interval(v) for m, v in samples.items()}
 
 
@@ -135,14 +193,28 @@ def paired_bootstrap(
     if not ids:
         raise ValueError("the two prediction files have no shared block")
     articles = _articles(ids)
+    n_art = len(articles)
+    counts_a = _article_metric_counts(a, articles, metrics)
+    counts_b = _article_metric_counts(b, articles, metrics)
     rng = random.Random(BOOTSTRAP_SEED)
     base_a, base_b = _f1s([a[i] for i in ids], metrics), _f1s([b[i] for i in ids], metrics)
-    samples: dict[str, list[float]] = defaultdict(list)
+    samples: dict[str, list[float]] = {m: [] for m in metrics}
     for _ in range(BOOTSTRAP_SAMPLES):
-        chosen = _resample(rng, articles)
-        fa, fb = _f1s([a[i] for i in chosen], metrics), _f1s([b[i] for i in chosen], metrics)
+        idxs = [rng.randrange(n_art) for _ in range(n_art)]
         for m in metrics:
-            samples[m].append(fb[m] - fa[m])
+            ca, cb = counts_a[m], counts_b[m]
+            tpa = npa = nga = 0
+            tpb = npb = ngb = 0
+            for idx in idxs:
+                ta, pa, ga = ca[idx]
+                tpa += ta
+                npa += pa
+                nga += ga
+                tb, pb, gb = cb[idx]
+                tpb += tb
+                npb += pb
+                ngb += gb
+            samples[m].append(_f1_from_counts(tpb, npb, ngb) - _f1_from_counts(tpa, npa, nga))
     return {
         "blocks": len(ids),
         "articles": len(articles),

@@ -55,9 +55,10 @@ _TABLE_NUM = re.compile(r"^\s*(?:table|tab\.|tabla|tabela|tableau)\s*([A-Z]?\d+)
 
 def _find_parent_table(table: Table, doc: Document) -> Table | None:
     if table.continues:
-        parent = next((t for t in doc.tables if t.id == table.continues), None)
-        if parent is not None:
-            return parent
+        try:
+            return doc.table(table.continues)
+        except KeyError:
+            pass
     m_cont = _CONTINUED_CAPTION.match(table.caption or "")
     if m_cont:
         target_num = m_cont.group(1).casefold()
@@ -76,6 +77,10 @@ def _find_parent_table(table: Table, doc: Document) -> Table | None:
 
 def _effective_captions(table: Table, doc: Document) -> list[str]:
     """Return [captions..., *footnotes...] for table, walking multi-hop continued-table chains."""
+    cache_key = f"effective_captions:{id(doc)}:{len(doc.tables)}"
+    cached: list[str] | None = table._cache.get(cache_key)
+    if cached is not None:
+        return cached
     captions = [table.caption]
     footnotes = list(table.footnotes)
     seen = {table.id}
@@ -85,7 +90,9 @@ def _effective_captions(table: Table, doc: Document) -> list[str]:
         captions.append(parent.caption)
         footnotes.extend(parent.footnotes)
         cur = parent
-    return [*captions, *footnotes]
+    result = [*captions, *footnotes]
+    table._cache[cache_key] = result
+    return result
 
 
 def _found(

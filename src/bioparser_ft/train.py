@@ -688,6 +688,9 @@ def save_artifacts(
         ],
         "best_model_checkpoint": getattr(trainer_state, "best_model_checkpoint", None),
     }
+    from .infer import weights_metadata
+
+    meta.update(weights_metadata(adapter_dir))
     (adapter_dir / "bioparser_ft.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     _restrict_dir_permissions(adapter_dir)
     if (cfg.output_dir / "checkpoints").is_dir():

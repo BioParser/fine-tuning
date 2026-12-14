@@ -91,6 +91,7 @@ class _TableInfo:
 class _Sentence:
     block: Block
     text: str
+    text_lower: str
     words: frozenset[str]
     paragraph_words: frozenset[str]
 
@@ -102,9 +103,14 @@ class DocumentIndex:
     doc: Document
     tables: dict[str, _TableInfo] = field(default_factory=dict)
     cells_of: dict[str, list[tuple[str, int, int]]] = field(default_factory=lambda: defaultdict(list))
+    cells_by_exact: dict[str, list[tuple[str, int, int]]] = field(default_factory=lambda: defaultdict(list))
+    cells_by_token: dict[str, list[tuple[str, int, int]]] = field(default_factory=lambda: defaultdict(list))
+    cell_normal: dict[tuple[str, int, int], str] = field(default_factory=dict)
     sentences: list[_Sentence] = field(default_factory=list)
     sentences_of: dict[str, list[int]] = field(default_factory=lambda: defaultdict(list))
+    sentences_by_word: dict[str, list[int]] = field(default_factory=lambda: defaultdict(list))
     words: set[str] = field(default_factory=set)  # The words of the whole document
+    _token_cache: dict[str, tuple[frozenset[str], str]] = field(default_factory=dict)
 
 
 def _words(text: str) -> set[str]:
@@ -118,6 +124,17 @@ _CODE_CELL = re.compile(
     re.IGNORECASE,
 )
 _STANDALONE_NUMBER = re.compile(r"(?<![A-Za-z_])\d+(?:[.,]\d+)?(?![A-Za-z]{2})")
+
+
+def _is_number_cell_precomputed(text: str, cell_nums: set[str]) -> bool:
+    if not cell_nums:
+        return False
+    marks = re.sub(r"\^\S*", "", text).strip()  # Footnote marks ("41.3^a") are not letters of the value
+    if not marks or _CODE_CELL.fullmatch(marks) or not _STANDALONE_NUMBER.search(marks):
+        return False
+    if len(_LETTER.findall(marks)) > MAX_LETTERS_IN_NUMBER_CELL:
+        return False
+    return bool(numbers_in(marks, min_value=0)) if "^" in text else True
 
 
 def is_number_cell(text: str) -> bool:
@@ -141,7 +158,16 @@ def header_rows(table: Table) -> int:
 
 
 def _table_info(table: Table) -> _TableInfo:
-    top = header_rows(table)
+    cell_numbers = {(c.row, c.col): numbers_in(c.text, min_value=0) for c in table.cells()}
+    is_num = {
+        (c.row, c.col): _is_number_cell_precomputed(c.text, cell_numbers[(c.row, c.col)])
+        for c in table.cells()
+    }
+    top = table.n_rows
+    for r, row in enumerate(table.grid):
+        if any(is_num.get((cell.row, cell.col), False) for cell in row):
+            top = r
+            break
     col_headers = []
     for c in range(table.n_cols):
         texts: list[str] = []
@@ -154,7 +180,7 @@ def _table_info(table: Table) -> _TableInfo:
     for row in table.grid:
         labels: list[str] = []
         for cell in row:
-            if cell.text and not is_number_cell(cell.text) and cell.text not in labels:
+            if cell.text and not is_num.get((cell.row, cell.col), False) and cell.text not in labels:
                 labels.append(cell.text)
         row_labels.append(" ".join(labels))
     words = _words(" ".join([table.caption, *table.footnotes, *(c.text for c in table.cells())]))
@@ -165,7 +191,7 @@ def _table_info(table: Table) -> _TableInfo:
         row_words=[_words(" ".join(c.text for c in row)) for row in table.grid],
         header_words=[_words(h) for h in col_headers],
         words=words,
-        numbers={(c.row, c.col): numbers_in(c.text, min_value=0) for c in table.cells()},
+        numbers=cell_numbers,
     )
 
 
@@ -179,10 +205,19 @@ def index_document(doc: Document) -> DocumentIndex:
     for table in doc.tables:
         if table.block.back_matter:
             continue
-        index.tables[table.id] = _table_info(table)
+        info = _table_info(table)
+        index.tables[table.id] = info
         for cell in table.cells():
-            for number in numbers_in(cell.text, min_value=0):
+            rc = (cell.row, cell.col)
+            for number in info.numbers.get(rc, ()):
                 index.cells_of[number].append((table.id, cell.row, cell.col))
+            norm_text = _normal(cell.text)
+            if norm_text:
+                tid_rc = (table.id, cell.row, cell.col)
+                index.cell_normal[tid_rc] = norm_text
+                index.cells_by_exact[norm_text].append(tid_rc)
+                for tok in set(norm_text.split()):
+                    index.cells_by_token[tok].append(tid_rc)
     # A text block that continues the block before it (a paragraph over a page break) joins it: one
     # sentence can start on one page and end on the next page. pieces: the start of each block in the
     # joined text, so that each sentence gets the block (and the page) of its start
@@ -205,9 +240,14 @@ def index_document(doc: Document) -> DocumentIndex:
             start = text.find(sentence, cursor)
             cursor = start + len(sentence) if start >= 0 else cursor
             block = next(b for offset, b in reversed(pieces) if offset <= max(start, 0))
-            index.sentences.append(_Sentence(block, sentence, frozenset(_words(sentence)), paragraph))
+            s_lower = sentence.casefold()
+            s_words = frozenset(_WORD.findall(s_lower))
+            s_idx = len(index.sentences)
+            index.sentences.append(_Sentence(block, sentence, s_lower, s_words, paragraph))
             for number in numbers_in(sentence, min_value=0):
-                index.sentences_of[number].append(len(index.sentences) - 1)
+                index.sentences_of[number].append(s_idx)
+            for w in s_words:
+                index.sentences_by_word[w].append(s_idx)
     for block in doc.body():
         index.words |= _words(block.text)
     for table in doc.tables:
@@ -242,14 +282,23 @@ def _trait_tokens(text: str) -> list[str]:
     return [t for t in _TRAIT_TOKEN.findall(text) if t.casefold() not in _UNIT_TOKENS]
 
 
-@lru_cache(maxsize=65536)
-def _token_text(text: str) -> tuple[frozenset[str], str]:
-    """The casefolded trait tokens of a text, as a set and as one string with a space at each end."""
+def _token_text(
+    text: str, cache: dict[str, tuple[frozenset[str], str]] | None = None
+) -> tuple[frozenset[str], str]:
+    """The casefolded trait tokens of a text, as a set and as one string with a space at each end.
+
+    Cached per DocumentIndex when `cache` is provided (never pinned in a global LRU across documents).
+    """
+    if cache is not None and text in cache:
+        return cache[text]
     tokens = [t.casefold() for t in _trait_tokens(text)]
-    return frozenset(tokens), f" {' '.join(tokens)} "
+    res = (frozenset(tokens), f" {' '.join(tokens)} ")
+    if cache is not None:
+        cache[text] = res
+    return res
 
 
-@lru_cache(maxsize=65536)
+@lru_cache(maxsize=4096)
 def trait_parts(name: str) -> tuple[frozenset[str], str]:
     """The abbreviations and the name phrase of a trait name, casefolded.
 
@@ -268,7 +317,12 @@ def trait_parts(name: str) -> tuple[frozenset[str], str]:
     return frozenset(abbreviations), " ".join(words)
 
 
-def trait_in(record: Mapping[str, str], text: str) -> bool:
+def trait_in(
+    record: Mapping[str, str],
+    text: str,
+    *,
+    _cache: dict[str, tuple[frozenset[str], str]] | None = None,
+) -> bool:
     """True if a header, a row label or a sentence names the trait of the row."""
     name = record.get("verbatimTraitName", "")
     if not name or not text:
@@ -276,14 +330,19 @@ def trait_in(record: Mapping[str, str], text: str) -> bool:
     if trait_keys(name) & trait_keys(text):
         return True
     abbreviations, phrase = trait_parts(name)
-    tokens, joined = _token_text(text)
+    tokens, joined = _token_text(text, _cache)
     if abbreviations & tokens:
         return True
     return len(phrase) >= 4 and f" {phrase} " in joined
 
 
-def _trait_match(record: Mapping[str, str], texts: Iterable[str]) -> bool:
-    return any(trait_in(record, t) for t in texts)
+def _trait_match(
+    record: Mapping[str, str],
+    texts: Iterable[str],
+    *,
+    _cache: dict[str, tuple[frozenset[str], str]] | None = None,
+) -> bool:
+    return any(trait_in(record, t, _cache=_cache) for t in texts)
 
 
 def _level(taxon: set[str], line: set[str], near: set[str], article: set[str]) -> str:
@@ -329,7 +388,11 @@ def _table_candidates(record: Mapping[str, str], main: set[str], index: Document
             # a table with the taxa in the columns)
             line = info.row_words[r].union(*(info.header_words[c] for _, c in cells))
             level = _level(taxon, line, info.words, index.words)
-            trait = _trait_match(record, [info.col_headers[c] for _, c in cells] + [info.row_labels[r]])
+            trait = _trait_match(
+                record,
+                [info.col_headers[c] for _, c in cells] + [info.row_labels[r]],
+                _cache=index._token_cache,
+            )
             out.append(_candidate(record, main, info, sorted(cells), cover, level, trait, first))
     for (table_id, c), found in by_col.items():
         info = index.tables[table_id]
@@ -348,7 +411,11 @@ def _table_candidates(record: Mapping[str, str], main: set[str], index: Document
             continue  # One cell: the row candidate has it
         line = info.header_words[c].union(*(info.row_words[r] for r, _ in best))
         level = _level(taxon, line, info.words, index.words)
-        trait = _trait_match(record, [info.col_headers[c]] + [info.row_labels[r] for r, _ in best])
+        trait = _trait_match(
+            record,
+            [info.col_headers[c]] + [info.row_labels[r] for r, _ in best],
+            _cache=index._token_cache,
+        )
         out.append(_candidate(record, main, info, sorted(best), best_cover, level, trait, min(best)))
     return out
 
@@ -459,7 +526,7 @@ def _text_candidates(record: Mapping[str, str], main: set[str], index: DocumentI
     for i, cover in found.items():
         s = index.sentences[i]
         level = _level(taxon, set(s.words), set(s.paragraph_words), index.words)
-        trait = trait_in(record, s.text)
+        trait = trait_in(record, s.text, _cache=index._token_cache)
         evidence = Evidence(
             kind="text",
             values="all" if cover >= main else "some",
@@ -487,49 +554,57 @@ def _text_value_candidates(record: Mapping[str, str], index: DocumentIndex) -> l
     taxon = _taxon_words(record)
     long_value = len(_LETTER.findall(value)) >= MIN_TEXT_VALUE_LETTERS
     out: list[_Candidate] = []
-    for info in index.tables.values():
-        table = info.table
-        for cell in table.cells():
-            text = _normal(cell.text)
-            if not (text == value or (long_value and f" {value} " in f" {text} ")):
-                continue
-            line = info.row_words[cell.row] | info.header_words[cell.col]
-            level = _level(taxon, line, info.words, index.words)
-            if level != "line":
-                continue  # A text value is in many cells: only its taxon on the same line can decide
-            trait = _trait_match(record, [info.col_headers[cell.col], info.row_labels[cell.row]])
-            out.append(
-                _candidate(
-                    record,
-                    set(),
-                    info,
-                    [(cell.row, cell.col)],
-                    set(),
-                    level,
-                    trait,
-                    (cell.row, cell.col),
-                )
-            )
-    if long_value:
-        for i, s in enumerate(index.sentences):
-            if value in s.text.casefold() and taxon & s.words:
-                evidence = Evidence(
-                    kind="text",
-                    values="all",
-                    taxon="line",
-                    trait=trait_in(record, s.text),
-                    page=s.block.page,
-                    section=s.block.section,
-                    block=s.block.index,
-                    quote=s.text,
-                )
-                out.append(_Candidate((3, True, evidence.trait, 0, 0, -s.block.index, -i), evidence))
+    if not long_value:
+        candidate_cells: Iterable[tuple[str, int, int]] = index.cells_by_exact.get(value, ())
+    else:
+        val_tokens = value.split()
+        postings = [index.cells_by_token.get(tok, ()) for tok in val_tokens]
+        if any(not p for p in postings):
+            candidate_cells = ()
+        else:
+            rarest = min(postings, key=len)
+            candidate_cells = rarest
+    padded_value = f" {value} "
+    for table_id, r, c in candidate_cells:
+        text = index.cell_normal[(table_id, r, c)]
+        if not (text == value or (long_value and padded_value in f" {text} ")):
+            continue
+        info = index.tables[table_id]
+        line = info.row_words[r] | info.header_words[c]
+        level = _level(taxon, line, info.words, index.words)
+        if level != "line":
+            continue  # A text value is in many cells: only its taxon on the same line can decide
+        trait = _trait_match(record, [info.col_headers[c], info.row_labels[r]], _cache=index._token_cache)
+        out.append(_candidate(record, set(), info, [(r, c)], set(), level, trait, (r, c)))
+    if long_value and taxon:
+        seen_s: set[int] = set()
+        for w in taxon:
+            for i in index.sentences_by_word.get(w, ()):
+                if i in seen_s:
+                    continue
+                seen_s.add(i)
+                s = index.sentences[i]
+                if value in s.text_lower:
+                    evidence = Evidence(
+                        kind="text",
+                        values="all",
+                        taxon="line",
+                        trait=trait_in(record, s.text, _cache=index._token_cache),
+                        page=s.block.page,
+                        section=s.block.section,
+                        block=s.block.index,
+                        quote=s.text,
+                    )
+                    out.append(_Candidate((3, True, evidence.trait, 0, 0, -s.block.index, -i), evidence))
     return out
 
 
-def _row_candidates(record: Mapping[str, str], index: DocumentIndex) -> list[_Candidate] | Evidence:
+def _row_candidates(
+    record: Mapping[str, str], index: DocumentIndex, *, main: set[str] | None = None
+) -> list[_Candidate] | Evidence:
     """The places of one label row, or an Evidence of kind "none" with the reason."""
-    main = row_numbers(record)
+    if main is None:
+        main = row_numbers(record)
     if main:
         candidates = _table_candidates(record, main, index) + _text_candidates(record, main, index)
         if not candidates:
@@ -566,12 +641,13 @@ def link_records(records: Sequence[Mapping[str, str]], index: DocumentIndex) -> 
     same number: "Received: 14 Feb 2024" for 14.00). Without such a place, the row shares its best place
     (a fact that the model wrote two times).
     """
-    found = [_row_candidates(r, index) for r in records]
+    row_nums = [row_numbers(r) for r in records]
+    found = [_row_candidates(r, index, main=m) for r, m in zip(records, row_nums, strict=True)]
     out: list[Evidence] = [f if isinstance(f, Evidence) else Evidence(kind="none") for f in found]
     best = {i: max(f, key=lambda c: c.key) for i, f in enumerate(found) if not isinstance(f, Evidence)}
     taken: set[tuple[str, int, int]] = set()
     for i in sorted(best, key=lambda i: _rank(best[i]), reverse=True):  # stable: a tie keeps the row order
-        main = row_numbers(records[i])
+        main = row_nums[i]
         candidates = found[i]
         assert not isinstance(candidates, Evidence)
         chosen = best[i]
@@ -643,6 +719,17 @@ class ArticleLinks:
     rows: list[Record]
     evidence: list[Evidence]
     excluded: str | None
+    name_forms: Counter[str] | None = None
+
+
+def _doc_name_forms(doc: Document, records: Sequence[Mapping[str, str]]) -> Counter[str]:
+    text = " ".join(" ".join(b.text.split()) for b in doc.blocks)
+    text += " " + " ".join(" ".join(f"{t.caption} {' '.join(t.footnotes)}".split()) for t in doc.tables)
+    words = _words(text)
+    forms: Counter[str] = Counter()
+    for r in records:
+        forms[name_form(r, text, words)] += 1
+    return forms
 
 
 def link_articles(
@@ -676,6 +763,7 @@ def link_articles(
                 rows=records,
                 evidence=evidence,
                 excluded=reason,
+                name_forms=_doc_name_forms(doc, records),
             )
         )
     return out
@@ -721,12 +809,11 @@ def report(articles: Sequence[ArticleLinks]) -> dict[str, Any]:
         }
     forms: Counter[str] = Counter()
     for a in articles:
-        doc = load_document(a.path, key=a.id)
-        text = " ".join(" ".join(b.text.split()) for b in doc.blocks)
-        text += " " + " ".join(" ".join(f"{t.caption} {' '.join(t.footnotes)}".split()) for t in doc.tables)
-        words = _words(text)
-        for r in a.rows:
-            forms[name_form(r, text, words)] += 1
+        if a.name_forms is not None:
+            forms.update(a.name_forms)
+        else:
+            doc = load_document(a.path, key=a.id)
+            forms.update(_doc_name_forms(doc, a.rows))
     out["name_forms"] = _share(forms, len(rows))
     out["per_article"] = {
         a.id: {

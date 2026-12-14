@@ -526,10 +526,13 @@ def _line_texts(table: Table, traits_in: str, axis: str, index: int) -> list[str
     return [clean_cell(table.text_at(r, index)) for r in range(table.n_rows)] if index < table.n_cols else []
 
 
-@lru_cache(maxsize=4096)
-def _defined_name(label: str, text: str) -> str:
-    """maptask.defined_trait_name, one time for each label of an article (it reads the full text)."""
-    return defined_trait_name(label, text)
+def _defined_name(label: str, text: str, cache: dict[str, str] | None = None) -> str:
+    """maptask.defined_trait_name cached per article (never pins multi-MB articles in a global LRU)."""
+    if cache is None:
+        return defined_trait_name(label, text)
+    if label not in cache:
+        cache[label] = defined_trait_name(label, text)
+    return cache[label]
 
 
 def _plain(text: str) -> str:
@@ -537,7 +540,7 @@ def _plain(text: str) -> str:
     return re.sub(r"[\W_]", "", unicodedata.normalize("NFKC", text).casefold())
 
 
-def _names_trait(label: str, trait: str, text: str) -> bool:
+def _names_trait(label: str, trait: str, text: str, *, defined_cache: dict[str, str] | None = None) -> bool:
     """True if a label names a trait of the label rows: the same abbreviation or name
     (evidence.trait_in, or the same letters and digits: "M-M" and "Molar-Molar Width (M-M)"), the
     name that the article defines for the label, or the words of the label in the name ("2 Phalanx
@@ -549,13 +552,24 @@ def _names_trait(label: str, trait: str, text: str) -> bool:
     if _plain(label) and _plain(label) in {_plain(p) for p in parts}:
         return True
     abbreviation = is_abbreviation(label.split()[0])
-    if abbreviation and (defined := _defined_name(label, text)) and trait_in({column: trait}, defined):
+    if (
+        abbreviation
+        and (defined := _defined_name(label, text, defined_cache))
+        and trait_in({column: trait}, defined)
+    ):
         return True
     words = set(_LABEL_WORD.findall(label.casefold()))
     return bool(words) and words <= set(_LABEL_WORD.findall(trait.casefold()))
 
 
-def _label_fits(label: str, trait: str, others: Sequence[str], text: str) -> bool:
+def _label_fits(
+    label: str,
+    trait: str,
+    others: Sequence[str],
+    text: str,
+    *,
+    defined_cache: dict[str, str] | None = None,
+) -> bool:
     """True if the label of a trait line is the name of its trait as the article writes it. The label
     rows found the values of the trait in this line, so a short label (an abbreviation) is the name
     that the article uses ("GSL" for the "GLS" of the label rows). But a label that names another
@@ -563,9 +577,11 @@ def _label_fits(label: str, trait: str, others: Sequence[str], text: str) -> boo
     a trait name."""
     if not label:
         return False
-    if not trait or _names_trait(label, trait, text):
+    if not trait or _names_trait(label, trait, text, defined_cache=defined_cache):
         return True  # Also a label that looks like a qualifier: "M" can be the body mass
-    if qualifies_values(label) or any(_names_trait(label, o, text) for o in others if o != trait):
+    if qualifies_values(label) or any(
+        _names_trait(label, o, text, defined_cache=defined_cache) for o in others if o != trait
+    ):
         return False
     return _short_name(label)
 
@@ -603,7 +619,12 @@ def _numbers(expansion: Any) -> list[tuple[tuple[tuple[int, int], ...], tuple[st
 
 
 def article_form(
-    mapping: TableMapping, table: Table, text: str, shown: str
+    mapping: TableMapping,
+    table: Table,
+    text: str,
+    shown: str,
+    *,
+    defined_cache: dict[str, str] | None = None,
 ) -> tuple[TableMapping | None, str]:
     """The target of the mapping task: the mapping with the texts as the input of the model writes
     them, or None and the reason to skip the table. text: article_text of the document (only to check
@@ -667,15 +688,19 @@ def article_form(
     group_traits = any("trait" in g.fields for g in mapping.groups)
     names = [t.fields.get("trait") or mapping.fields.get("trait", "") for t in mapping.traits]
     traits: list[TraitLine] = []
+    if defined_cache is None:
+        defined_cache = {}
     for t, trait in zip(mapping.traits, names, strict=True):
         own = [(_line_texts(table, mapping.traits_in, "trait", t.cells[0][0]), True)]
         trait_fields = convert(t.fields, own)
         if trait_fields is None:
             return None, "the taxon is not in the input"
-        if not group_traits and not _label_fits(trait_label(mapping, table, t), trait, names, text):
+        if not group_traits and not _label_fits(
+            trait_label(mapping, table, t), trait, names, text, defined_cache=defined_cache
+        ):
             # The name in the line above, or the name of the label rows as the table writes it
             above = _name_above(table, mapping.traits_in, t.cells[0][0])
-            if trait and above and _names_trait(above, trait, text):
+            if trait and above and _names_trait(above, trait, text, defined_cache=defined_cache):
                 trait_fields["trait"] = above
             elif not (found := _written("trait", trait, [*own, *in_input]) if trait else ""):
                 return None, "a trait label does not name its trait"
@@ -720,14 +745,16 @@ def induce_articles(links_path: Path) -> list[TableResult]:
     out: list[TableResult] = []
     doc: Document | None = None  # The tables of an article come one after the other: one document at a time
     text = ""
+    defined_cache: dict[str, str] = {}
     for (article, table_id), rows in sorted(by_table.items()):
         if doc is None or doc.key != article:
             doc = load_document(paths[article], key=article)
             text = article_text(doc)
+            defined_cache = {}
         table = doc.table(table_id)
         result = induce(table, rows)
         shown = table_message(doc, table, doc.table(table.continues) if table.continues else None)
-        target, target_error = article_form(result.mapping, table, text, shown)
+        target, target_error = article_form(result.mapping, table, text, shown, defined_cache=defined_cache)
         out.append(
             TableResult(
                 article=article,

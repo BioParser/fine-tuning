@@ -41,20 +41,27 @@ def _ties_merge(deltas: list[Any], weights: list[float], density: float) -> Any:
     trimmed: list[Any] = []
     for d in deltas:
         if density < 1.0:
-            k = max(1, round(d.numel() * density))
-            thresh = torch.topk(d.abs().reshape(-1), k, sorted=False).values.min()
-            trimmed.append(torch.where(d.abs() >= thresh, d, torch.zeros_like(d)))
+            abs_d = d.abs()
+            k = min(abs_d.numel(), max(1, round(abs_d.numel() * density)))
+            thresh = torch.kthvalue(abs_d.reshape(-1), abs_d.numel() - k + 1).values
+            t = d.clone()
+            t.masked_fill_(abs_d < thresh, 0.0)
+            trimmed.append(t)
         else:
             trimmed.append(d)
-    weighted_sum = sum((w * t for w, t in zip(weights, trimmed, strict=True)), torch.zeros_like(trimmed[0]))
+    weighted_sum = torch.zeros_like(trimmed[0])
+    for w, t in zip(weights, trimmed, strict=True):
+        weighted_sum.add_(t, alpha=w)
     consensus = torch.sign(weighted_sum)
     agree_num = torch.zeros_like(weighted_sum)
     agree_den = torch.zeros_like(weighted_sum)
     for w, t in zip(weights, trimmed, strict=True):
-        mask = (torch.sign(t) == consensus) & (t != 0)
-        agree_num = agree_num + torch.where(mask, w * t, torch.zeros_like(t))
-        agree_den = agree_den + torch.where(mask, torch.full_like(t, w), torch.zeros_like(t))
-    return torch.where(agree_den > 0, agree_num / agree_den.clamp(min=1e-8), torch.zeros_like(weighted_sum))
+        mask_f = ((torch.sign(t) == consensus) & (t != 0)).to(t.dtype)
+        agree_num.addcmul_(t, mask_f, value=w)
+        agree_den.add_(mask_f, alpha=w)
+    agree_num.div_(agree_den.clamp(min=1e-8))
+    agree_num.masked_fill_(agree_den <= 0, 0.0)
+    return agree_num
 
 
 def _dare_preprocess(deltas: list[Any], drop_rate: float, seed: int) -> list[Any]:
@@ -88,7 +95,8 @@ def merge_lora_adapters(
     Returns a summary report with per-method settings and singular-value energy retention.
     """
     import torch
-    from safetensors.torch import load_file, save_file
+    from safetensors import safe_open
+    from safetensors.torch import save_file
 
     if len(adapters) < 2:
         raise ValueError(f"need at least 2 adapters to merge, got {len(adapters)}")
@@ -115,15 +123,7 @@ def merge_lora_adapters(
                 prompt_versions.add(str(pv))
     if len(prompt_versions) > 1:
         raise ValueError(f"cannot merge adapters with different prompt_version: {sorted(prompt_versions)}")
-    state_dicts = [load_file(str(a / "adapter_model.safetensors"), device="cpu") for a in adapters]
     scales = [_lora_scale(c) for c in configs]
-
-    # Collect all adapted module prefixes ("...q_proj") across all adapters
-    prefixes: set[str] = set()
-    for sd in state_dicts:
-        for key in sd:
-            if key.endswith(".lora_A.weight"):
-                prefixes.add(key[: -len(".lora_A.weight")])
 
     first_cfg = dict(configs[0])
     target_r = out_rank or max(int(c["r"]) for c in configs)
@@ -139,82 +139,101 @@ def merge_lora_adapters(
 
     merged_sd: dict[str, Any] = {}
     energies: list[float] = []
-    target_dtype = next(iter(state_dicts[0].values())).dtype
 
-    for prefix in sorted(prefixes):
-        ka, kb = f"{prefix}.lora_A.weight", f"{prefix}.lora_B.weight"
-        if method == "svd":
-            # Exact thin QR-SVD of sum_i (w_i * scale_i * B_i @ A_i) = B_cat @ A_cat:
-            # avoids O(d_out * d_in^2) dense SVD (~100x faster on CPU, exact to float32 precision).
-            b_blocks: list[Any] = []
-            a_blocks: list[Any] = []
-            for sd, sc, w_i in zip(state_dicts, scales, w_norm, strict=True):
-                if ka in sd and kb in sd:
-                    b_blocks.append(sd[kb].float() * (w_i * sc))
-                    a_blocks.append(sd[ka].float())
-            b_cat = torch.cat(b_blocks, dim=1)  # [d_out, sum_r]
-            a_cat = torch.cat(a_blocks, dim=0)  # [sum_r, d_in]
-            d_out, d_in = b_cat.shape[0], a_cat.shape[1]
-            if b_cat.shape[1] < min(d_out, d_in):
-                qb, rb = torch.linalg.qr(b_cat, mode="reduced")
-                qa, ra = torch.linalg.qr(a_cat.T, mode="reduced")
-                u_s, s, vh_s = torch.linalg.svd(rb @ ra.T, full_matrices=False)
-                k = min(target_r, s.shape[0])
-                u = qb @ u_s[:, :k]
-                vh = vh_s[:k, :] @ qa.T
+    # Stream one adapted module prefix at a time from mmap-backed safe_open handles instead of
+    # loading all K adapters fully into RAM simultaneously.
+    with contextlib.ExitStack() as stack:
+        handles = [
+            stack.enter_context(safe_open(str(a / "adapter_model.safetensors"), framework="pt", device="cpu"))
+            for a in adapters
+        ]
+        key_sets = [frozenset(h.keys()) for h in handles]
+        prefixes = sorted(
+            {k[: -len(".lora_A.weight")] for ks in key_sets for k in ks if k.endswith(".lora_A.weight")}
+        )
+        first_key = next(iter(handles[0].keys()))
+        target_dtype = handles[0].get_tensor(first_key).dtype
+
+        for prefix in prefixes:
+            ka, kb = f"{prefix}.lora_A.weight", f"{prefix}.lora_B.weight"
+            if method == "svd":
+                # Exact thin QR-SVD of sum_i (w_i * scale_i * B_i @ A_i) = B_cat @ A_cat:
+                # avoids O(d_out * d_in^2) dense SVD (~100x faster on CPU, exact to float32 precision).
+                b_blocks: list[Any] = []
+                a_blocks: list[Any] = []
+                for h, ks, sc, w_i in zip(handles, key_sets, scales, w_norm, strict=True):
+                    if ka in ks and kb in ks:
+                        b_blocks.append(h.get_tensor(kb).float() * (w_i * sc))
+                        a_blocks.append(h.get_tensor(ka).float())
+                b_cat = torch.cat(b_blocks, dim=1)  # [d_out, sum_r]
+                a_cat = torch.cat(a_blocks, dim=0)  # [sum_r, d_in]
+                d_out, d_in = b_cat.shape[0], a_cat.shape[1]
+                if b_cat.shape[1] < min(d_out, d_in):
+                    qb, rb = torch.linalg.qr(b_cat, mode="reduced")
+                    qa, ra = torch.linalg.qr(a_cat.T, mode="reduced")
+                    u_s, s, vh_s = torch.linalg.svd(rb @ ra.T, full_matrices=False)
+                    k = min(target_r, s.shape[0])
+                    u = qb @ u_s[:, :k]
+                    vh = vh_s[:k, :] @ qa.T
+                else:
+                    u, s, vh = torch.linalg.svd(b_cat @ a_cat, full_matrices=False)
+                    k = min(target_r, s.shape[0])
+                    u, vh = u[:, :k], vh[:k, :]
             else:
-                u, s, vh = torch.linalg.svd(b_cat @ a_cat, full_matrices=False)
+                deltas: list[Any] = []
+                ref_shape: tuple[int, int] | None = None
+                for h, ks, sc in zip(handles, key_sets, scales, strict=True):
+                    if ka in ks and kb in ks:
+                        delta = sc * (h.get_tensor(kb).float() @ h.get_tensor(ka).float())
+                        ref_shape = (delta.shape[0], delta.shape[1])
+                        deltas.append(delta)
+                    else:
+                        deltas.append(None)
+                assert ref_shape is not None
+                d_out, d_in = ref_shape
+                deltas = [d if d is not None else torch.zeros(ref_shape, dtype=torch.float32) for d in deltas]
+                if method == "ties":
+                    combined = _ties_merge(deltas, w_norm, density)
+                else:
+                    # Independent per-layer DARE seed so layers do not share identical dropout masks
+                    layer_seed = (
+                        seed ^ int(hashlib.sha256(prefix.encode("utf-8")).hexdigest()[:8], 16)
+                    ) & 0x7FFFFFFF
+                    combined = _ties_merge(_dare_preprocess(deltas, dare_drop, layer_seed), w_norm, density)
+                u, s, vh = torch.linalg.svd(combined, full_matrices=False)
                 k = min(target_r, s.shape[0])
                 u, vh = u[:, :k], vh[:k, :]
-        else:
-            deltas: list[Any] = []
-            ref_shape: tuple[int, int] | None = None
-            for sd, sc in zip(state_dicts, scales, strict=True):
-                if ka in sd and kb in sd:
-                    delta = sc * (sd[kb].float() @ sd[ka].float())
-                    ref_shape = (delta.shape[0], delta.shape[1])
-                    deltas.append(delta)
-                else:
-                    deltas.append(None)
-            assert ref_shape is not None
-            d_out, d_in = ref_shape
-            deltas = [d if d is not None else torch.zeros(ref_shape, dtype=torch.float32) for d in deltas]
-            if method == "ties":
-                combined = _ties_merge(deltas, w_norm, density)
-            else:
-                # Independent per-layer DARE seed so layers do not share identical dropout masks
-                layer_seed = (
-                    seed ^ int(hashlib.sha256(prefix.encode("utf-8")).hexdigest()[:8], 16)
-                ) & 0x7FFFFFFF
-                combined = _ties_merge(_dare_preprocess(deltas, dare_drop, layer_seed), w_norm, density)
-            u, s, vh = torch.linalg.svd(combined, full_matrices=False)
-            k = min(target_r, s.shape[0])
-            u, vh = u[:, :k], vh[:k, :]
 
-        total_energy = float((s * s).sum().item())
-        kept_energy = float((s[:k] * s[:k]).sum().item())
-        energies.append(kept_energy / total_energy if total_energy > 0 else 1.0)
+            total_energy = float((s * s).sum().item())
+            kept_energy = float((s[:k] * s[:k]).sum().item())
+            energies.append(kept_energy / total_energy if total_energy > 0 else 1.0)
 
-        sqrt_s = torch.sqrt(s[:k])
-        b_new = (u * sqrt_s.unsqueeze(0)) / sqrt_scale
-        a_new = (sqrt_s.unsqueeze(1) * vh) / sqrt_scale
-        if k < target_r:
-            b_pad = torch.zeros((d_out, target_r), dtype=torch.float32)
-            a_pad = torch.zeros((target_r, d_in), dtype=torch.float32)
-            b_pad[:, :k] = b_new
-            a_pad[:k, :] = a_new
-            b_new, a_new = b_pad, a_pad
-        merged_sd[ka] = a_new.to(target_dtype).contiguous()
-        merged_sd[kb] = b_new.to(target_dtype).contiguous()
+            sqrt_s = torch.sqrt(s[:k])
+            b_new = (u * sqrt_s.unsqueeze(0)) / sqrt_scale
+            a_new = (sqrt_s.unsqueeze(1) * vh) / sqrt_scale
+            if k < target_r:
+                b_pad = torch.zeros((d_out, target_r), dtype=torch.float32)
+                a_pad = torch.zeros((target_r, d_in), dtype=torch.float32)
+                b_pad[:, :k] = b_new
+                a_pad[:k, :] = a_new
+                b_new, a_new = b_pad, a_pad
+            merged_sd[ka] = a_new.to(target_dtype).contiguous()
+            merged_sd[kb] = b_new.to(target_dtype).contiguous()
 
-    # Copy non-LoRA keys if any (e.g. modules_to_save) averaged linearly
-    extra_keys = {k for sd in state_dicts for k in sd if ".lora_A." not in k and ".lora_B." not in k}
-    for key in sorted(extra_keys):
-        present = [(w, sd[key].float()) for w, sd in zip(w_norm, state_dicts, strict=True) if key in sd]
-        ws = sum(w for w, _ in present)
-        merged_sd[key] = (sum(w * t for w, t in present) / ws).to(target_dtype).contiguous()
+        # Copy non-LoRA keys if any (e.g. modules_to_save) averaged linearly
+        extra_keys = {k for ks in key_sets for k in ks if ".lora_A." not in k and ".lora_B." not in k}
+        for key in sorted(extra_keys):
+            acc: Any = None
+            ws = 0.0
+            for w, h, ks in zip(w_norm, handles, key_sets, strict=True):
+                if key in ks:
+                    t = h.get_tensor(key).float()
+                    acc = (t * w) if acc is None else acc.add_(t, alpha=w)
+                    ws += w
+            if acc is not None and ws > 0:
+                merged_sd[key] = (acc / ws).to(target_dtype).contiguous()
 
-    from .infer import _write_atomic
+    from .infer import _write_atomic, weights_metadata
 
     out_dir.mkdir(parents=True, exist_ok=True)
     # Copy tokenizer/processor/README metadata files from first adapter (never trainer/optimizer state)
@@ -289,6 +308,7 @@ def merge_lora_adapters(
             if all_targets:
                 meta["config"]["target_modules"] = all_targets
         meta["soup"] = report
+        meta.update(weights_metadata(out_dir))
         _write_atomic(out_dir / "bioparser_ft.json", json.dumps(meta, indent=2, ensure_ascii=False))
     return report
 

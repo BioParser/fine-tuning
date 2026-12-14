@@ -6,14 +6,16 @@ container launched by scripts/vllm_server.sh.
 
 from __future__ import annotations
 
+import contextlib
 import http.client
+import io
 import json
 import math
 import os
+import queue
 import ssl
 import time
 import urllib.error
-import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,23 +37,6 @@ def _discover_host_root() -> Path:
 HOST_ROOT = _discover_host_root()
 MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 _RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
-
-
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Refuse 3xx redirects so a compromised or misconfigured endpoint cannot redirect requests."""
-
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        raise urllib.error.HTTPError(
-            req.full_url, code, f"refused redirect ({code}) to {newurl}", headers, fp
-        )
 
 
 def _validate_server_url(url: str) -> str:
@@ -93,6 +78,7 @@ class VllmServer:
         max_response_bytes: int = MAX_RESPONSE_BYTES,
         max_retries: int = 3,
         retry_backoff: float = 1.0,
+        max_pool_size: int = 16,
     ) -> None:
         self.url = _validate_server_url(url)
         self.timeout = timeout
@@ -101,24 +87,65 @@ class VllmServer:
         self.max_response_bytes = max_response_bytes
         self.max_retries = max(1, max_retries)
         self.retry_backoff = max(0.0, retry_backoff)
-        handlers: list[urllib.request.BaseHandler] = [
-            urllib.request.HTTPHandler(),
-            urllib.request.HTTPSHandler(context=ssl_context),
-            urllib.request.HTTPErrorProcessor(),
-            urllib.request.HTTPDefaultErrorHandler(),
-            _NoRedirectHandler(),
-        ]
-        self._opener = urllib.request.OpenerDirector()
-        for handler in handlers:
-            self._opener.add_handler(handler)
+        parsed = urlsplit(self.url)
+        self._scheme = parsed.scheme.lower()
+        assert parsed.hostname is not None
+        self._host = parsed.hostname
+        self._port = parsed.port
+        self._base_path = parsed.path.rstrip("/")
+        self._ssl_context = ssl_context
+        self._pool: queue.LifoQueue[http.client.HTTPConnection] = queue.LifoQueue(
+            maxsize=max(1, max_pool_size)
+        )
+
+    def __enter__(self) -> VllmServer:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Close all idle keep-alive HTTP connections held by this client."""
+        while True:
+            try:
+                conn = self._pool.get_nowait()
+            except queue.Empty:
+                return
+            with contextlib.suppress(Exception):
+                conn.close()
+
+    def _new_conn(self, timeout: float) -> http.client.HTTPConnection:
+        if self._scheme == "https":
+            return http.client.HTTPSConnection(
+                self._host, self._port, timeout=timeout, context=self._ssl_context
+            )
+        return http.client.HTTPConnection(self._host, self._port, timeout=timeout)
+
+    def _acquire_conn(self, timeout: float) -> tuple[http.client.HTTPConnection, bool]:
+        try:
+            conn = self._pool.get_nowait()
+        except queue.Empty:
+            return self._new_conn(timeout), False
+        conn.timeout = timeout
+        if conn.sock is not None:
+            with contextlib.suppress(OSError):
+                conn.sock.settimeout(timeout)
+        return conn, True
+
+    def _release_conn(self, conn: http.client.HTTPConnection) -> None:
+        try:
+            self._pool.put_nowait(conn)
+        except queue.Full:
+            with contextlib.suppress(Exception):
+                conn.close()
 
     def _headers(self, extra: Mapping[str, str] | None = None) -> dict[str, str]:
-        headers = dict(extra or {})
+        headers = {"Connection": "keep-alive", **(dict(extra) if extra else {})}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         return headers
 
-    def _read_bounded(self, response: Any) -> bytes:
+    def _read_bounded(self, response: http.client.HTTPResponse) -> bytes:
         data: bytes = response.read(self.max_response_bytes + 1)
         if len(data) > self.max_response_bytes:
             raise ValueError(f"{self.url}: response exceeded {self.max_response_bytes} bytes")
@@ -134,14 +161,70 @@ class VllmServer:
                 pass
         return float(self.retry_backoff * (2**attempt))
 
+    def _send_once(
+        self,
+        method: str,
+        path: str,
+        body: bytes | None,
+        headers: Mapping[str, str],
+        timeout: float,
+    ) -> tuple[int, bytes]:
+        full_path = f"{self._base_path}{path}"
+        full_url = self.url + path
+        for _ in range(2):
+            conn, reused = self._acquire_conn(timeout)
+            try:
+                conn.request(method, full_path, body=body, headers=dict(headers))
+                resp = conn.getresponse()
+                status = int(resp.status)
+                if 300 <= status < 400:
+                    loc = resp.getheader("Location") or ""
+                    resp_headers = resp.headers
+                    conn.close()
+                    raise urllib.error.HTTPError(
+                        full_url, status, f"refused redirect ({status}) to {loc}", resp_headers, None
+                    )
+                raw = self._read_bounded(resp)
+                keep = not resp.will_close and (resp.getheader("Connection") or "").lower() != "close"
+                if keep:
+                    self._release_conn(conn)
+                else:
+                    conn.close()
+                if status >= 400:
+                    raise urllib.error.HTTPError(full_url, status, resp.reason, resp.headers, io.BytesIO(raw))
+                return status, raw
+            except (
+                http.client.RemoteDisconnected,
+                http.client.BadStatusLine,
+                ConnectionResetError,
+                BrokenPipeError,
+            ):
+                with contextlib.suppress(Exception):
+                    conn.close()
+                if reused:
+                    # Pooled keep-alive socket went stale on server side; retry once on a fresh connection.
+                    continue
+                raise
+            except Exception:
+                with contextlib.suppress(Exception):
+                    conn.close()
+                raise
+        raise RuntimeError("unreachable")
+
     def _open_with_retries(
-        self, request: urllib.request.Request, *, timeout: float, retries: int | None = None
+        self,
+        method: str,
+        path: str,
+        body: bytes | None,
+        headers: Mapping[str, str],
+        *,
+        timeout: float,
+        retries: int | None = None,
     ) -> tuple[int, bytes]:
         attempts = max(1, self.max_retries if retries is None else retries)
         for attempt in range(attempts):
             try:
-                with self._opener.open(request, timeout=timeout) as response:
-                    return int(response.status), self._read_bounded(response)
+                return self._send_once(method, path, body, headers, timeout)
             except urllib.error.HTTPError as exc:
                 if exc.code not in _RETRYABLE_STATUS or attempt == attempts - 1:
                     raise
@@ -165,17 +248,17 @@ class VllmServer:
         raise RuntimeError("unreachable")
 
     def _get(self, path: str, *, timeout: float, retries: int | None = None) -> tuple[int, bytes]:
-        request = urllib.request.Request(self.url + path, headers=self._headers(), method="GET")
-        return self._open_with_retries(request, timeout=timeout, retries=retries)
+        return self._open_with_retries("GET", path, None, self._headers(), timeout=timeout, retries=retries)
 
     def _post(self, path: str, body: Mapping[str, Any]) -> Any:
-        request = urllib.request.Request(
-            self.url + path,
-            data=json.dumps(body).encode(),
-            headers=self._headers({"Content-Type": "application/json"}),
-            method="POST",
+        payload = json.dumps(body).encode("utf-8")
+        _, raw = self._open_with_retries(
+            "POST",
+            path,
+            payload,
+            self._headers({"Content-Type": "application/json"}),
+            timeout=self.timeout,
         )
-        _, raw = self._open_with_retries(request, timeout=self.timeout)
         text = raw.decode("utf-8")
         return json.loads(text) if text.strip().startswith(("{", "[")) else text
 
@@ -187,7 +270,7 @@ class VllmServer:
                 status, _ = self._get("/health", timeout=10, retries=1)
                 if status == 200:
                     return
-            except OSError:
+            except (OSError, http.client.HTTPException):
                 pass
             if time.monotonic() > end:
                 raise TimeoutError(f"{self.url}: no answer on /health in {seconds} s")

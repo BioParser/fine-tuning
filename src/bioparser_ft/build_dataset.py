@@ -55,11 +55,12 @@ from .augment import Article, simulate
 from .blocks import (
     DEFAULT_BLOCK_CHARS,
     LabelledBlocks,
+    all_block_glossaries,
     article_head,
-    block_glossary,
-    enrich_head,
+    enrich_heads,
     has_table,
     in_block,
+    index_block,
     label_blocks,
     prune_cells,
     split_blocks,
@@ -82,7 +83,7 @@ from .schema import (
     traits_messages,
 )
 from .tableform import DEFAULT_TABLE_FORM, TABLE_FORMS, table_form_text
-from .tsv import Record, read_ets_tsv
+from .tsv import EtsTable, Record, read_ets_tsv
 
 SPLITS = ("train", "val", "test")
 MIN_VALUES_TO_JUDGE = 5  # distinct labelled numbers needed before value coverage decides
@@ -126,10 +127,13 @@ def _citation_key(records: Sequence[Record]) -> str:
     )
 
 
-def _citation_of(tsv: Path) -> str:
+def _citation_of(tsv: Path, tsv_cache: dict[Path, EtsTable] | None = None) -> str:
     """Return the citation key of a TSV file, or "" if the file cannot be read."""
     try:
-        return _citation_key(read_ets_tsv(tsv).records)
+        parsed = tsv_cache[tsv] if (tsv_cache is not None and tsv in tsv_cache) else read_ets_tsv(tsv)
+        if tsv_cache is not None:
+            tsv_cache[tsv] = parsed
+        return _citation_key(parsed.records)
     except (OSError, ValueError):
         return ""
 
@@ -138,7 +142,12 @@ def _sort_tsvs(paths: list[Path]) -> None:
     paths.sort(key=lambda p: (len(p.stem), p.stem))  # The order of linking.link: "X" before "X part 2"
 
 
-def join_by_citation(pairs: Sequence[Pair], unmatched: Sequence[Path]) -> tuple[list[Path], list[str]]:
+def join_by_citation(
+    pairs: Sequence[Pair],
+    unmatched: Sequence[Path],
+    *,
+    tsv_cache: dict[Path, EtsTable] | None = None,
+) -> tuple[list[Path], list[str]]:
     """Add each unmatched TSV file to the article whose TSV files have the same citation.
 
     The client writes the same citation in all the TSV files of one article, for example
@@ -148,12 +157,12 @@ def join_by_citation(pairs: Sequence[Pair], unmatched: Sequence[Path]) -> tuple[
     owners: dict[str, set[int]] = defaultdict(set)
     for i, pair in enumerate(pairs):
         for tsv in pair.tsv_paths:
-            if citation := _citation_of(tsv):
+            if citation := _citation_of(tsv, tsv_cache):
                 owners[citation].add(i)
     still: list[Path] = []
     notes: list[str] = []
     for tsv in unmatched:
-        citation = _citation_of(tsv)
+        citation = _citation_of(tsv, tsv_cache)
         found = owners.get(citation, set()) if citation else set()
         if len(found) == 1:
             pair = pairs[next(iter(found))]
@@ -203,6 +212,7 @@ class Pairing:
     same_text: list[str]  # Parsed files with the same text as another file (one PDF under two names)
     suggestions: dict[str, str]
     manifest: Path | None  # The manifest that the pairing used
+    tsv_cache: dict[Path, EtsTable] = field(default_factory=dict)
 
 
 def pair_articles(tsv_dir: Path, markdown_dir: Path, manifest: Path | None = None) -> Pairing:
@@ -215,7 +225,8 @@ def pair_articles(tsv_dir: Path, markdown_dir: Path, manifest: Path | None = Non
         default = tsv_dir.parent / "manifest.tsv"
         manifest = default if default.is_file() else None
     linked = link(tsv_dir, markdown_dir, manifest)
-    unmatched, joined = join_by_citation(linked.pairs, linked.unmatched_tsv)
+    tsv_cache: dict[Path, EtsTable] = {}
+    unmatched, joined = join_by_citation(linked.pairs, linked.unmatched_tsv, tsv_cache=tsv_cache)
     used_markdown = {p.markdown.path.name for p in linked.pairs}
     # A suggestion for a parsed file that has its own TSV files is a different article: those files
     # have a different citation, else join_by_citation added the TSV file.
@@ -244,10 +255,16 @@ def pair_articles(tsv_dir: Path, markdown_dir: Path, manifest: Path | None = Non
             same_text.append(f"{pair.markdown.path.name} has the same text as {first.markdown.path.name}")
             continue
         articles.append(SourceArticle(pair, raw, markdown))
-    return Pairing(articles, linked, unmatched, joined, same_text, suggestions, manifest)
+    return Pairing(articles, linked, unmatched, joined, same_text, suggestions, manifest, tsv_cache)
 
 
-def read_article_records(article: SourceArticle, min_coverage: float, warnings: list[str]) -> list[Record]:
+def read_article_records(
+    article: SourceArticle,
+    min_coverage: float,
+    warnings: list[str],
+    *,
+    tsv_cache: dict[Path, EtsTable] | None = None,
+) -> list[Record]:
     """Step 2 of the build: read the TSV files of an article. Add the problems to warnings.
 
     In an article with more TSV files, each file has its own coverage check. For example, one file
@@ -256,11 +273,16 @@ def read_article_records(article: SourceArticle, min_coverage: float, warnings: 
     tables: list[tuple[Path, list[Record]]] = []
     for tsv in article.pair.tsv_paths:
         try:
-            table = read_ets_tsv(tsv)
+            if tsv_cache is not None and tsv in tsv_cache:
+                table = tsv_cache[tsv]
+                recs = [dict(r) for r in table.records]
+            else:
+                table = read_ets_tsv(tsv)
+                recs = table.records
         except ValueError as exc:
             warnings.append(str(exc))
             continue
-        tables.append((tsv, table.records))
+        tables.append((tsv, recs))
         warnings += [f"{tsv.name}: {w}" for w in table.warnings]
     if article.raw_markdown is not None and len(tables) > 1:
         kept_tables = []
@@ -454,7 +476,7 @@ def build(
             article.error,
         )
         warnings: list[str] = []
-        records = read_article_records(article, min_coverage, warnings)
+        records = read_article_records(article, min_coverage, warnings, tsv_cache=pairing.tsv_cache)
 
         example_id = pair.markdown.key
         if raw_markdown is None:
@@ -582,12 +604,15 @@ def build(
                 kept_rows: list[dict[str, str]] = []
                 kept_blocks: list[int] = []
                 seen_block_rows: set[tuple[int, tuple[str, ...]]] = set()
+                part_indices = [index_block(b, part_head) for b in part_blocks]
                 for orig, b in zip(records, block_of_row, strict=True):
-                    if not keep_unsupported_rows and not in_block(orig, part_blocks[b], part_head):
+                    if not keep_unsupported_rows and not in_block(
+                        orig, part_blocks[b], part_head, _index=part_indices[b]
+                    ):
                         labelled.not_in_block += 1
                         continue
                     if not keep_all_cells:
-                        rec, removed = prune_cells(orig, part_blocks[b], part_head)
+                        rec, removed = prune_cells(orig, part_blocks[b], part_head, _index=part_indices[b])
                         labelled.cells_removed.update(removed)
                         if any(orig.get(c) for c in SUPPORT_COLUMNS) and not any(
                             rec.get(c) for c in SUPPORT_COLUMNS
@@ -681,17 +706,21 @@ def build(
             train_articles.append(Article(example_id, markdown, tuple(records_before_blocks), labelled))
         # The text is cleaned one time, as at inference (schema.article_messages). A second clean can
         # give a different text: for example, NFC runs before the code removes zero-width characters.
+        block_heads = enrich_heads(blocks, head, doc_header=doc_header)
+        block_gloss = (
+            all_block_glossaries(blocks, head) if glossary and len(blocks) > 1 else [""] * len(blocks)
+        )
         for part, (block, block_rows) in enumerate(zip(blocks, rows_of_block, strict=True), start=1):
             if (split != "test" or not keep_test_table_blocks) and not block_rows and has_table(block):
                 continue  # Possibly a table that the curator did not label. Test split matches production 1:1.
             block_id = example_id if len(blocks) == 1 else f"{example_id}#{part}"
-            block_head = enrich_head(blocks, part - 1, head, doc_header=doc_header)
+            block_head = block_heads[part - 1]
             where: dict[str, Any] = {
                 "block": block,
                 "part": part,
                 "parts": len(blocks),
                 "head": block_head,
-                "glossary": block_glossary(blocks, part - 1, head) if glossary and len(blocks) > 1 else "",
+                "glossary": block_gloss[part - 1],
             }
             glossary_chars.append(len(where["glossary"]))
             if two_step:

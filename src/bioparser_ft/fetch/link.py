@@ -24,7 +24,7 @@ import logging
 import re
 import shutil
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Self
 
@@ -46,12 +46,30 @@ CONFIDENT_REPORT_LEVELS = ("high", "medium", "given")
 
 @dataclass
 class Target:
-    """A paper, with the information that the comparison uses."""
+    """A paper, with the information that the comparison uses (pre-tokenized once per target)."""
 
     paper: Paper
     doi: str | None
     titles: list[str]
     has_pdf: bool
+    _doi_lower: str = field(default="", init=False, repr=False, compare=False)
+    _title_tokens: tuple[frozenset[str], ...] = field(default=(), init=False, repr=False, compare=False)
+    _title_leads: tuple[str, ...] = field(default=(), init=False, repr=False, compare=False)
+    _first_author_padded: str = field(default="", init=False, repr=False, compare=False)
+    _year_padded: str = field(default="", init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self._doi_lower = self.doi.lower() if self.doi else ""
+        self._title_tokens = tuple(frozenset(tokens(t)) for t in self.titles)
+        leads: list[str] = []
+        for t in self.titles:
+            lead = _words(t).split()[:TITLE_LEAD_WORDS]
+            if len(lead) >= MIN_TITLE_WORDS:
+                leads.append(f" {' '.join(lead)} ")
+        self._title_leads = tuple(leads)
+        first = _words(self.paper.first_author)
+        self._first_author_padded = f" {first} " if first else ""
+        self._year_padded = f" {self.paper.year} " if self.paper.year is not None else ""
 
 
 @dataclass(frozen=True)
@@ -112,6 +130,8 @@ class Decision:
     reason: str = ""
     pages: int = 0
     forced: bool = False
+    n_bytes: int = 0
+    sha256: str = ""
 
 
 # ------------------------------------------------------------------------ comparison
@@ -186,21 +206,19 @@ def _title_on_first_page(title: str, doc: FileText) -> bool:
 
 
 def evidence(target: Target, doc: FileText) -> Evidence:
-    """Compare one file with one paper."""
+    """Compare one file with one paper using precomputed target tokens."""
     doi_in_text = doi_in_name = False
     if target.doi:
-        doi_in_text = target.doi.lower() in doc.compact
+        doi_in_text = target._doi_lower in doc.compact
         doi_in_name = doi_in_file_name(target.doi, doc.name)
     title, title_words = 0.0, 0
-    for t in target.titles:
-        title_tokens = tokens(t)
+    for title_tokens in target._title_tokens:
         n = len(title_tokens)
         if n and (r := sum(w in doc.words for w in title_tokens) / n, n) > (title, title_words):
             title, title_words = r, n
-    first_page = any(_title_on_first_page(t, doc) for t in target.titles)
-    first = _words(target.paper.first_author)
-    author = bool(first) and f" {first} " in doc.padded
-    year = target.paper.year is not None and f" {target.paper.year} " in doc.padded
+    first_page = any(lead in doc.first_page for lead in target._title_leads)
+    author = bool(target._first_author_padded) and target._first_author_padded in doc.padded
+    year = bool(target._year_padded) and target._year_padded in doc.padded
     return Evidence(doi_in_text, doi_in_name, title, title_words, author, year, first_page)
 
 
@@ -250,7 +268,15 @@ def decide(path: Path, targets: Sequence[Target]) -> Decision:
         )
     if target.has_pdf:
         return Decision(path, "duplicate", target, best, f"pdfs/{target.paper.pdf_name} exists", pages)
-    return Decision(path, "move", target, best, pages=pages)
+    return Decision(
+        path,
+        "move",
+        target,
+        best,
+        pages=pages,
+        n_bytes=len(data),
+        sha256=hashlib.sha256(data).hexdigest(),
+    )
 
 
 def _one_file_per_paper(decisions: list[Decision]) -> None:
@@ -357,7 +383,7 @@ def _apply(decisions: Sequence[Decision], pdf_dir: Path, report: Path) -> int:
             continue
         shutil.move(str(d.path), dest)
         moved += 1
-        size, digest = _file_size_and_sha256(dest)
+        size, digest = (d.n_bytes, d.sha256) if (d.n_bytes and d.sha256) else _file_size_and_sha256(dest)
         row = rows.setdefault(
             paper.key,
             {"key": paper.key, "tsv_files": " | ".join(paper.tsv_files), "citation": paper.citation},

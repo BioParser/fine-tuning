@@ -84,6 +84,17 @@ def skip_tokens(tok: Any) -> frozenset[int]:
     return frozenset(ids)
 
 
+def build_skip_mask(vocab_size: int, skip: frozenset[int], device: Any) -> Any:
+    """Return a 1D bool tensor [vocab_size] on `device` that is True for skip token IDs."""
+    import torch
+
+    mask = torch.zeros(max(1, vocab_size), dtype=torch.bool)
+    valid_ids = [tid for tid in skip if 0 <= tid < mask.shape[0]]
+    if valid_ids:
+        mask[valid_ids] = True
+    return mask.to(device)
+
+
 @dataclass
 class DecisionState:
     weight: float
@@ -93,14 +104,60 @@ class DecisionState:
     correct: int = 0
     count: int = 0
     handles: list[Any] = field(default_factory=list)
+    _acc_total: Any = None  # GPU scalar accumulator (synced to CPU only on log)
+    _acc_correct: Any = None
+    _acc_count: Any = None
+
+    def flush(self) -> None:
+        """Materialize any deferred device-tensor accumulators onto CPU scalars."""
+        if self._acc_count is not None:
+            self.total += float(self._acc_total.item())
+            self.correct += int(self._acc_correct.item())
+            self.count += int(self._acc_count.item())
+            self._acc_total = None
+            self._acc_correct = None
+            self._acc_count = None
 
     def close(self) -> None:
         """Remove all registered forward hooks and release any retained hidden-state tensor."""
         self.hidden = None
+        self._acc_total = None
+        self._acc_correct = None
+        self._acc_count = None
         while self.handles:
             handle = self.handles.pop()
             if hasattr(handle, "remove"):
                 handle.remove()
+
+
+def _decision_term_tensors(
+    hidden: Any,
+    head_weight: Any,
+    input_ids: Any,
+    labels: Any,
+    skip_mask: Any,
+) -> tuple[Any, Any, Any]:
+    """Zero-sync GPU decision cross-entropy returning scalar tensors (ce_sum, active_count, correct_count)."""
+    import torch
+    import torch.nn.functional as F
+
+    vocab_size = int(skip_mask.shape[0])
+    valid = labels != IGNORE
+    safe_labels = labels.clamp(min=0, max=vocab_size - 1)
+    is_answer = valid & (~skip_mask[safe_labels])
+    has_answer = is_answer.any(dim=1)
+    first_pos = is_answer.to(torch.int64).argmax(dim=1)
+    active = has_answer & (first_pos > 0)
+
+    row_idx = torch.arange(labels.shape[0], device=hidden.device)
+    prev_pos = (first_pos - 1).clamp(min=0)
+    logits = (hidden[row_idx, prev_pos] @ head_weight.T).float()
+    targets = input_ids[row_idx, first_pos].clamp(min=0, max=head_weight.shape[0] - 1)
+    per_ex_ce = F.cross_entropy(logits, targets, reduction="none")
+    ce_sum = torch.where(active, per_ex_ce, torch.zeros_like(per_ex_ce)).sum()
+    active_count = active.sum()
+    correct_count = ((logits.argmax(dim=-1) == targets) & active).sum()
+    return ce_sum, active_count, correct_count
 
 
 def decision_term(
@@ -109,27 +166,21 @@ def decision_term(
     input_ids: Any,
     labels: Any,
     skip: frozenset[int],
+    *,
+    skip_mask: Any = None,
 ) -> tuple[Any, int, int] | None:
     """The sum of the decision cross-entropies of the sequences of a batch, the number of sequences
     with a decision token, and the number with the right top token. None if no sequence has one."""
-    import torch
-    import torch.nn.functional as F
-
-    rows, cols = [], []
-    for b in range(labels.shape[0]):
-        p = answer_start(labels[b].tolist(), skip)
-        if p is not None and p > 0:
-            rows.append(b)
-            cols.append(p)
-    if not rows:
+    vocab_size = max(int(head_weight.shape[0]), (max(skip) + 1) if skip else 1)
+    if skip_mask is None:
+        skip_mask = build_skip_mask(vocab_size, skip, labels.device)
+    ce, active_count, correct_count = _decision_term_tensors(
+        hidden, head_weight, input_ids, labels, skip_mask
+    )
+    n = int(active_count.item())
+    if n == 0:
         return None
-    r = torch.tensor(rows, device=hidden.device)
-    c = torch.tensor(cols, device=hidden.device)
-    logits = (hidden[r, c - 1] @ head_weight.T).float()  # The hidden state at i gives the token i + 1
-    targets = input_ids[r, c]
-    ce = F.cross_entropy(logits, targets, reduction="sum")
-    correct = int((logits.argmax(-1) == targets).sum())
-    return ce, len(rows), correct
+    return ce, n, int(correct_count.item())
 
 
 def _decoder_and_head(model: Any) -> tuple[Any, Any]:
@@ -154,6 +205,7 @@ def add_decision_loss(trainer: Any, tok: Any, weight: float) -> DecisionState:
     state.handles.append(decoder.register_forward_hook(keep))
     original: Callable[..., Any] = trainer.compute_loss
     args = trainer.args
+    skip_masks: dict[Any, Any] = {}
 
     def compute_loss(
         model: Any, inputs: dict[str, Any], return_outputs: bool = False, num_items_in_batch: Any = None
@@ -169,13 +221,24 @@ def add_decision_loss(trainer: Any, tok: Any, weight: float) -> DecisionState:
             state.hidden = None
         if not model.training or hidden is None or input_ids is None or labels is None:
             return result
-        term = decision_term(hidden, head.weight, input_ids, labels, state.skip)
-        if term is None:
-            return result
-        ce, n, correct = term
-        state.total += float(ce.detach())
-        state.count += n
-        state.correct += correct
+        dev = labels.device
+        mask = skip_masks.get(dev)
+        if mask is None:
+            vocab_size = max(int(head.weight.shape[0]), (max(state.skip) + 1) if state.skip else 1)
+            mask = build_skip_mask(vocab_size, state.skip, dev)
+            skip_masks[dev] = mask
+        ce, n_t, correct_t = _decision_term_tensors(hidden, head.weight, input_ids, labels, mask)
+        ce_det = ce.detach()
+        n_det = n_t.detach()
+        corr_det = correct_t.detach()
+        if state._acc_count is None:
+            state._acc_total = ce_det.clone()
+            state._acc_correct = corr_det.clone()
+            state._acc_count = n_det.clone()
+        else:
+            state._acc_total = state._acc_total + ce_det
+            state._acc_correct = state._acc_correct + corr_det
+            state._acc_count = state._acc_count + n_det
         # The mean over the examples of the optimizer step. With num_items_in_batch, the loss of a
         # micro-batch is already a part of the mean of the step; without it, the trainer divides the
         # loss of each micro-batch by the accumulation steps.
@@ -198,6 +261,7 @@ def add_decision_loss(trainer: Any, tok: Any, weight: float) -> DecisionState:
     original_log: Callable[..., Any] = trainer.log
 
     def log(logs: dict[str, float], *a: Any, **kw: Any) -> Any:
+        state.flush()
         if state.count and "loss" in logs:
             logs["decision_loss"] = round(state.total / state.count, 4)
             logs["decision_accuracy"] = round(state.correct / state.count, 3)
@@ -323,7 +387,11 @@ class DecisionProcessor:
 
 
 def first_token_p_no(model: Any, processor: Any, messages: Sequence[dict[str, str]]) -> float:
-    """P("no") of the first answer token of a chat (the prompt of chat.render_prompt)."""
+    """P("no") of the first answer token of a chat (the prompt of chat.render_prompt).
+
+    Uses a single forward pass (`model(**enc, use_cache=False)`) to read next-token logits directly
+    instead of invoking the full `model.generate` loop.
+    """
     import torch
 
     from .chat import render_prompt, text_tokenizer
@@ -332,16 +400,23 @@ def first_token_p_no(model: Any, processor: Any, messages: Sequence[dict[str, st
     enc = tok(render_prompt(processor, messages), return_tensors="pt", add_special_tokens=False).to(
         model.device
     )
+    no_id = no_token_id(tok)
     with torch.inference_mode():
-        out = model.generate(
-            **enc,
-            max_new_tokens=1,
-            do_sample=False,
-            output_scores=True,
-            return_dict_in_generate=True,
-            pad_token_id=tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id,
-        )
-    return float(torch.softmax(out.scores[0][0].float(), dim=-1)[no_token_id(tok)])
+        out = model(**enc, use_cache=False)
+        logits = getattr(out, "logits", None)
+        if logits is not None:
+            last_logits = logits[0, -1].float()
+        else:
+            gen = model.generate(
+                **enc,
+                max_new_tokens=1,
+                do_sample=False,
+                output_scores=True,
+                return_dict_in_generate=True,
+                pad_token_id=tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id,
+            )
+            last_logits = gen.scores[0][0].float()
+    return float(torch.softmax(last_logits, dim=-1)[no_id])
 
 
 def calibrate_main(argv: Sequence[str] | None = None) -> None:

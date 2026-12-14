@@ -124,8 +124,21 @@ def _labels(texts: Iterable[str]) -> list[str]:
     return labels
 
 
+def _row_has_value(table: Table) -> list[bool]:
+    cached: list[bool] | None = table._cache.get("row_has_value")
+    if cached is None:
+        cached = [any(_is_value(c.text) for c in row) for row in table.grid]
+        table._cache["row_has_value"] = cached
+    return cached
+
+
 def _first_value_row(table: Table) -> int:
-    return next((r for r, row in enumerate(table.grid) if any(_is_value(c.text) for c in row)), table.n_rows)
+    cached: int | None = table._cache.get("first_value_row")
+    if cached is None:
+        row_has = _row_has_value(table)
+        cached = next((r for r, has in enumerate(row_has) if has), table.n_rows)
+        table._cache["first_value_row"] = cached
+    return cached
 
 
 def cell_lines(table: Table, row: int, col: int) -> tuple[list[str], list[str]]:
@@ -134,14 +147,24 @@ def cell_lines(table: Table, row: int, col: int) -> tuple[list[str], list[str]]:
     The column: the header (the rows over the first row with a value), then the label rows between
     the cell and the value rows over it (a trait in a row over its values). The row: the cells to the
     left of the cell, up to the first value."""
-    top = _first_value_row(table)
-    header = [table.text_at(r, col) for r in range(min(top, row))]
-    section: list[str] = []
-    for r in range(row - 1, top - 1, -1):
-        if any(_is_value(c.text) for c in table.grid[r]):
-            break
-        section.append(table.text_at(r, col))
-    return _labels([*header, *reversed(section)]), _labels(table.text_at(row, c) for c in range(col))
+    cache: dict[tuple[int, int], tuple[tuple[str, ...], tuple[str, ...]]] = table._cache.setdefault(
+        "cell_lines", {}
+    )
+    key = (row, col)
+    if key not in cache:
+        top = _first_value_row(table)
+        row_has = _row_has_value(table)
+        header = [table.text_at(r, col) for r in range(min(top, row))]
+        section: list[str] = []
+        for r in range(row - 1, top - 1, -1):
+            if row_has[r]:
+                break
+            section.append(table.text_at(r, col))
+        col_labels = tuple(_labels([*header, *reversed(section)]))
+        row_labels = tuple(_labels(table.text_at(row, c) for c in range(col)))
+        cache[key] = (col_labels, row_labels)
+    col_t, row_t = cache[key]
+    return list(col_t), list(row_t)
 
 
 def value_cells(
@@ -150,7 +173,16 @@ def value_cells(
     """The cells of the evidence that have a number of the values of the record, not only its n (the
     evidence of a value can also have the cell of its n). Else the first cell."""
     wanted = row_numbers(record)
-    found = [(r, c) for r, c in cells if numbers_in(table.text_at(r, c), min_value=0) & wanted]
+    num_cache: dict[tuple[int, int], set[str]] = table._cache.setdefault("cell_numbers", {})
+    found: list[tuple[int, int]] = []
+    for r, c in cells:
+        rc = (r, c)
+        nums = num_cache.get(rc)
+        if nums is None:
+            nums = numbers_in(table.text_at(r, c), min_value=0)
+            num_cache[rc] = nums
+        if nums & wanted:
+            found.append(rc)
     return found or list(cells[:1])
 
 

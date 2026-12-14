@@ -82,6 +82,7 @@ def name_words(name: str) -> list[str]:
     return out
 
 
+@lru_cache(maxsize=4096)
 def name_pattern(name: str, *, subspecies: bool = False) -> re.Pattern[str] | None:
     """The regex of the forms of a taxon name in the article: its genus in full or abbreviated, an
     optional subgenus, "cf." or "aff.", then its epithets. With subspecies, a form can add one more
@@ -235,8 +236,9 @@ class _TableCells:
         self.table = table
         self.genera = genera
         self._labels: dict[tuple[int, int], list[str]] = {}
+        self._names: dict[tuple[int, int], list[str]] = {}
         self._keys: dict[tuple[int, int], set[tuple[str, tuple[str, ...]]]] = {}
-        self._numbers: dict[tuple[int, int], set[str]] = {}
+        self._numbers: dict[tuple[int, int], set[str]] = table._cache.setdefault("cell_numbers", {})
         self.texts = [table.caption, *(cell.text for cell in table.cells())]  # All the text of the table
 
     def labels(self, r: int, c: int) -> list[str]:
@@ -246,7 +248,9 @@ class _TableCells:
         return self._labels[(r, c)]
 
     def names(self, r: int, c: int) -> list[str]:
-        return label_taxa(self.labels(r, c), self.genera)
+        if (r, c) not in self._names:
+            self._names[(r, c)] = label_taxa(self.labels(r, c), self.genera)
+        return self._names[(r, c)]
 
     def keys(self, r: int, c: int) -> set[tuple[str, tuple[str, ...]]]:
         if (r, c) not in self._keys:

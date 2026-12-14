@@ -152,7 +152,11 @@ def main() -> None:
             threshold = float(args.decision_threshold)
             print(f"{args.adapter}: using explicit decision threshold {threshold:.4f}", flush=True)
         base_key = extract_cache_key(
-            args.adapter, threshold, max_new_tokens=args.max_new_tokens, max_seq_length=args.max_seq_length
+            args.adapter,
+            threshold,
+            max_new_tokens=args.max_new_tokens,
+            max_seq_length=args.max_seq_length,
+            cache_dir=args.cache_dir,
         )
         seed_basis = f"{args.adapter.resolve().parent.name}:{base_key.get('weights_sha256', str(args.adapter.resolve()))}"
         sample_seed = (
@@ -173,17 +177,7 @@ def main() -> None:
             if args.samples > 0
             else None
         )
-        key = (
-            extract_cache_key(
-                args.adapter,
-                threshold,
-                max_new_tokens=args.max_new_tokens,
-                max_seq_length=args.max_seq_length,
-                extra=decoding_extra,
-            )
-            if decoding_extra is not None
-            else base_key
-        )
+        key = {**base_key, **decoding_extra} if decoding_extra is not None else base_key
 
         def block_output(messages: list[dict[str, str]]) -> list[Any]:
             """[text, complete, raw_texts, raw_completes] of one block for bioparser-extract."""

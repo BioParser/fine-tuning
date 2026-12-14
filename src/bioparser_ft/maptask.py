@@ -17,7 +17,6 @@ import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from functools import lru_cache
 from typing import Any
 
 from .abbreviations import definitions, is_abbreviation
@@ -131,17 +130,20 @@ EXAMPLES: tuple[tuple[str, dict[str, Any]], ...] = (
 )
 
 
-@lru_cache(maxsize=4)
-def _body_definitions(body: str) -> dict[str, tuple[str, ...]]:
-    """definitions of the body text of an article: the same for all the tables of the article."""
-    return {abbreviation: tuple(found) for abbreviation, found in definitions(body).items()}
+def _body_definitions(doc: Document) -> dict[str, tuple[str, ...]]:
+    """Definitions of the body text of an article, cached on the Document (no global memory leak)."""
+    cached: dict[str, tuple[str, ...]] | None = doc._cache.get("body_definitions")
+    if cached is None:
+        body = "\n".join(b.text for b in doc.body() if b.type in ("text", "page_footnote"))
+        cached = {abbreviation: tuple(found) for abbreviation, found in definitions(body).items()}
+        doc._cache["body_definitions"] = cached
+    return cached
 
 
 def table_definitions(doc: Document, table: Table, max_chars: int = MAX_DEFINITION_CHARS) -> str:
     """The sentences of the article that define the abbreviations of the table ("FA = forearm length")."""
-    body = "\n".join(b.text for b in doc.body() if b.type in ("text", "page_footnote"))
     # definitions splits the text at each line break, so the body and the caption can go separately
-    found = {abbreviation: list(s) for abbreviation, s in _body_definitions(body).items()}
+    found = {abbreviation: list(s) for abbreviation, s in _body_definitions(doc).items()}
     for abbreviation, sentences in definitions("\n".join([table.caption, *table.footnotes])).items():
         found.setdefault(abbreviation, []).extend(sentences)
     tokens = {tok for cell in table.cells() for tok in re.findall(r"[A-Za-z][A-Za-z0-9]*", cell.text)}

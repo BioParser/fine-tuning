@@ -585,20 +585,28 @@ def article_blocks(
     HTML tables of each block for the model (tableform.table_form_text; the setting of the training).
     doc_header: enrich non-first blocks' head with compact cross-block context (blocks.enrich_head).
     """
-    from .blocks import DEFAULT_BLOCK_CHARS, article_head, block_glossary, enrich_head, split_blocks
+    from .blocks import (
+        DEFAULT_BLOCK_CHARS,
+        all_block_glossaries,
+        article_head,
+        enrich_heads,
+        split_blocks,
+    )
     from .markdown import clean_markdown
     from .tableform import table_form_text
 
     text = clean_markdown(markdown)
     blocks = split_blocks(text, block_chars or DEFAULT_BLOCK_CHARS) or [""]
     head = article_head(text) if len(blocks) > 1 else ""
+    heads = enrich_heads(blocks, head, doc_header=doc_header)
+    glossaries = all_block_glossaries(blocks, head) if glossary and len(blocks) > 1 else [""] * len(blocks)
     return [
         {
             "block": table_form_text(b, table_form),
             "part": i,
             "parts": len(blocks),
-            "head": enrich_head(blocks, i - 1, head, doc_header=doc_header),
-            "glossary": block_glossary(blocks, i - 1, head) if glossary and len(blocks) > 1 else "",
+            "head": heads[i - 1],
+            "glossary": glossaries[i - 1],
         }
         for i, b in enumerate(blocks, start=1)
     ]

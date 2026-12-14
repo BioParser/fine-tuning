@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 from collections import Counter, defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .coverage import Coverage, label_coverage
@@ -29,7 +29,7 @@ from .markdown import clean_markdown
 from .schema import (
     MODEL_COLUMNS,
 )
-from .tsv import Record, read_ets_tsv
+from .tsv import EtsTable, Record, read_ets_tsv
 
 MIN_VALUES_TO_JUDGE = 5  # distinct labelled numbers needed before value coverage decides
 
@@ -38,10 +38,13 @@ def _citation_key(records: Sequence[Record]) -> str:
     return " ".join(records[0]["references"].split()).casefold() if records else ""
 
 
-def _citation_of(tsv: Path) -> str:
+def _citation_of(tsv: Path, tsv_cache: dict[Path, EtsTable] | None = None) -> str:
     """Return the citation key of a TSV file, or "" if the file cannot be read."""
     try:
-        return _citation_key(read_ets_tsv(tsv).records)
+        parsed = tsv_cache[tsv] if (tsv_cache is not None and tsv in tsv_cache) else read_ets_tsv(tsv)
+        if tsv_cache is not None:
+            tsv_cache[tsv] = parsed
+        return _citation_key(parsed.records)
     except (OSError, ValueError):
         return ""
 
@@ -50,7 +53,12 @@ def _sort_tsvs(paths: list[Path]) -> None:
     paths.sort(key=lambda p: (len(p.stem), p.stem))  # The order of linking.link: "X" before "X part 2"
 
 
-def join_by_citation(pairs: Sequence[Pair], unmatched: Sequence[Path]) -> None:
+def join_by_citation(
+    pairs: Sequence[Pair],
+    unmatched: Sequence[Path],
+    *,
+    tsv_cache: dict[Path, EtsTable] | None = None,
+) -> None:
     """Add each unmatched TSV file to the article whose TSV files have the same citation.
 
     The client writes the same citation in all the TSV files of one article. An example is
@@ -60,10 +68,10 @@ def join_by_citation(pairs: Sequence[Pair], unmatched: Sequence[Path]) -> None:
     owners: dict[str, set[int]] = defaultdict(set)
     for i, pair in enumerate(pairs):
         for tsv in pair.tsv_paths:
-            if citation := _citation_of(tsv):
+            if citation := _citation_of(tsv, tsv_cache):
                 owners[citation].add(i)
     for tsv in unmatched:
-        citation = _citation_of(tsv)
+        citation = _citation_of(tsv, tsv_cache)
         found = owners.get(citation, set()) if citation else set()
         if len(found) == 1:
             pair = pairs[next(iter(found))]
@@ -90,6 +98,7 @@ class SourceArticle:
     pair: Pair
     raw_markdown: str | None  # None if the parsed file cannot be read
     markdown: str  # The clean text (markdown.clean_markdown), "" if the file cannot be read
+    _tsv_cache: dict[Path, EtsTable] = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def id(self) -> str:
@@ -106,7 +115,8 @@ def pair_articles(tsv_dir: Path, markdown_dir: Path, manifest: Path | None = Non
         default = tsv_dir.parent / "manifest.tsv"
         manifest = default if default.is_file() else None
     linked = link(tsv_dir, markdown_dir, manifest)
-    join_by_citation(linked.pairs, linked.unmatched_tsv)
+    tsv_cache: dict[Path, EtsTable] = {}
+    join_by_citation(linked.pairs, linked.unmatched_tsv, tsv_cache=tsv_cache)
 
     # Read the parsed files. Two files with the same text are one PDF under two names: one article.
     articles: list[SourceArticle] = []
@@ -116,7 +126,7 @@ def pair_articles(tsv_dir: Path, markdown_dir: Path, manifest: Path | None = Non
         try:
             raw = pair.markdown.read_text()
         except (OSError, ValueError):
-            articles.append(SourceArticle(pair, None, ""))
+            articles.append(SourceArticle(pair, None, "", tsv_cache))
             continue
         markdown = clean_markdown(raw)  # Clean one time: the model input, the coverage check and the report
         first = first_with_text.setdefault(hashlib.sha256(markdown.encode()).hexdigest(), pair)
@@ -124,7 +134,7 @@ def pair_articles(tsv_dir: Path, markdown_dir: Path, manifest: Path | None = Non
             first.tsv_paths.extend(pair.tsv_paths)
             _sort_tsvs(first.tsv_paths)
             continue
-        articles.append(SourceArticle(pair, raw, markdown))
+        articles.append(SourceArticle(pair, raw, markdown, tsv_cache))
     return articles
 
 
@@ -137,10 +147,13 @@ def read_article_records(article: SourceArticle, min_coverage: float) -> list[Re
     tables: list[tuple[Path, list[Record]]] = []
     for tsv in article.pair.tsv_paths:
         try:
-            table = read_ets_tsv(tsv)
+            if tsv in article._tsv_cache:
+                recs = [dict(r) for r in article._tsv_cache[tsv].records]
+            else:
+                recs = read_ets_tsv(tsv).records
         except ValueError:
             continue
-        tables.append((tsv, table.records))
+        tables.append((tsv, recs))
     if article.raw_markdown is not None and len(tables) > 1:
         kept_tables = []
         for tsv, recs in tables:
