@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import re
 
-_ABBR = r"[A-Za-z][A-Za-z0-9]{0,11}"
+ABBR = r"[A-Za-z][A-Za-z0-9]{0,11}"
+_ABBR = ABBR
 _PAREN_DEFINITION = re.compile(rf"\(\s*({_ABBR})\s*\)")  # "condylobasal length (CBL)"
 # "CBL - condylobasal length", "CBL: ...", "CBL = ...": at the start of a sentence, a line or a list item
 _LIST_DEFINITION = re.compile(rf"(?:^|[;\n]|\.\s)\s*({_ABBR})\s*(?:=|:|–|—| - |-)\s*[A-Za-z]", re.MULTILINE)

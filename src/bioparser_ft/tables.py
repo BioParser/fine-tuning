@@ -319,9 +319,6 @@ class CellRecord:
 @dataclass
 class Expansion:
     records: list[CellRecord] = field(default_factory=list)
-    empty_cells: int = 0
-    outside: int = 0  # Trait cells that are outside the table for a group
-    failed: list[tuple[int, int, str, str]] = field(default_factory=list)  # row, column, text, template
 
 
 def _check_fields(fields: Any, where: str) -> dict[str, str]:
@@ -658,12 +655,10 @@ def expand(mapping: TableMapping, table: Table, *, verbatim: bool = False) -> Ex
             for index, cell_template, offset in positions:
                 r, c = _position(mapping, index, group.index + offset)
                 if r >= table.n_rows or c >= table.n_cols:
-                    out.outside += 1  # A sub-column of the last group that the table does not have
                     continue
                 cell = table.grid[r][c]
                 origin = (cell.row, cell.col)
                 if is_empty_cell(cell.text):
-                    out.empty_cells += 1
                     continue
                 # The template of the cell of the trait, else of the group, else of the table
                 template = cell_template or group.template or mapping.template
@@ -671,7 +666,6 @@ def expand(mapping: TableMapping, table: Table, *, verbatim: bool = False) -> Ex
                     continue  # The same cell and template for one trait: one record
                 values = parse_cell(cell.text, template)
                 if values is None:
-                    out.failed.append((r, c, cell.text, template))
                     continue
                 for key, value in values.items():
                     slots.setdefault(key, value)

@@ -150,8 +150,7 @@ def gabbii_mapping(**extra: Any) -> dict[str, Any]:
 
 def test_expand_taxa_in_columns() -> None:
     x = expand(mapping_from_json(gabbii_mapping()), TAXA_IN_COLUMNS)
-    assert x.empty_cells == 1  # "—"
-    assert x.failed == [(3, 2, "1076 ± 71.6(915 - 1200)", "{mean} ± {sd}")]
+    assert len(x.records) == 4  # "—" empty and unparsed range cell skipped
     first = x.records[0]
     assert (first.table, first.page, first.cells, first.text) == ("T1", 3, ((1, 1),), "873 ± 54.8(785 - 970)")
     assert first.record == {
@@ -214,7 +213,7 @@ def test_expand_taxa_in_rows_with_fields_from_cells() -> None:
     ]
     assert x.records[0].record["sex"] == "Male" and x.records[0].record["associatedReferences"] == "Doe 2001"
     assert "statisticalMethod" not in x.records[0].record
-    assert x.empty_cells == 1  # NA
+    assert len(x.records) == 3  # NA skipped
 
 
 def test_expand_a_trait_with_more_cells() -> None:
@@ -268,7 +267,7 @@ def test_sub_columns_of_a_group() -> None:
         check_mapping(mapping_from_json({**mapping, "groups": [{"index": 5}]}), table)
     # A group near the end of the table: its sub-columns outside the table give no value
     x = expand(mapping_from_json({**mapping, "groups": [{"index": 1}, {"index": 5}]}), table)
-    assert x.outside == 1 and len(x.records) == 2  # Column 7 is outside the table
+    assert len(x.records) == 2  # Column 7 is outside the table
 
 
 def test_a_group_with_its_own_template() -> None:
@@ -291,7 +290,7 @@ def test_a_group_with_its_own_template() -> None:
         and mapping_to_json(m)["groups"][1]["template"] == "{min}-{max}"
     )
     x = expand(m, table)
-    assert not x.failed
+    assert len(x.records) == 4
     got = [
         (
             r.record.get("verbatimTraitValue"),
@@ -334,7 +333,6 @@ def test_specimens_in_the_positions_of_one_cell() -> None:
         ("FA", "Female", "38.49"),
         ("ZYW", "Female", "8.22"),
     ]
-    assert x.failed == [(2, 1, "8.13 / - / 8.22", "{_} / {mean} / {_}")]  # The dash is no value
 
 
 def test_a_group_with_extra_cells() -> None:
@@ -361,7 +359,7 @@ def test_a_group_with_extra_cells() -> None:
     assert mapping_from_json(mapping_to_json(m)) == m
     x = expand(m, table)
     gorfol = x.records[1]
-    assert gorfol.cells == ((1, 2), (1, 3)) and not x.failed
+    assert gorfol.cells == ((1, 2), (1, 3))
     assert {
         k: gorfol.record[k]
         for k in (

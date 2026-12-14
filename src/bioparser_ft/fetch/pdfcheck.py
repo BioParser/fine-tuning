@@ -25,10 +25,6 @@ class PdfCheck:
     doi_found: bool = False
     reason: str = ""
 
-    @property
-    def usable(self) -> bool:
-        return self.is_pdf and self.pages > 0
-
 
 def check_pdf(data: bytes, title: str, doi: str | None, *, min_bytes: int = MIN_PDF_BYTES) -> PdfCheck:
     """Examine a downloaded file and return a PdfCheck.

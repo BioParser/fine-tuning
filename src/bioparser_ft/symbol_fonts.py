@@ -157,22 +157,6 @@ ADVENT_GLYPHS: dict[tuple[str, str], str | None] = {
     ("AdvSPSASORT", "C223"): "\u00b8",  # "Karatas¸" -> "Karataş"; the PR: None
 }
 
-# Small Advent fonts that hold text: they keep their characters (rule 3)
-TEXT_FONTS = frozenset(
-    {
-        "AdvP4041BD",
-        "AdvP497E2",
-        "AdvP497E3",
-        "AdvTimes",
-        "AdvPSHN-MI",
-        "AdvOT45bf69de.BI",
-        "AdvTT3978f921.BI",
-        "AdvOTd72d62f3.BI",
-        "AdvP403A40",
-        "AdvP41461E",
-    }
-)
-
 # Advent fonts that hold only symbols: a glyph that is not in the table gets U+FFFD (rule 3)
 SYMBOL_FONTS = frozenset(
     {
@@ -294,8 +278,6 @@ def decide(base: str, glyph: str, claimed: str | None) -> str | None:
         return DROP if drawn is None else drawn
     if claimed is None:
         return REPLACEMENT
-    if base in TEXT_FONTS:
-        return None
     if base in SYMBOL_FONTS:
         return REPLACEMENT
     return None

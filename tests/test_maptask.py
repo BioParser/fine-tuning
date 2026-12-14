@@ -57,7 +57,6 @@ def test_each_example_is_a_mapping_of_its_table(user: str, answer: dict[str, Any
     mapping, error = read_mapping(answer, table)
     assert error == "" and mapping is not None
     x = expand(mapping, table)
-    assert not x.failed
     if answer.get("records", True):
         assert x.records
 

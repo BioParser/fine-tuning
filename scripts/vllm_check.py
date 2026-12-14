@@ -22,7 +22,7 @@ from pathlib import Path
 
 from bioparser_ft.chat import render_prompt, text_tokenizer
 from bioparser_ft.infer import _write_atomic
-from bioparser_ft.verifier_reward import full_block_verifier
+from bioparser_ft.verifier_reward import score_block_full
 from bioparser_ft.vllm_client import Sample, VllmServer
 
 
@@ -51,7 +51,6 @@ def main() -> None:
             rows = [json.loads(line) for line in fh]
         with args.hf.open(encoding="utf-8") as fh:
             hf = {json.loads(line)["id"]: json.loads(line) for line in fh}
-        verify = full_block_verifier()
         prompts = [
             tok(render_prompt(processor, row["messages"]), add_special_tokens=False)["input_ids"]
             for row in rows
@@ -75,7 +74,7 @@ def main() -> None:
             reference = hf[row["id"]]["output"]
             same += sample.text.strip() == reference.strip()
             block = next(m["content"] for m in reversed(row["messages"]) if m["role"] == "user")
-            rewards.append(verify(sample.text, reference, block))
+            rewards.append(score_block_full(sample.text, reference, block).total)
             item = {
                 "id": row["id"],
                 "output": sample.text,

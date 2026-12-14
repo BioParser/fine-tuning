@@ -154,7 +154,6 @@ assert tuple(OUTPUT_KEYS) == MODEL_COLUMNS, "one key for each generated column, 
 # - taxonRank is in lowercase (species, genus, subspecies), as in the ETS examples.
 # postprocess.delivered_tsv_records gives the 20 columns of the delivered files (ETS_COLUMNS).
 ORIGINAL_STUDY = "Original study"
-RECORD_EXTRA_COLUMNS: tuple[str, ...] = ("scientificName", "traitName", "warnings")
 ETS_RECORD_COLUMNS: tuple[str, ...] = (
     "verbatimScientificName",
     "scientificName",
@@ -178,10 +177,11 @@ ETS_RECORD_COLUMNS: tuple[str, ...] = (
     "references",
     "warnings",
 )
-ETS_DATASET_FIELDS: tuple[str, ...] = ("bibliographicCitation", "author")
-assert set(ETS_RECORD_COLUMNS) == (set(ETS_COLUMNS) - {"author", "associatedReferences"}) | set(
-    RECORD_EXTRA_COLUMNS
-), "the ETS form has the terms of the delivered files, without author and associatedReferences"
+assert set(ETS_RECORD_COLUMNS) == (set(ETS_COLUMNS) - {"author", "associatedReferences"}) | {
+    "scientificName",
+    "traitName",
+    "warnings",
+}, "the ETS form has the terms of the delivered files, without author and associatedReferences"
 
 
 # The block model (build_dataset.py, infer.generate_article): the prompts, the output formats and the
@@ -286,9 +286,6 @@ FIELD_DEFINITIONS: Mapping[str, str] = MappingProxyType(
         ),
     }
 )
-
-
-MODEL_HEADER = "\t".join(MODEL_COLUMNS)  # The header of the TSV dialect (tsv.to_model_tsv)
 
 
 NO_RECORDS = "no records"  # The output for a block without measurements
@@ -497,25 +494,6 @@ def user_message(markdown: str, *, part: int = 1, parts: int = 1, head: str = ""
     return f'<article part="{part}/{parts}">\n{body}\n</article>'
 
 
-def build_messages(
-    markdown: str,
-    target: str | None = None,
-    *,
-    prompt: str = DEFAULT_PROMPT,
-    output_format: str = DEFAULT_FORMAT,
-) -> list[dict[str, str]]:
-    """Chat messages for a whole article in one block; add the assistant turn for training examples.
-
-    Applies markdown.clean_markdown, so training, offline inference and the FastAPI
-    service cannot diverge on input preprocessing. Only for a short article: the model was trained
-    on blocks. For an article that can be longer than one block, use article_blocks() or
-    infer.generate_article.
-    """
-    from .markdown import clean_markdown  # local import keeps schema import-light
-
-    return block_messages(clean_markdown(markdown), target, prompt=prompt, output_format=output_format)
-
-
 def block_messages(
     block: str,
     target: str | None = None,
@@ -609,27 +587,4 @@ def article_blocks(
             "glossary": glossaries[i - 1],
         }
         for i, b in enumerate(blocks, start=1)
-    ]
-
-
-def article_messages(
-    markdown: str,
-    *,
-    block_chars: int | None = None,
-    glossary: bool = False,
-    prompt: str = DEFAULT_PROMPT,
-    output_format: str = DEFAULT_FORMAT,
-    table_form: str = "html",
-    doc_header: bool = False,
-) -> list[list[dict[str, str]]]:
-    """The chat messages of the records of each block of a parsed article (one step, no assistant turn)."""
-    return [
-        block_messages(**b, prompt=prompt, output_format=output_format)
-        for b in article_blocks(
-            markdown,
-            block_chars=block_chars,
-            glossary=glossary,
-            table_form=table_form,
-            doc_header=doc_header,
-        )
     ]

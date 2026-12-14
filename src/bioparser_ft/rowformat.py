@@ -244,7 +244,7 @@ def parse_model_text(text: str, *, complete: bool = True, dedupe: bool = True) -
         warnings.append(f"{skipped} lines without a known key are not records; skipped")
     if first_dittos:
         warnings.append(f"{first_dittos} {DITTO} fields in the first line have no line above; left empty")
-    return ParsedTsv(records=records, warnings=warnings, header_ok=True, malformed_rows=unknown)
+    return ParsedTsv(records=records, warnings=warnings, malformed_rows=unknown)
 
 
 def traits_text(records: Sequence[Mapping[str, str]]) -> str:

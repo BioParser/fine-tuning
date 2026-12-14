@@ -37,12 +37,6 @@ class Verdict:
     def accepted(self) -> bool:
         return self.confidence in {"high", "medium"}
 
-    def summary(self) -> str:
-        return (
-            f"{self.confidence} (title {self.title_recall:.2f}/{self.title_precision:.2f}, "
-            f"year {'ok' if self.year_ok else 'no'}, author {'ok' if self.author_ok else 'no'})"
-        )
-
 
 CONFIDENCE_ORDER = {"high": 2, "medium": 1, "low": 0}
 

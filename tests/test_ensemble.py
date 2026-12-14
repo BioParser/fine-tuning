@@ -81,14 +81,15 @@ def fa(taxon: str, value: str) -> dict[str, str]:
     return {"verbatimScientificName": taxon, "verbatimTraitName": "FA", "verbatimTraitValue": value}
 
 
-def test_extract_article_gives_the_ets_form_with_evidence(tmp_path: Path) -> None:
+def test_article_items_and_ets_dataset_give_the_ets_form_with_evidence(tmp_path: Path) -> None:
     from bioparser_ft.document import load_document
-    from bioparser_ft.ensemble import extract_article
+    from bioparser_ft.ensemble import article_items
+    from bioparser_ft.postprocess import ets_dataset
 
     doc = load_document(parsed_article(tmp_path), key="x1")
     a = [fa("Myotis ater", "40.1"), fa("Myotis nigra", "41.5"), fa("Myotis alba", "77.7")]
     b = [fa("Myotis ater", "40.1"), fa("Myotis alba", "77.7")]
-    out = extract_article(doc, [a, b], min_votes=2, citation="Doe, J., 2020. Bats.")
+    out = ets_dataset(article_items(doc, [a, b], min_votes=2), citation="Doe, J., 2020. Bats.")
     assert out["bibliographicCitation"] == "Doe, J., 2020. Bats." and out["author"] == "BioParser"
     # 41.5 has one vote; 77.7 has two votes, but no place in the article
     [record] = out["records"]
