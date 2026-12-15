@@ -21,4 +21,4 @@ The stdlib-only modules can be reused in the FastAPI service without the GPU tra
 * ``fetch`` - article PDF downloader and linker
 """
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
