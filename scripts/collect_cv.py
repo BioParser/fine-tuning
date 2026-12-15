@@ -14,15 +14,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from bioparser_ft.infer import _write_atomic
+from bioparser_ft.io_utils import write_atomic
 from bioparser_ft.rowformat import parse_model_text
 from bioparser_ft.schema import MODEL_COLUMNS
 
+log = logging.getLogger(__name__)
 FOLDS = 5
 
 
@@ -40,12 +42,12 @@ def run_lines(
                 item = json.loads(line)
                 block_article[item["id"]] = item["article_id"]
         if not preds.is_file():
-            print(f"{run} f{k}: no predictions")
+            log.warning("%s f%d: no predictions", run, k)
             return None
         with preds.open(encoding="utf-8") as fh:
             done = [json.loads(line) for line in fh]
         if {p["id"] for p in done} != set(block_article):
-            print(f"{run} f{k}: {len(done)} of {len(block_article)} blocks")
+            log.warning("%s f%d: %d of %d blocks", run, k, len(done), len(block_article))
             return None
         per_article: dict[str, list[dict[str, str]]] = defaultdict(list)
         for p in done:
@@ -71,6 +73,7 @@ def main() -> None:
         "--folds", type=int, nargs="+", default=list(range(FOLDS)), help="only these folds (default: all)"
     )
     args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     new = {run: run_lines(run, args.data, args.runs_dir, args.data_dir, args.folds) for run in args.runs}
     # Only the (run, fold) pairs that are written again replace their old lines
     written = {(run, k) for run, lines in new.items() if lines for k in args.folds}
@@ -86,8 +89,8 @@ def main() -> None:
         if lines:
             out_chunks.extend(json.dumps(x, ensure_ascii=False) + "\n" for x in lines)
             n_records = sum(len(x["records"]) for x in lines)
-            print(f"{run}: {len(lines)} article lines, {n_records} records")
-    _write_atomic(args.out, "".join(out_chunks))
+            log.info("%s: %d article lines, %d records", run, len(lines), n_records)
+    write_atomic(args.out, "".join(out_chunks))
 
 
 if __name__ == "__main__":

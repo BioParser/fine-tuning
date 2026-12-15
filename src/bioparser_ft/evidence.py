@@ -43,7 +43,9 @@ from .abbreviations import is_abbreviation
 from .coverage import _NUMBER, MAX_NUMBER_CHARS, SUPPORT_COLUMNS, _name_key, label_coverage, numbers_in
 from .document import Block, Document, Table, load_document
 from .evaluate import trait_keys
+from .io_utils import write_atomic
 from .pairing import exclusion_reason, pair_articles, read_article_records, unique_article_rows
+from .schema import is_own_study
 from .tsv import Record
 
 # The block types that can hold measurements in their text. Titles and page parts cannot.
@@ -705,9 +707,7 @@ def name_form(record: Mapping[str, str], doc_text: str, doc_words: set[str]) -> 
 
 
 def article_kind(records: Sequence[Mapping[str, str]]) -> str:
-    own = sum(
-        r.get("associatedReferences", "").casefold() in ("original study", "this study") for r in records
-    )
+    own = sum(is_own_study(r.get("associatedReferences", "")) for r in records)
     return "original study" if own * 2 >= len(records) else "compilation"
 
 
@@ -861,6 +861,16 @@ def write_links(articles: Sequence[ArticleLinks], path: Path) -> None:
                 os.unlink(tmp_path)
 
 
+def load_article_paths(links_path: Path = Path("outputs/evidence/links.jsonl")) -> dict[str, Path]:
+    """Read ``article -> parsed file path`` mapping from a ``links.jsonl`` file."""
+    paths: dict[str, Path] = {}
+    with links_path.open(encoding="utf-8") as fh:
+        for line in fh:
+            item = json.loads(line)
+            paths.setdefault(item["article"], Path(item["path"]))
+    return paths
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="Link the ETS label rows to their evidence in the parsed PDFs.")
     ap.add_argument("--tsv-dir", type=Path, default=Path("fine_tuning_data/ets_tsv"))
@@ -872,12 +882,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     args = ap.parse_args(argv)
     articles = link_articles(args.tsv_dir, args.markdown_dir, args.manifest, only=args.only)
-    from .infer import _write_atomic
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     write_links(articles, args.out_dir / "links.jsonl")
     result = report(articles)
-    _write_atomic(args.out_dir / "report.json", json.dumps(result, indent=2, ensure_ascii=False))
+    write_atomic(args.out_dir / "report.json", json.dumps(result, indent=2, ensure_ascii=False))
     print(
         f"{result['articles']} articles ({result['articles_excluded']} excluded), {result['rows']} label rows, "
         f"{result['rows_of_used_articles']} in the used articles"

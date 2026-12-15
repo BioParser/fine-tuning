@@ -25,13 +25,15 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from .coverage import numbers_in
 from .document import Document, Table
 from .evidence import row_numbers
-from .maptask import defined_trait_name
-from .tables import STATISTIC_WORDS, is_value_text, plain_label, qualifies_values
+from .names import defined_trait_name
+from .records import is_value_text, plain_label, qualifies_values
+from .schema import STATISTIC_WORDS
 
 _SCRIPT_DIGITS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉", "01234567890123456789")
 _FOOTNOTE_MARK = re.compile(
@@ -94,11 +96,49 @@ def _value_form(text: str) -> str:
     return _RANGE_WORD.sub("-", text).strip()
 
 
-def _is_value(text: str) -> bool:
+def is_value_cell(text: str) -> bool:
     """A value cell, also with footnote marks ("1.63±0.06^A", "41.2‡"), other range marks ("5.76~6.70",
     "154 ± 4.24(151 to 157)") and the LaTeX of the parser ("$41.2 \\pm 1.3$")."""
     text = _value_form(text)
     return is_value_text(text) or bool(_NUMBERS_ONLY.fullmatch(text))
+
+
+_is_value = is_value_cell  # Backwards-compatible alias
+
+
+@dataclass(frozen=True)
+class TableIndex:
+    """Cached grid analysis of value rows, header rows, and per-row value columns for one ``Table``."""
+
+    table: Table
+    row_has_value: tuple[bool, ...]
+    first_value_row: int
+
+    def column_header_texts(self, row: int, col: int) -> list[str]:
+        """Texts over ``(row, col)``: header rows above ``first_value_row`` plus intervening label rows."""
+        top = self.first_value_row
+        header = [self.table.text_at(r, col) for r in range(min(top, row))]
+        section: list[str] = []
+        for r in range(row - 1, top - 1, -1):
+            if self.row_has_value[r]:
+                break
+            section.append(self.table.text_at(r, col))
+        return [*header, *reversed(section)]
+
+    def row_value_cols(self, row: int) -> list[int]:
+        """Column indices of value cells in ``row``."""
+        return [c for c, cell in enumerate(self.table.grid[row]) if is_value_cell(cell.text)]
+
+
+def table_index(table: Table) -> TableIndex:
+    """Return a cached ``TableIndex`` for ``table``."""
+    cached: TableIndex | None = table._cache.get("table_index")
+    if cached is None:
+        row_has = tuple(any(is_value_cell(c.text) for c in row) for row in table.grid)
+        first = next((r for r, has in enumerate(row_has) if has), table.n_rows)
+        cached = TableIndex(table=table, row_has_value=row_has, first_value_row=first)
+        table._cache["table_index"] = cached
+    return cached
 
 
 def _qualifies(label: str) -> bool:
@@ -115,30 +155,13 @@ def _labels(texts: Iterable[str]) -> list[str]:
     first label is the number of the line, as in tables.trait_label."""
     labels: list[str] = []
     for text in texts:
-        if _is_value(text):
+        if is_value_cell(text):
             if not labels and text.strip().isdigit():
                 continue
             break
         if (label := plain_label(text)) and label not in labels:
             labels.append(label)
     return labels
-
-
-def _row_has_value(table: Table) -> list[bool]:
-    cached: list[bool] | None = table._cache.get("row_has_value")
-    if cached is None:
-        cached = [any(_is_value(c.text) for c in row) for row in table.grid]
-        table._cache["row_has_value"] = cached
-    return cached
-
-
-def _first_value_row(table: Table) -> int:
-    cached: int | None = table._cache.get("first_value_row")
-    if cached is None:
-        row_has = _row_has_value(table)
-        cached = next((r for r, has in enumerate(row_has) if has), table.n_rows)
-        table._cache["first_value_row"] = cached
-    return cached
 
 
 def cell_lines(table: Table, row: int, col: int) -> tuple[list[str], list[str]]:
@@ -152,15 +175,8 @@ def cell_lines(table: Table, row: int, col: int) -> tuple[list[str], list[str]]:
     )
     key = (row, col)
     if key not in cache:
-        top = _first_value_row(table)
-        row_has = _row_has_value(table)
-        header = [table.text_at(r, col) for r in range(min(top, row))]
-        section: list[str] = []
-        for r in range(row - 1, top - 1, -1):
-            if row_has[r]:
-                break
-            section.append(table.text_at(r, col))
-        col_labels = tuple(_labels([*header, *reversed(section)]))
+        idx = table_index(table)
+        col_labels = tuple(_labels(idx.column_header_texts(row, col)))
         row_labels = tuple(_labels(table.text_at(row, c) for c in range(col)))
         cache[key] = (col_labels, row_labels)
     col_t, row_t = cache[key]

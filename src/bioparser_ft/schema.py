@@ -117,6 +117,58 @@ CANONICAL_VALUES: Mapping[str, Mapping[str, str]] = MappingProxyType(
     }
 )
 
+# Single source of truth for controlled ETS field vocabularies (validate.py, tables.py, blocks.py).
+ETS_VOCABULARIES: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        "sex": frozenset({"male", "female", "mixed", "hermaphrodite", "unknown"}),
+        "lifeStage": frozenset({"adult", "subadult", "juvenile", "unknown"}),
+    }
+)
+
+# Table header/cell codes that map to controlled vocabulary values (records.py, contextfields.py, tables.py).
+CELL_CODES: Mapping[str, Mapping[str, str]] = MappingProxyType(
+    {
+        "sex": MappingProxyType(
+            {
+                "f": "Female",
+                "m": "Male",
+                "♀": "Female",
+                "♂": "Male",
+                "♀♀": "Female",
+                "♂♂": "Male",
+                "fem.": "Female",
+            }
+        ),
+        "lifeStage": MappingProxyType(
+            {"ad.": "Adult", "ad": "Adult", "juv.": "Juvenile", "juv": "Juvenile", "subad.": "Subadult"}
+        ),
+    }
+)
+
+# Words naming a summary statistic in a table label ("Mean ± SD", "x̄ (min-max)", "n"):
+# such labels describe the value format rather than the trait itself.
+STATISTIC_WORDS: frozenset[str] = frozenset(
+    {"mean", "x", "average", "sd", "se", "sem", "std", "range", "min", "max", "minimum", "maximum"}
+    | {"n", "cv", "median", "standard", "deviation", "error", "of", "the"}
+)
+
+# Phrases indicating the article's own measurements rather than a cited external source.
+OWN_STUDY_PHRASES: frozenset[str] = frozenset(
+    {"original study", "this study", "present study", "this paper", "present paper"}
+)
+
+
+def is_own_study(source: str) -> bool:
+    """True for a source referring to the study itself ("Original study", "This study", '"Original study"'):
+    casefolded text stripped of surrounding quotes, brackets, spaces, and trailing period."""
+    return source.strip().strip("\"'“”‘’()[] ").rstrip(".").strip().casefold() in OWN_STUDY_PHRASES
+
+
+# Shared open-nomenclature "new species" markers ("sp. nov.", "n. sp.", "sp. n.").
+_NEW_SPECIES_TERMS = r"(?:sp\.?\s*nov\.?|n\.\s*sp\.?|sp\.\s*n\.?)"
+NEW_SPECIES_SUFFIX: re.Pattern[str] = re.compile(rf"\s+{_NEW_SPECIES_TERMS}$", re.IGNORECASE)
+NEW_SPECIES_MARKER: re.Pattern[str] = re.compile(r"\b(?:sp\.?\s*nov|n\.\s*sp|sp\.?\s*n)\b\.?", re.IGNORECASE)
+
 
 # The short keys of the fields of a table mapping (tables.FIELD_COLUMNS), in the order of
 # MODEL_COLUMNS.

@@ -38,6 +38,9 @@ jobs:
       - name: Ruff format
         run: uv run ruff format --check .
 
+      - name: Shellcheck
+        run: shellcheck scripts/*.sh
+
       # The same hooks as in .pre-commit-config.yaml. A person can skip the local hooks.
       - name: No client data or model weights in git
         run: uv run pre-commit run no-client-data --all-files

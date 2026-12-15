@@ -11,14 +11,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from bioparser_ft.document import load_document
 from bioparser_ft.ensemble import article_items
-from bioparser_ft.maprun import article_paths
+from bioparser_ft.evidence import load_article_paths
+from bioparser_ft.io_utils import write_atomic
 from bioparser_ft.postprocess import block_outputs_to_ets_records
+
+log = logging.getLogger(__name__)
 
 
 def build_predictions(
@@ -38,7 +42,7 @@ def build_predictions(
     include_vote: bool = True,
     tag: str | None = None,
 ) -> list[dict[str, Any]]:
-    paths = article_paths(links)
+    paths = load_article_paths(links)
     base_tag = tag or prefix
     rows_out: list[dict[str, Any]] = []
 
@@ -182,6 +186,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--no-vote", action="store_true")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     rows = build_predictions(
         args.prefix,
@@ -199,11 +204,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         include_vote=not args.no_vote,
         tag=args.tag,
     )
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    with args.out.open("w", encoding="utf-8") as fh:
-        for r in rows:
-            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
-    print(f"wrote {args.out}: {len(rows)} rows")
+    write_atomic(args.out, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+    log.info("wrote %s: %d rows", args.out, len(rows))
 
 
 if __name__ == "__main__":

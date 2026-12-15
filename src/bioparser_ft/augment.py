@@ -34,18 +34,20 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from .blocks import (
+    HTML_TAG,
     LabelledBlocks,
-    _html_header_rows,
-    _table_rows,
     enrich_heads,
+    extract_html_cells,
     has_table,
+    html_header_rows,
     in_block,
     index_block,
     label_blocks,
     prune_cells,
+    table_rows,
 )
 from .coverage import SUPPORT_COLUMNS, VALUE_COLUMNS, all_numbers_in, numbers_in
-from .maptask import NEW_NAME
+from .names import NEW_NAME
 from .schema import MODEL_COLUMNS, EnrichedHead
 
 METHODS = ("cut", "value", "taxon", "negative", "negative_table", "table_permute")
@@ -582,7 +584,6 @@ def table_permute_variant(block: Block, rng: random.Random) -> Block | str:
     pieces: list[str] = []
     last = 0
     changed = False
-    from .blocks import _HTML_TAG, extract_html_cells
     from .evidence import is_number_cell
 
     for tbl_start, tbl_end in _iter_html_table_spans(block.text):
@@ -590,10 +591,10 @@ def table_permute_variant(block: Block, rng: random.Random) -> Block | str:
         table_lower = table.translate(_ASCII_LOWER)
         if not (numbers_in(table) & values) or "rowspan" in table_lower or "<tfoot" in table_lower:
             continue
-        start, rows, end = _table_rows(table)
+        start, rows, end = table_rows(table)
         if len(rows) < 4:
             continue
-        n_head = _html_header_rows(rows)
+        n_head = html_header_rows(rows)
         body = rows[n_head:]
         if len(body) < 3:
             continue
@@ -602,7 +603,7 @@ def table_permute_variant(block: Block, rng: random.Random) -> Block | str:
             continue
         safe_body = True
         for row_html in body:
-            cells = [re.sub(r"\s+", " ", _HTML_TAG.sub(" ", c)).strip() for c in extract_html_cells(row_html)]
+            cells = [re.sub(r"\s+", " ", HTML_TAG.sub(" ", c)).strip() for c in extract_html_cells(row_html)]
             if (
                 len(cells) < 2
                 or not cells[0]

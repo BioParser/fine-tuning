@@ -28,16 +28,75 @@ from typing import Any
 from .contextfields import article_context_fields
 from .coverage import VALUE_COLUMNS
 from .document import Document, load_document
-from .evaluate import _field, _taxon
-from .evidence import index_document, linked_records
-from .maptask import accepted_name, article_text, derive_fields
-from .tables import CellRecord, pool_records
+from .evaluate import TRAIT, _field, _norm, _taxon
+from .evidence import index_document, linked_records, load_article_paths
+from .names import accepted_name, article_text, derive_fields
+from .records import CellRecord, pool_records
 from .taxonnames import article_taxon_names, correct_table_taxa
 from .traitnames import article_trait_names
 from .validate import add_warnings
 
 Record = Mapping[str, str]
+Records = Sequence[Record]
 Fact = tuple[str, str, str]  # (taxon, column, value), in the normalized form of evaluate
+
+# The fields of a record that vote_context votes on (not the taxon, the trait and the values: they
+# define the record)
+CONTEXT_COLUMNS = (
+    "verbatimTraitUnit",
+    "statisticalMethod",
+    "sex",
+    "lifeStage",
+    "verbatimLocality",
+    "associatedReferences",
+)
+_SIGNATURE_VALUE_COLUMNS = (
+    "verbatimTraitValue",
+    "measurementValue_min",
+    "measurementValue_max",
+    "dispersion",
+    "individualCount",
+)
+
+
+def _signature(record: Mapping[str, str]) -> tuple[str, str, tuple[str, ...]]:
+    """The taxon, normalized trait, and all numeric value columns of a record."""
+    vals = tuple(_field(record, c) for c in _SIGNATURE_VALUE_COLUMNS)
+    return _taxon(record), _norm(record.get(TRAIT, "")), vals
+
+
+def vote_context(kept: Sequence[Mapping[str, str]], outputs: Sequence[Records]) -> list[dict[str, str]]:
+    """The kept records, each context field (CONTEXT_COLUMNS) set to the value of most of the records
+    of the outputs with the same taxon, trait and numeric values (voting on normalized/canonicalized
+    values; a tie keeps the value of the record; an empty field counts as a value)."""
+    pool: dict[tuple[str, str, tuple[str, ...]], list[Mapping[str, str]]] = defaultdict(list)
+    for output in outputs:
+        for record in output:
+            pool[_signature(record)].append(record)
+    result = []
+    for record in kept:
+        new = dict(record)
+        same = pool.get(_signature(record), [])
+        for column in CONTEXT_COLUMNS:
+            norm_counts: Counter[str] = Counter()
+            raw_by_norm: dict[str, Counter[str]] = defaultdict(Counter)
+            for r in same:
+                raw = r.get(column, "")
+                key = _field(r, column) if raw else ""
+                norm_counts[key] += 1
+                raw_by_norm[key][raw] += 1
+            if not norm_counts:
+                continue
+            cur_raw = record.get(column, "")
+            cur_key = _field(record, column) if cur_raw else ""
+            best_key, n = norm_counts.most_common(1)[0]
+            if n > norm_counts[cur_key]:
+                if best_key:
+                    new[column] = raw_by_norm[best_key].most_common(1)[0][0]
+                else:
+                    new.pop(column, None)
+        result.append(new)
+    return result
 
 
 def _facts(record: Record) -> list[tuple[str, Fact]]:
@@ -195,6 +254,37 @@ def pool_specimen_items(items: Sequence[Mapping[str, Any]]) -> list[dict[str, An
     return out
 
 
+def enrich_article_items(
+    items: list[dict[str, Any]],
+    doc: Document,
+    text: str | None = None,
+    *,
+    table_taxa: bool = False,
+    context: bool = False,
+    pool: bool = False,
+    dedupe: bool = True,
+    warnings: bool = True,
+) -> list[dict[str, Any]]:
+    """Shared block-to-ETS item enrichment pipeline: align table taxa/trait/taxon names, derive
+    ``scientificName``/``traitName``, optionally refine context fields, pool single-specimen rows,
+    drop duplicate place records, and attach validation warnings."""
+    article = text if text is not None else article_text(doc)
+    if table_taxa:
+        correct_table_taxa(items, doc)
+    article_trait_names(items, doc, article)
+    taxon_hints = article_taxon_names(items, doc)
+    derive_fields(items, article, hints=taxon_hints)
+    if context:
+        article_context_fields(items, doc, text=article)
+    if pool:
+        items = pool_specimen_items(items)
+    if dedupe:
+        items = drop_repeated_items(items)
+    if warnings:
+        add_warnings(items, article)
+    return items
+
+
 def article_items(
     doc: Document,
     runs: Sequence[Sequence[Record]],
@@ -210,43 +300,32 @@ def article_items(
 
     1. vote_values: the values that min_votes runs give, with the accepted names of the taxa
        (with_taxon_keys), so that the forms of one name count together. With context_vote, each context
-       field of a kept record is the value of most member records of its fact (selection.vote_context).
+       field of a kept record is the value of most member records of its fact (vote_context).
     2. evidence.linked_records: only the records with a place in the article, with that place (the
        page, and the table cells or the sentence).
-    3. with table_taxa: taxonnames.correct_table_taxa, the taxon of the labels of the value cells.
-    4. traitnames.article_trait_names and taxonnames.article_taxon_names: verbatimTraitName and
-       verbatimScientificName as the article writes them at that place.
-    5. maptask.derive_fields: scientificName and traitName from the text of the article.
-    6. with context: contextfields.article_context_fields, sex, lifeStage and statisticalMethod from the
-       evidence (the client rules); with pool: pool_specimen_items, the summary of the specimens of each
-       group (the client rule).
-    7. drop_repeated_items: no record two times at one place.
-    8. validate.add_warnings: the warnings of the client decisions (docs/annotation.md section 6).
+    3. enrich_article_items: optional table_taxa, traitnames/taxonnames alignment, derive_fields,
+       optional context fields & specimen pooling, drop_repeated_items, and validate.add_warnings.
     """
     text = article_text(doc)
     keyed = with_taxon_keys(runs, text)
     kept = vote_values(keyed, min_votes)
     if context_vote:  # Each context field: the value of most member records with the same taxon, trait, value
-        from .selection import vote_context  # selection imports this module
-
         kept = vote_context(kept, keyed)
     records = drop_taxon_keys(kept)
     items: list[dict[str, Any]] = [
         {"record": dict(r), "page": e.page, "table": e.table, "cells": e.cells, "text": e.quote}
         for r, e in linked_records(records, index_document(doc))
     ]
-    if table_taxa:
-        correct_table_taxa(items, doc)
-    article_trait_names(items, doc, text)
-    taxon_hints = article_taxon_names(items, doc)
-    derive_fields(items, text, hints=taxon_hints)
-    if context:
-        article_context_fields(items, doc, text=text)
-    if pool:
-        items = pool_specimen_items(items)
-    items = drop_repeated_items(items)
-    add_warnings(items, text)
-    return items
+    return enrich_article_items(
+        items,
+        doc,
+        text,
+        table_taxa=table_taxa,
+        context=context,
+        pool=pool,
+        dedupe=True,
+        warnings=True,
+    )
 
 
 def drop_repeated_items(items: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -339,12 +418,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     if missing:
         raise SystemExit(f"runs not in the files: {missing}")
     keys = sorted(set().union(*(set(r) for r in runs.values())))
-    paths: dict[str, Path] = {}
-    if args.evidence or args.extract_form:
-        with args.links.open(encoding="utf-8") as fh:
-            for line in fh:
-                link = json.loads(line)
-                paths.setdefault(link["article"], Path(link["path"]))
+    paths: dict[str, Path] = load_article_paths(args.links) if (args.evidence or args.extract_form) else {}
     written: Counter[str] = Counter()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("w", encoding="utf-8") as fh:

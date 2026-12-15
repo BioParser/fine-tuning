@@ -35,7 +35,7 @@ from typing import Any
 from .coverage import numbers_in
 from .document import Document, Table
 from .evidence import row_numbers
-from .maptask import NEW_NAME
+from .names import NEW_NAME
 from .traitnames import cell_lines, value_cells
 
 # Words after a name in a label that are not a subspecies epithet

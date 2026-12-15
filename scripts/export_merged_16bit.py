@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import math
 import os
 import shutil
@@ -25,7 +26,10 @@ from safetensors.torch import load_file
 from transformers import AutoModelForImageTextToText, AutoProcessor
 
 from bioparser_ft.infer import read_training_metadata, weights_metadata
-from bioparser_ft.train import _restrict_dir_permissions, merged_metadata
+from bioparser_ft.io_utils import restrict_dir_permissions
+from bioparser_ft.train import merged_metadata
+
+log = logging.getLogger(__name__)
 
 
 def _load_extra_mtp_tensors(
@@ -95,6 +99,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--out", type=Path, required=True, help="output directory for merged_16bit model")
     ap.add_argument("--dtype", choices=("bf16", "fp16"), default="bf16")
     args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     if args.out.resolve() == args.adapter.resolve():
         raise SystemExit(f"--out ({args.out}) must not overwrite --adapter ({args.adapter})")
 
@@ -141,7 +146,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         (stage_dir / "bioparser_ft.json").write_text(
             json.dumps(out_meta, indent=2, ensure_ascii=False), encoding="utf-8"
         )
-        _restrict_dir_permissions(stage_dir)
+        restrict_dir_permissions(stage_dir)
         if not args.out.exists():
             os.replace(stage_dir, args.out)
         else:
@@ -154,12 +159,15 @@ def main(argv: Sequence[str] | None = None) -> None:
             for old_sf in args.out.glob("*.safetensors*"):
                 if old_sf.name not in written_names:
                     old_sf.unlink()
-            _restrict_dir_permissions(args.out)
+            restrict_dir_permissions(args.out)
     finally:
         shutil.rmtree(stage_dir, ignore_errors=True)
-    print(
-        f"merged_16bit model saved to {args.out} "
-        f"({n_merged} LoRA modules merged in fp32 -> {args.dtype}, {len(mtp_tensors)} MTP tensors preserved)"
+    log.info(
+        "merged_16bit model saved to %s (%d LoRA modules merged in fp32 -> %s, %d MTP tensors preserved)",
+        args.out,
+        n_merged,
+        args.dtype,
+        len(mtp_tensors),
     )
 
 

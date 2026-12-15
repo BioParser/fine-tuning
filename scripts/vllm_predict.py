@@ -22,15 +22,24 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from bioparser_ft.chat import render_prompt, text_tokenizer
-from bioparser_ft.decision import RECORDS_START, calibrated_threshold, records_start_tokens
-from bioparser_ft.infer import _write_atomic, stop_loop
+from bioparser_ft.decision import (
+    RECORDS_START,
+    calibrate_from_probs,
+    load_calibration_rows,
+    records_start_tokens,
+)
+from bioparser_ft.infer import stop_loop
+from bioparser_ft.io_utils import write_atomic
 from bioparser_ft.schema import DITTO, NO_RECORDS
 from bioparser_ft.vllm_client import Sample, VllmServer
+
+log = logging.getLogger(__name__)
 
 
 def main() -> None:
@@ -93,6 +102,7 @@ def main() -> None:
         help="added to per-block sampling seed (useful for drawing extra independent RFT rollouts)",
     )
     args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     if args.prefix and args.calibrate_on is not None:
         ap.error("--prefix and --calibrate-on do not go together (the calibrated decision sets the start)")
     if args.samples < 0 or (args.samples > 0) != (args.samples_out is not None):
@@ -181,7 +191,7 @@ def main() -> None:
             if path.is_file():  # Keep only the complete blocks
                 with path.open(encoding="utf-8") as fh:
                     kept = [line for line in fh if line.strip() and json.loads(line)["id"] in done]
-                _write_atomic(path, "".join(kept))
+                write_atomic(path, "".join(kept))
 
     def write(i: int, sample: Sample, seconds: float, others: list[Sample]) -> None:
         p_val = p_no[i]
@@ -224,9 +234,7 @@ def main() -> None:
     try:
         with ThreadPoolExecutor(args.workers) as pool:
             if args.calibrate_on is not None and todo:
-                with (args.calibrate_on / "train.jsonl").open(encoding="utf-8") as fh:
-                    train = [json.loads(line) for line in fh]
-                train = [r for r in train if not r.get("augment") and r.get("task", "records") == "records"]
+                train = load_calibration_rows(args.calibrate_on)
                 train_prompts = [
                     tok(render_prompt(processor, r["messages"]), add_special_tokens=False)["input_ids"]
                     for r in train
@@ -234,11 +242,14 @@ def main() -> None:
                 train_p = list(
                     pool.map(lambda q: server.first_token_probability(name, q, "no"), train_prompts)
                 )
-                empty = [r["messages"][-1]["content"].strip() == NO_RECORDS for r in train]
-                threshold, fitted, accuracy = calibrated_threshold(train_p, empty)
-                print(f"fitted threshold {fitted:.4f}", end="; ")
-                print(
-                    f"decision threshold {threshold:.4f} ({accuracy:.3f} right on {len(train)} training blocks)"
+                decision = calibrate_from_probs(train_p, train, args.calibrate_on, engine="vllm")
+                threshold = float(decision["threshold"])
+                log.info(
+                    "fitted threshold %.4f; decision threshold %.4f (%.3f right on %d training blocks)",
+                    decision["fitted_threshold"],
+                    threshold,
+                    decision["accuracy"],
+                    decision["blocks"],
                 )
                 for i, value in zip(
                     todo,
@@ -255,13 +266,21 @@ def main() -> None:
     with args.out.open(encoding="utf-8") as fh:
         lines = [json.loads(line) for line in fh if line.strip()]
     empty = sum(x["output"].strip() == NO_RECORDS for x in lines)
-    print(
-        f"{args.out}: {len(lines)} blocks ({len(todo)} new) in {time.perf_counter() - start:.0f} s; "
-        f"{empty} NO_RECORDS, {sum(not x['complete'] for x in lines)} not complete"
+    log.info(
+        "%s: %d blocks (%d new) in %.0f s; %d NO_RECORDS, %d not complete",
+        args.out,
+        len(lines),
+        len(todo),
+        time.perf_counter() - start,
+        empty,
+        sum(not x["complete"] for x in lines),
     )
     if args.samples_out is not None:
-        print(
-            f"{args.samples_out}: {args.samples} outputs with temperature {args.temperature} for each block with records"
+        log.info(
+            "%s: %d outputs with temperature %s for each block with records",
+            args.samples_out,
+            args.samples,
+            args.temperature,
         )
 
 

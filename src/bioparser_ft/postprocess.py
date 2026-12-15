@@ -16,12 +16,21 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .rowformat import parse_model_text
-from .schema import CONSTANT_COLUMNS, ETS_COLUMNS, ETS_RECORD_COLUMNS
+from .schema import (
+    CONSTANT_COLUMNS,
+    ETS_COLUMNS,
+    ETS_RECORD_COLUMNS,
+    NEW_SPECIES_MARKER,
+    OWN_STUDY_PHRASES,
+)
+from .schema import (
+    is_own_study as is_own_study,
+)
 from .tsv import Record, canonicalize
 
 _PARENTHESES = re.compile(r"\([^)]*\)")  # "(Subgenus)" or "(Linnaeus, 1758)"
 _QUALIFIERS = frozenset({"cf.", "cf", "aff.", "aff", "nr.", "nr", "?"})
-_NEW_SPECIES = re.compile(r"\b(?:sp\.?\s*nov|n\.\s*sp|sp\.?\s*n)\b\.?", re.IGNORECASE)
+_NEW_SPECIES = NEW_SPECIES_MARKER
 _SP_PLACEHOLDER = re.compile(r"^spp?\.?$", re.IGNORECASE)
 _SP_NUMBERED = re.compile(r"^spp?\.?\d+[a-z]?$", re.IGNORECASE)  # "Oligoryzomys sp1" morphospecies
 # The client also lists -ina (subtribe); it is not applied because real genera end in
@@ -72,13 +81,7 @@ def infer_taxon_rank(name: str) -> str:
     return {2: "Species", 3: "Subspecies"}.get(len(epithets), "")
 
 
-OWN_STUDY = frozenset({"original study", "this study", "present study", "this paper", "present paper"})
-
-
-def is_own_study(source: str) -> bool:
-    """True for a source that is the study itself ("Original study", "This study", '"Original study"'):
-    the casefolded text without quotes, brackets, spaces and a final dot."""
-    return source.strip().strip("\"'“”‘’()[] ").rstrip(".").strip().casefold() in OWN_STUDY
+OWN_STUDY = OWN_STUDY_PHRASES
 
 
 def ets_record(record: Mapping[str, str]) -> Record:

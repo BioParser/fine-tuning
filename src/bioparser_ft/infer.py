@@ -8,13 +8,10 @@ bioparser_ft.json, and check_prompt_version stops if the code has another versio
 from __future__ import annotations
 
 import argparse
-import contextlib
 import hashlib
 import json
 import logging
-import os
 import sys
-import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -24,6 +21,7 @@ from typing import Any
 from .blocks import DEFAULT_BLOCK_CHARS
 from .chat import render_prompt, text_tokenizer
 from .evaluate import aggregate, format_summary, gold_tsv, score_output
+from .io_utils import truncate_utf8, write_atomic
 from .maptask import MAPPING_PROMPT_VERSION
 from .schema import (
     DEFAULT_FORMAT,
@@ -36,6 +34,8 @@ from .schema import (
 )
 
 log = logging.getLogger(__name__)
+_truncate_utf8 = truncate_utf8
+_write_atomic = write_atomic
 
 
 @dataclass
@@ -156,15 +156,22 @@ def loads_in_4bit(model_path: str | Path) -> bool:
 
 
 def load_for_inference(
-    model_path: str | Path, *, max_seq_length: int = 32768, prompt_version: str = MAPPING_PROMPT_VERSION
+    model_path: str | Path,
+    *,
+    max_seq_length: int = 32768,
+    prompt_version: str = MAPPING_PROMPT_VERSION,
+    revision: str | None = None,
+    load_in_4bit: bool | None = None,
+    check_version: bool = True,
 ) -> tuple[Any, Any]:
     """Load the base model and the adapter as they were trained: 16-bit LoRA, or 4-bit for an adapter
-    of a QLoRA training (load_in_4bit in bioparser_ft.json). With other weights than in the training,
-    the adapter works on other weights."""
-    check_prompt_version(model_path, prompt_version)  # A fast check before the slow model load
+    of a QLoRA training (load_in_4bit in bioparser_ft.json). Also loads a standalone Hub/local base
+    model when ``model_path`` is not an adapter directory (optionally with ``revision``/``load_in_4bit``)."""
+    if check_version:
+        check_prompt_version(model_path, prompt_version)  # A fast check before the slow model load
     from unsloth import FastLanguageModel  # Before transformers, so that the changes of Unsloth apply
 
-    four_bit = loads_in_4bit(model_path)
+    four_bit = loads_in_4bit(model_path) if load_in_4bit is None else load_in_4bit
     base = base_model_of_adapter(model_path)
     if base is not None:
         # Unsloth loads the base model of an adapter by name and ignores `revision`, so it gets the
@@ -174,7 +181,7 @@ def load_for_inference(
 
         model, processor = FastLanguageModel.from_pretrained(
             model_name=base[0],
-            revision=base[1],
+            revision=revision or base[1],
             max_seq_length=max_seq_length,
             load_in_4bit=four_bit,
             use_exact_model_name=four_bit,  # The pinned weights, as in train.load_model
@@ -191,12 +198,15 @@ def load_for_inference(
             except Exception:
                 processor = AutoTokenizer.from_pretrained(str(adapter_path))
     else:
-        model, processor = FastLanguageModel.from_pretrained(
-            model_name=str(model_path),
-            max_seq_length=max_seq_length,
-            load_in_4bit=four_bit,
-            use_exact_model_name=four_bit,
-        )
+        kwargs: dict[str, Any] = {
+            "model_name": str(model_path),
+            "max_seq_length": max_seq_length,
+            "load_in_4bit": four_bit,
+            "use_exact_model_name": four_bit,
+        }
+        if revision is not None:
+            kwargs["revision"] = revision
+        model, processor = FastLanguageModel.from_pretrained(**kwargs)
     use_memory_efficient_attention()
     check_base_model(model, model_path)
     FastLanguageModel.for_inference(model)
@@ -715,14 +725,6 @@ def extract_cache_key(
     }
 
 
-def _truncate_utf8(text: str, max_bytes: int) -> str:
-    """Truncate `text` so its UTF-8 encoding is at most `max_bytes` bytes (never splitting a codepoint)."""
-    encoded = text.encode("utf-8")
-    if len(encoded) <= max_bytes:
-        return text
-    return encoded[:max_bytes].decode("utf-8", errors="ignore")
-
-
 def extract_cache_path(
     cache_dir: Path, model_path: str | Path, article: Path, markdown: str, settings: Mapping[str, Any]
 ) -> Path:
@@ -743,31 +745,6 @@ def extract_cache_path(
         stem_hash = hashlib.sha256(stem.encode("utf-8")).hexdigest()[:12]
         stem = f"{_truncate_utf8(stem, 80)}_{stem_hash}"
     return cache_dir / key / f"{stem}.{digest}.json"
-
-
-def _write_atomic(path: Path, text: str) -> None:
-    """Write a file in one step: another process (a second GPU with the same cache) reads the
-    complete file or no file, never a part."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_prefix = f".{_truncate_utf8(path.name, 120)}."
-    tmp_path: str | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=tmp_prefix,
-            suffix=".tmp",
-            delete=False,
-        ) as fh:
-            tmp_path = fh.name
-            fh.write(text)
-        os.replace(tmp_path, path)
-        tmp_path = None
-    finally:
-        if tmp_path is not None:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp_path)
 
 
 def extract_main(argv: Sequence[str] | None = None) -> None:

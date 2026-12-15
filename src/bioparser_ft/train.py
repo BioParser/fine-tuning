@@ -38,7 +38,7 @@ from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import MISSING, asdict, dataclass, field, fields, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from . import __version__, distributed
 from .chat import (
@@ -50,8 +50,11 @@ from .chat import (
     text_tokenizer,
 )
 from .infer import use_memory_efficient_attention
+from .io_utils import restrict_dir_permissions
 from .maptask import MAPPING_PROMPT_VERSION
 from .schema import PROMPT_VERSION
+
+_restrict_dir_permissions = restrict_dir_permissions
 
 # Qwen3.5 has 3 Gated DeltaNet (linear attention) layers for each full attention layer. q, k, v and o
 # are only in the 6 full attention layers, so the adapters also go on the projections of the Gated
@@ -363,7 +366,27 @@ def lora_report(model: Any) -> Counter[str]:
     return counts
 
 
+def _configure_pre_ampere_compat() -> bool:
+    """Apply pre-Ampere (< sm_80) workarounds for Qwen3.5 float32 training (e.g. RTX 2060 / T4).
+
+    1. Disable Unsloth's forced float32 GradScaler (init_scale=4096 overflows Gated DeltaNet).
+    2. Disable optional `fla` Triton kernels whose fp32 backward pass requires >64 KiB shared memory,
+       falling back to Transformers' pure-PyTorch `torch_chunk_gated_delta_rule`.
+    No-op on Ampere/Hopper+ GPUs (>= sm_80) or CPU-only hosts.
+    """
+    import torch
+
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] >= 8:
+        return False
+    os.environ.setdefault("UNSLOTH_FORCED_FLOAT32_GRAD_SCALER", "0")
+    props = torch.cuda.get_device_properties(0)
+    if getattr(props, "shared_memory_per_block_optin", 0) < 73_728:
+        cast(dict[str, Any], sys.modules).setdefault("fla", None)
+    return True
+
+
 def load_model(cfg: TrainConfig) -> tuple[Any, Any]:
+    _configure_pre_ampere_compat()
     from unsloth import FastLanguageModel  # Before the imports of transformers and trl
 
     model, processor = FastLanguageModel.from_pretrained(
@@ -629,23 +652,6 @@ def merged_metadata(meta: Mapping[str, Any]) -> dict[str, Any]:
     round most of the fine-tuning away."""
     config = {**dict(meta.get("config") or {}), "load_in_4bit": False}
     return {**dict(meta), "config": config, "merged_16bit": True}
-
-
-def _restrict_dir_permissions(folder: Path) -> None:
-    """Restrict confidential model/metadata directory tree permissions to owner-only (0o700 / 0o600)."""
-    if folder.is_symlink() or not folder.is_dir():
-        return
-    try:
-        os.chmod(folder, 0o700)
-        for child in folder.iterdir():
-            if child.is_symlink():
-                continue
-            if child.is_dir():
-                _restrict_dir_permissions(child)
-            elif child.is_file():
-                os.chmod(child, 0o600)
-    except OSError:
-        pass
 
 
 def save_artifacts(

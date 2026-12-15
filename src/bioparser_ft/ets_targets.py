@@ -27,12 +27,18 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from .blocks import _TEXT_WORD, MIN_TEXT_SHARE, _text_share, assign_rows, has_table
-from .contextfields import _SEX_WORDS, _STAGE_WORDS, _STATISTIC, _effective_captions, _found
+from .blocks import MIN_TEXT_SHARE, TEXT_WORD, assign_rows, block_words, has_table, name_words, text_share
+from .contextfields import (
+    SEX_WORDS,
+    STAGE_WORDS,
+    STATISTIC_PATTERN,
+    effective_captions,
+    find_context_values,
+)
 from .coverage import SUPPORT_COLUMNS, numbers_in
 from .document import Document, Table
 from .evidence import Evidence, index_document, link_records
-from .maptask import article_text
+from .names import article_text
 from .schema import MODEL_COLUMNS
 from .taxonnames import article_taxon_names
 from .traitnames import article_trait_names, cell_lines, value_cells
@@ -102,7 +108,7 @@ def _local_scope(
             column, row = line_cache[key]
             labels += [*row, *column]
         cell_texts = [table.text_at(r, c) for r, c in ev.cells]
-        return [*cell_texts, *labels], _effective_captions(table, doc), table
+        return [*cell_texts, *labels], effective_captions(table, doc), table
     return ([ev.quote] if ev.quote else []), [], None
 
 
@@ -147,9 +153,9 @@ def _has_locality(
         return True
     blob = "\n".join(t for t in (*local_texts, *caption_texts, title) if t)
     lower = blob.casefold()
-    words = set(_TEXT_WORD.findall(lower))
+    words = set(TEXT_WORD.findall(lower))
     nums = numbers_in(blob, min_value=0)
-    return _text_share(cleaned, words, nums) >= MIN_TEXT_SHARE
+    return text_share(cleaned, words, nums) >= MIN_TEXT_SHARE
 
 
 def purify_article_records(
@@ -228,7 +234,7 @@ def purify_article_records(
         )
 
     methods = _methods_text(doc)
-    methods_has_stat = bool(_STATISTIC.search(methods))
+    methods_has_stat = bool(STATISTIC_PATTERN.search(methods))
     full_nums = numbers_in(full_text, min_value=0)
     unit_cache: dict[str, bool] = {}
     title = doc.title
@@ -254,12 +260,14 @@ def purify_article_records(
 
         # 3. sex and lifeStage: require local evidence at cells/labels/caption/sentence (when linked)
         if ev.kind != "none":
-            for col, words in (("sex", _SEX_WORDS), ("lifeStage", _STAGE_WORDS)):
+            for col, words in (("sex", SEX_WORDS), ("lifeStage", STAGE_WORDS)):
                 val = record.get(col, "")
                 if not val:
                     continue
-                found_local = _found(local_texts, words, col, labels=(table is not None))
-                found_caption = _found(caption_texts, words, col, labels=False) if caption_texts else []
+                found_local = find_context_values(local_texts, words, col, labels=(table is not None))
+                found_caption = (
+                    find_context_values(caption_texts, words, col, labels=False) if caption_texts else []
+                )
                 found = set(found_local) | set(found_caption)
                 if col == "sex" and {"Male", "Female"} <= found:
                     found.add("Mixed")
@@ -291,9 +299,9 @@ def purify_article_records(
                 or (n_nums == {"1"} and any(_SINGLE_SPECIMEN_CUE.search(t) for t in all_local if t))
                 or (
                     not n_nums
-                    and _text_share(
+                    and text_share(
                         n_val.strip(),
-                        set(_TEXT_WORD.findall("\n".join(all_local).casefold())),
+                        set(TEXT_WORD.findall("\n".join(all_local).casefold())),
                         numbers_in("\n".join(all_local), min_value=0),
                     )
                     >= MIN_TEXT_SHARE
@@ -306,7 +314,7 @@ def purify_article_records(
         # 6. statisticalMethod: require dispersion AND explicit SD/SE mention locally or in Methods
         if record.get("statisticalMethod"):
             has_stat = bool(record.get("dispersion")) and (
-                methods_has_stat or any(_STATISTIC.search(t) for t in all_local if t)
+                methods_has_stat or any(STATISTIC_PATTERN.search(t) for t in all_local if t)
             )
             if not has_stat:
                 record["statisticalMethod"] = ""
@@ -344,23 +352,21 @@ def assign_rows_with_evidence(
         raise ValueError("no blocks")
     if len(blocks) == 1:
         return [0] * len(records)
-    from .blocks import _name_words, _words
-
     fallback = assign_rows(blocks, records, head)
     block_nums = [numbers_in(b, min_value=0) for b in blocks]
     block_table = [has_table(b) for b in blocks]
-    head_words = _words(head)
-    block_words = [_words(b) | head_words for b in blocks]
+    head_words = block_words(head)
+    words_by_block = [block_words(b) | head_words for b in blocks]
     block_norm = [" ".join(b.split()).casefold() for b in blocks]
     out: list[int] = []
     for rec, ev, fb in zip(records, evidences, fallback, strict=True):
-        names = _name_words(rec)
+        names = name_words(rec)
         chosen: int | None = None
         if ev.kind == "table" and ev.table:
             table = doc.table(ev.table)
             row_nums = {x for col in SUPPORT_COLUMNS for x in numbers_in(rec.get(col, ""), min_value=0)}
-            cap_words = set(_TEXT_WORD.findall(table.caption.casefold()))
-            label_words = set(_TEXT_WORD.findall(f"{ev.row_label} {ev.header}".casefold()))
+            cap_words = set(TEXT_WORD.findall(table.caption.casefold()))
+            label_words = set(TEXT_WORD.findall(f"{ev.row_label} {ev.header}".casefold()))
             best_score: tuple[int, int, int, int, int, int] = (0, 0, 0, 0, 0, 0)
             for b_idx in range(len(blocks)):
                 if not block_table[b_idx]:
@@ -368,8 +374,8 @@ def assign_rows_with_evidence(
                 overlap = len(row_nums & block_nums[b_idx])
                 if row_nums and overlap == 0:
                     continue
-                taxon_ok = int(not names or any(w in block_words[b_idx] for w in names))
-                lbl_hit = sum(1 for w in label_words if w in block_words[b_idx]) if label_words else 0
+                taxon_ok = int(not names or any(w in words_by_block[b_idx] for w in names))
+                lbl_hit = sum(1 for w in label_words if w in words_by_block[b_idx]) if label_words else 0
                 cap_hit = sum(1 for w in cap_words if w in block_norm[b_idx]) if cap_words else 0
                 score = (taxon_ok, int(overlap == len(row_nums)), overlap, lbl_hit, cap_hit, int(b_idx == fb))
                 if score > best_score:
@@ -379,7 +385,11 @@ def assign_rows_with_evidence(
             probe = " ".join(ev.quote.split()).casefold()
             needle = probe[: min(64, len(probe))]
             for b_idx, norm in enumerate(block_norm):
-                if needle and needle in norm and (not names or any(w in block_words[b_idx] for w in names)):
+                if (
+                    needle
+                    and needle in norm
+                    and (not names or any(w in words_by_block[b_idx] for w in names))
+                ):
                     chosen = b_idx
                     break
         out.append(chosen if chosen is not None else fb)

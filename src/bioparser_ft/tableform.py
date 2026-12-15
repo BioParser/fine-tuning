@@ -27,7 +27,7 @@ import html
 import re
 
 from .document import Block, Cell, Table, build_grid, html_rows
-from .traitnames import _is_value
+from .traitnames import TableIndex, table_index
 
 TABLE_FORMS = ("html", "expanded", "labeled")
 DEFAULT_TABLE_FORM = "html"
@@ -73,17 +73,11 @@ def expanded_table(html_text: str) -> str:
     return _expanded_from_table(table)
 
 
-def _column_labels(table: Table, top: int, r: int, c: int) -> list[str]:
+def _column_labels(idx: TableIndex, r: int, c: int) -> list[str]:
     """The texts over a cell: the header rows (over the first row with a value), then the rows of labels
     between the cell and the value rows over it. Each text one time."""
-    texts = [table.text_at(k, c) for k in range(min(top, r))]
-    section: list[str] = []
-    for k in range(r - 1, top - 1, -1):
-        if any(_is_value(cell.text) for cell in table.grid[k]):
-            break
-        section.append(table.text_at(k, c))
     labels: list[str] = []
-    for text in [*texts, *reversed(section)]:
+    for text in idx.column_header_texts(r, c):
         if text and text not in labels:
             labels.append(text)
     return labels
@@ -94,10 +88,11 @@ def labeled_table(html_text: str) -> str:
     table = _table(html_text)
     if table is None:
         return html_text
-    top = next((r for r, row in enumerate(table.grid) if any(_is_value(c.text) for c in row)), table.n_rows)
+    idx = table_index(table)
+    top = idx.first_value_row
     lines: list[str] = []
     for r, row in enumerate(table.grid):
-        values = [c for c, cell in enumerate(row) if _is_value(cell.text)]
+        values = idx.row_value_cols(r)
         if r < top or not values:
             line = " | ".join(cell.text for cell in _cells_of_row(row))
             if line:
@@ -107,7 +102,7 @@ def labeled_table(html_text: str) -> str:
         head = " / ".join(dict.fromkeys(cell.text for cell in _cells_of_row(row[:first])))
         parts = []
         for cell in _cells_of_row(row, first):
-            labels = " / ".join(_column_labels(table, top, r, cell.col))
+            labels = " / ".join(_column_labels(idx, r, cell.col))
             parts.append(f"{labels} = {cell.text}" if labels else cell.text)
         lines.append((f"{head}: " if head else "") + " | ".join(parts))
     out = "<table>\n" + "\n".join(lines) + "\n</table>"

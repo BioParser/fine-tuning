@@ -28,11 +28,11 @@ from bioparser_ft.analysis import (
     BOOTSTRAP_SAMPLES,
     BOOTSTRAP_SEED,
     INTERVAL_METRICS,
-    _article_metric_counts,
-    _articles,
-    _f1_from_counts,
-    _f1s,
-    _interval,
+    article_metric_counts,
+    f1_from_counts,
+    f1s,
+    group_by_article,
+    percentile_interval,
 )
 from bioparser_ft.evaluate import CLIENT_METRICS, SCORED_COLUMNS, score_document
 from bioparser_ft.maprun import baseline_records, client_records, silver_scores_of_predictions
@@ -62,14 +62,14 @@ def compare(
     ids = sorted(set.intersection(*(set(s) for s in (*a, *b))))
     if not ids:
         raise ValueError("no shared articles between A and B")
-    articles = _articles(ids)
+    articles = group_by_article(ids)
     n_art = len(articles)
 
     # Precompute per-article F1 and raw (tp, n_pred, n_gold) counts once per run before bootstrap
-    per_article_a = [{i: _f1s([run[i]], metrics) for i in ids} for run in a]
-    per_article_b = [{i: _f1s([run[i]], metrics) for i in ids} for run in b]
-    counts_a = [_article_metric_counts(run, articles, metrics) for run in a]
-    counts_b = [_article_metric_counts(run, articles, metrics) for run in b]
+    per_article_a = [{i: f1s([run[i]], metrics) for i in ids} for run in a]
+    per_article_b = [{i: f1s([run[i]], metrics) for i in ids} for run in b]
+    counts_a = [article_metric_counts(run, articles, metrics) for run in a]
+    counts_b = [article_metric_counts(run, articles, metrics) for run in b]
 
     def group_from_indices(
         run_counts: Sequence[Mapping[str, list[tuple[int, int, int]]]],
@@ -94,7 +94,7 @@ def compare(
                     tp += t
                     np_ += p
                     ng += g
-                total_f1 += _f1_from_counts(tp, np_, ng)
+                total_f1 += f1_from_counts(tp, np_, ng)
             out_m[m] = total_f1 * inv_runs
         return out_m
 
@@ -121,7 +121,7 @@ def compare(
             "a": fa[m],
             "b": fb[m],
             "difference": fb[m] - fa[m],
-            "interval": _interval(diffs[m]),
+            "interval": percentile_interval(diffs[m]),
             "p_b_better": sum(d > 0 for d in diffs[m]) / len(diffs[m]),
             "articles": (wins, losses),
             "sign_p": sign_test(wins, losses),
@@ -172,7 +172,7 @@ def main() -> None:
     b = [client(r) for r in args.b]
     print(f"A = {' '.join(args.a)}; B = {' '.join(args.b)}")
     for name, scores in zip([*args.a, *args.b], [*a, *b], strict=True):
-        f = _f1s(list(scores.values()), CLIENT_METRICS)
+        f = f1s(list(scores.values()), CLIENT_METRICS)
         print(f"  {name}: " + ", ".join(f"{m} {v:.3f}" for m, v in f.items()))
     n = len(set.intersection(*(set(s) for s in (*a, *b))))
     print(report("client rows (micro)", compare(a, b, CLIENT_METRICS), n))

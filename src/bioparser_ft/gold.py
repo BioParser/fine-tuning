@@ -33,11 +33,15 @@ from pathlib import Path
 from typing import Any
 
 from .document import Document, load_document
-from .infer import _write_atomic
-from .maprun import GOLD_ARTICLES, _safe_child_path
+from .io_utils import safe_child_path, write_atomic
 from .maptask import read_mapping, result_records, table_definitions, tables_to_map
 from .postprocess import add_taxon_rank
 from .tables import table_text
+
+# The gold set of plan v2 (Phase 1.4): never in a model run before the gold is made
+GOLD_ARTICLES = frozenset(
+    {"073", "014", "001", "043", "094", "117", "162", "165", "136", "040", "047", "128", "034", "112", "179"}
+)
 
 SHEET_COLUMNS = (
     ("verbatimScientificName", "taxon"),
@@ -244,9 +248,9 @@ def main(argv: Sequence[str] | None = None) -> None:
                 print(f"{article}: no links found in {args.links}, skipping")
                 continue
             doc = load_document(Path(items[0]["path"]), key=article)
-            folder = _safe_child_path(args.out_dir, article)
+            folder = safe_child_path(args.out_dir, article)
             folder.mkdir(parents=True, exist_ok=True)
-            _write_atomic(folder / "review.md", review_sheet(doc, items, induced.get(article, {})))
+            write_atomic(folder / "review.md", review_sheet(doc, items, induced.get(article, {})))
             print(f"{article}: {len(items)} label rows -> {folder / 'review.md'}")
         return
     if args.action == "draft":
@@ -256,18 +260,18 @@ def main(argv: Sequence[str] | None = None) -> None:
             if not items:
                 print(f"{article}: no links found in {args.links}, skipping")
                 continue
-            folder = _safe_child_path(args.out_dir, article)
+            folder = safe_child_path(args.out_dir, article)
             path = folder / "gold_draft.json"
             doc = load_document(Path(items[0]["path"]), key=article)
             path.parent.mkdir(parents=True, exist_ok=True)
-            _write_atomic(
+            write_atomic(
                 path,
                 json.dumps(draft(doc, items, induced.get(article, {})), ensure_ascii=False, indent=1),
             )
             print(f"{article}: draft -> {path}")
         return
     for article in args.articles:
-        folder = _safe_child_path(args.out_dir, article)
+        folder = safe_child_path(args.out_dir, article)
         path = folder / "gold.json"
         if not path.is_file():
             continue
@@ -281,7 +285,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             continue
         doc = load_document(Path(items[0]["path"]), key=article)
         records = gold_records(gold, doc, items[0]["record"].get("references", "") if items else "")
-        _write_atomic(
+        write_atomic(
             folder / "gold_records.jsonl",
             "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in records),
         )
