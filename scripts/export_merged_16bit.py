@@ -24,7 +24,7 @@ from safetensors import safe_open
 from safetensors.torch import load_file
 from transformers import AutoModelForImageTextToText, AutoProcessor
 
-from bioparser_ft.infer import read_training_metadata
+from bioparser_ft.infer import read_training_metadata, weights_metadata
 from bioparser_ft.train import _restrict_dir_permissions, merged_metadata
 
 
@@ -134,6 +134,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             "merged_from_adapter": str(args.adapter),
             "merged_lora_modules": n_merged,
             "preserved_mtp_tensors": len(mtp_tensors),
+            **weights_metadata(stage_dir),
         }
         if cfg.get("load_in_4bit"):
             out_meta.pop("decision", None)

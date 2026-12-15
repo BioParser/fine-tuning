@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from .coverage import invented_numbers
 from .evaluate import SCORED_COLUMNS, _field, _taxon, aggregate, score_document
 from .rowformat import parse_model_text
-from .schema import NO_RECORDS
+from .schema import MODEL_COLUMNS, NO_RECORDS
 
 _WORD_RE = re.compile(r"[A-Za-z]{3,}")
 _THINK_PREFIX_RE = re.compile(r"^\s*<think>.*?</think>\s*", re.DOTALL)
@@ -80,19 +80,35 @@ def _excess_duplicate_fraction(got: Sequence[Mapping[str, str]], want: Sequence[
     return excess / len(got)
 
 
+def _dedupe_records(records: Sequence[dict[str, str]]) -> list[dict[str, str]]:
+    """Deduplicate parsed records identically to `parse_model_text(..., dedupe=True)` in one pass."""
+    seen: set[tuple[str, ...]] = set()
+    out: list[dict[str, str]] = []
+    for rec in records:
+        key = tuple(rec.get(c, "") for c in MODEL_COLUMNS)
+        if key not in seen:
+            seen.add(key)
+            out.append(rec)
+    return out
+
+
 def score_block_full(
     output: str,
     target: str,
     block: str,
     *,
     complete: bool = True,
+    want_records: Sequence[Mapping[str, str]] | None = None,
+    block_numbers: set[str] | frozenset[str] | None = None,
+    block_words: frozenset[str] | None = None,
 ) -> BlockReward:
     """Score one candidate block completion against the gold target and input block text."""
-    want = parse_model_text(target).records
+    want: Sequence[Mapping[str, str]] = (
+        want_records if want_records is not None else parse_model_text(target).records
+    )
     parsed_raw = parse_model_text(output, complete=complete, dedupe=False)
-    parsed = parse_model_text(output, complete=complete, dedupe=True)
     raw_got = parsed_raw.records
-    got = parsed.records
+    got = _dedupe_records(raw_got)
     tags: list[str] = []
     exact_no_records = _is_exact_no_records(output)
     has_format_noise = parsed_raw.malformed_rows > 0 or bool(parsed_raw.warnings) or "```" in output
@@ -146,15 +162,15 @@ def score_block_full(
     taxon_pen = 0.0
     dup_pen = 0.0
     if got:
-        invented, generated = invented_numbers(got, block)
+        invented, generated = invented_numbers(got, block, allowed=block_numbers)
         if generated > 0 and invented > 0:
             grounding_pen = -float(invented) / float(generated)
             tags.append("invented_number")
-        block_words = frozenset(_WORD_RE.findall(block.casefold()))
+        words = block_words if block_words is not None else frozenset(_WORD_RE.findall(block.casefold()))
         ungrounded_taxa = sum(
             1
             for r in got
-            if (t := r.get("verbatimScientificName", "")) and not _taxon_grounded_in_block(t, block_words)
+            if (t := r.get("verbatimScientificName", "")) and not _taxon_grounded_in_block(t, words)
         )
         if ungrounded_taxa > 0:
             taxon_pen = -0.30 * (ungrounded_taxa / len(got))

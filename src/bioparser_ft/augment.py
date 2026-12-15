@@ -37,9 +37,10 @@ from .blocks import (
     LabelledBlocks,
     _html_header_rows,
     _table_rows,
-    enrich_head,
+    enrich_heads,
     has_table,
     in_block,
+    index_block,
     label_blocks,
     prune_cells,
 )
@@ -141,13 +142,13 @@ class Variant:
 def real_blocks(article: Article, *, doc_header: bool = False) -> list[tuple[str, Block]]:
     """The examples that build_dataset made of the article, as (id, block)."""
     lab = article.labelled
+    heads = enrich_heads(lab.blocks, lab.head, doc_header=doc_header)
     out = []
     for part, (text, rows) in enumerate(zip(lab.blocks, lab.rows, strict=True), start=1):
         if not rows and has_table(text):
             continue  # build_dataset does not use these blocks
         block_id = article.id if len(lab.blocks) == 1 else f"{article.id}#{part}"
-        head = enrich_head(lab.blocks, part - 1, lab.head, doc_header=doc_header)
-        out.append((block_id, Block(article.id, part, len(lab.blocks), text, head, tuple(rows))))
+        out.append((block_id, Block(article.id, part, len(lab.blocks), text, heads[part - 1], tuple(rows))))
     return out
 
 
@@ -175,10 +176,11 @@ def finish(
     remove a cell. A removed cell shows that the text and the rows did not change in the same way.
     allow_empty_table: only True for verified non-measurement hard-negative table blocks.
     """
+    bidx = index_block(block.text, block.head)
     out: list[Row] = []
     seen: set[tuple[str, ...]] = set()
     for original in rows:
-        rec, removed = prune_cells(original, block.text, block.head)
+        rec, removed = prune_cells(original, block.text, block.head, _index=bidx)
         if removed and strict:
             return "a cell of the target is not in the input"
         if any(original.get(c) for c in SUPPORT_COLUMNS) and not any(rec.get(c) for c in SUPPORT_COLUMNS):
@@ -187,10 +189,10 @@ def finish(
         if key in seen:
             continue
         seen.add(key)
-        if not in_block(rec, block.text, block.head):
+        if not in_block(rec, block.text, block.head, _index=bidx):
             return "a row is not in the block"
         out.append(rec)
-    allowed = numbers_in(f"{block.text}\n{block.head}", min_value=0)
+    allowed = bidx.all_numbers
     for row in out:
         for col in VALUE_COLUMNS:
             if not all_numbers_in(row.get(col, ""), allowed, min_value=0):
@@ -503,7 +505,8 @@ def negative_variant(block: Block) -> Block | str:
     # Strip cross-block <context> from negative variants so measurement sentences/continued table
     # captions from earlier blocks are not re-injected into a table-removed negative block.
     neg_head = _strip_enriched_context(block.head)
-    allowed = numbers_in(f"{text}\n{neg_head}", min_value=0)
+    neg_idx = index_block(text, neg_head)
+    allowed = neg_idx.all_numbers
     rows = []
     for rec in block.rows:
         cells = [rec.get(c, "") for c in SUPPORT_COLUMNS]
@@ -512,7 +515,7 @@ def negative_variant(block: Block) -> Block | str:
                 rows.append(rec)
             continue
         if all(all_numbers_in(cell, allowed, min_value=0) for cell in cells) and in_block(
-            rec, text, neg_head
+            rec, text, neg_head, _index=neg_idx
         ):
             rows.append(rec)
     if not rows and _MEASUREMENT_LEAK.search(text):
@@ -533,15 +536,15 @@ def is_non_measurement_table(block_text: str) -> bool:
 def negative_table_blocks(article: Article, *, doc_header: bool = False) -> list[tuple[str, Block]]:
     """Verified non-measurement table blocks from an article (hard negatives with <table>)."""
     lab = article.labelled
+    heads = enrich_heads(lab.blocks, lab.head, doc_header=doc_header)
     out: list[tuple[str, Block]] = []
     for part, (text, rows) in enumerate(zip(lab.blocks, lab.rows, strict=True), start=1):
         if rows or not is_non_measurement_table(text):
             continue
-        head = enrich_head(lab.blocks, part - 1, lab.head, doc_header=doc_header)
         out.append(
             (
                 f"{article.id}#{part}~negative_table",
-                Block(article.id, part, len(lab.blocks), text, head, ()),
+                Block(article.id, part, len(lab.blocks), text, heads[part - 1], ()),
             )
         )
     return out
@@ -631,16 +634,16 @@ def cut_blocks(
 ) -> list[tuple[str, Block]]:
     """The blocks of the article with the block size cut_chars that are not real blocks, as (id, block)."""
     lab = label_blocks(article.markdown, article.records, cut_chars)
+    heads = enrich_heads(lab.blocks, lab.head, doc_header=doc_header)
     real = set(article.labelled.blocks)
     out = []
     for part, (text, rows) in enumerate(zip(lab.blocks, lab.rows, strict=True), start=1):
         if text in real or (not rows and has_table(text)):
             continue
-        head = enrich_head(lab.blocks, part - 1, lab.head, doc_header=doc_header)
         out.append(
             (
                 f"{article.id}~cut#{part}",
-                Block(article.id, part, len(lab.blocks), text, head, tuple(rows)),
+                Block(article.id, part, len(lab.blocks), text, heads[part - 1], tuple(rows)),
             )
         )
     return out

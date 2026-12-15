@@ -106,6 +106,8 @@ class BrowserFetcher:
         self.nav_timeout_ms = nav_timeout_s * 1000
         self._responses: list[Any] = []
         self._downloads: list[Any] = []
+        self._checked_responses: set[int] = set()
+        self._checked_downloads: set[int] = set()
         self._stdin: _StdinLines | None = None
 
     def __enter__(self) -> BrowserFetcher:
@@ -240,14 +242,20 @@ class BrowserFetcher:
     def _collect(self) -> tuple[bytes, str] | None:
         # Use the size limit of the HTTP mode (MAX_PDF_BYTES). One very large download can fill the memory.
         for dl in list(self._downloads):
+            dl_id = id(dl)
+            if dl_id in self._checked_downloads:
+                continue
             try:
                 if not is_public_url(str(dl.url), allow_private=self.allow_private):
+                    self._checked_downloads.add(dl_id)
                     with contextlib.suppress(Exception):
                         dl.cancel()
                     continue
                 if dl.failure():
+                    self._checked_downloads.add(dl_id)
                     continue
                 path = dl.path()  # This call waits until the download is complete
+                self._checked_downloads.add(dl_id)
                 if not path:
                     continue
                 with Path(path).open("rb") as fh:
@@ -255,10 +263,15 @@ class BrowserFetcher:
                 if len(data) > MAX_PDF_BYTES:
                     continue
             except Exception:
+                self._checked_downloads.add(dl_id)
                 continue
             if is_pdf(data):
                 return data, dl.url
         for resp in list(self._responses):
+            resp_id = id(resp)
+            if resp_id in self._checked_responses:
+                continue
+            self._checked_responses.add(resp_id)
             try:
                 if resp.status != 200 or not self._response_origin_allowed(resp):
                     continue
@@ -301,6 +314,8 @@ class BrowserFetcher:
         from playwright.sync_api import Error as PlaywrightError
 
         self._responses, self._downloads = [], []
+        self._checked_responses = set()
+        self._checked_downloads = set()
         if not is_public_url(url, allow_private=self.allow_private):
             return None
         page = self.ctx.new_page()

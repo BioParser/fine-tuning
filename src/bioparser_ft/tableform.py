@@ -57,16 +57,20 @@ def _cells_of_row(row: list[Cell], start: int = 0) -> list[Cell]:
     return out
 
 
-def expanded_table(html_text: str) -> str:
-    """The HTML of a table without merged cells (the form "expanded")."""
-    table = _table(html_text)
-    if table is None:
-        return html_text
+def _expanded_from_table(table: Table) -> str:
     rows = [
         "<tr>" + "".join(f"<td>{html.escape(c.text, quote=False)}</td>" for c in row) + "</tr>"
         for row in table.grid
     ]
     return "<table>" + "".join(rows) + "</table>"
+
+
+def expanded_table(html_text: str) -> str:
+    """The HTML of a table without merged cells (the form "expanded")."""
+    table = _table(html_text)
+    if table is None:
+        return html_text
+    return _expanded_from_table(table)
 
 
 def _column_labels(table: Table, top: int, r: int, c: int) -> list[str]:
@@ -107,7 +111,7 @@ def labeled_table(html_text: str) -> str:
             parts.append(f"{labels} = {cell.text}" if labels else cell.text)
         lines.append((f"{head}: " if head else "") + " | ".join(parts))
     out = "<table>\n" + "\n".join(lines) + "\n</table>"
-    return out if len(out) <= LABELED_MAX_CHARS else expanded_table(html_text)
+    return out if len(out) <= LABELED_MAX_CHARS else _expanded_from_table(table)
 
 
 def table_form_text(text: str, form: str) -> str:

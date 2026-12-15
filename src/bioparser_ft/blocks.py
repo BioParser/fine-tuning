@@ -388,6 +388,94 @@ def block_doc_context(
     return "\n".join(parts).strip()
 
 
+def all_block_doc_contexts(
+    blocks: Sequence[str], head: str = "", max_chars: int = DOC_CONTEXT_CHARS
+) -> list[str]:
+    """Compute block_doc_context for every block in O(sum(|b|)) instead of O(B^2 * |b|)."""
+    n = len(blocks)
+    if n == 0:
+        return []
+    out = [""]
+    if n == 1:
+        return out
+    first_caption_by_tnum: dict[str, str] = {}
+    candidates: list[tuple[int, int, str]] = []
+    seen_sents: set[str] = set()
+    pos = 0
+    block_paras = [[p.strip() for p in b.split("\n\n") if p.strip()] for b in blocks]
+
+    for index in range(1, n):
+        # Ingest newly-preceding block (index - 1) once
+        for prev in block_paras[index - 1]:
+            if not _is_table(prev) and not _CONTINUED_TABLE_RE.match(prev):
+                m_prev = _TABLE_CAP_NUM_RE.match(prev)
+                if m_prev:
+                    first_caption_by_tnum.setdefault(m_prev.group(1).casefold(), prev[:500].strip())
+            if _is_table(prev) or prev in head or _TABLE_CAP_NUM_RE.match(prev):
+                continue
+            for sent in _SENTENCE_END.split(prev):
+                s = " ".join(sent.split()).strip()
+                pos += 1
+                if not (25 <= len(s) <= 380) or s in seen_sents or s in head:
+                    continue
+                score = sum(1 for pat in _DOC_CONTEXT_CUES if pat.search(s))
+                if score > 0:
+                    seen_sents.add(s)
+                    candidates.append((score, pos, s))
+
+        parts: list[str] = []
+        used_chars = 0
+        seen_tables: set[str] = set()
+        for p in block_paras[index]:
+            if _is_table(p) or len(p) > 400:
+                continue
+            m_cont = _CONTINUED_TABLE_RE.match(p)
+            if not m_cont:
+                continue
+            tnum = m_cont.group(1).casefold()
+            if tnum in seen_tables:
+                continue
+            if snippet := first_caption_by_tnum.get(tnum):
+                parts.append(f"Continued table caption: {snippet}")
+                used_chars += len(parts[-1]) + 1
+                seen_tables.add(tnum)
+
+        chosen: list[tuple[int, str]] = []
+        budget = max(0, max_chars - used_chars)
+        for _score, s_pos, s in sorted(candidates, key=lambda x: (-x[0], x[1])):
+            if len(chosen) >= 3:
+                break
+            if len(s) + 1 <= budget:
+                chosen.append((s_pos, s))
+                budget -= len(s) + 1
+        chosen.sort(key=lambda x: x[0])
+        parts.extend(s for _, s in chosen)
+        out.append("\n".join(parts).strip())
+    return out
+
+
+def enrich_heads(blocks: Sequence[str], head: str, *, doc_header: bool = False) -> list[str]:
+    """Return enriched heads for all blocks in O(sum(|b|)) total time."""
+    if not doc_header or len(blocks) <= 1:
+        return [head] * len(blocks)
+    safe_head = sanitize_untrusted_text(head.strip())
+    contexts = all_block_doc_contexts(blocks, head)
+    out: list[str] = []
+    for index, ctx in enumerate(contexts):
+        if index <= 0 or not ctx:
+            out.append(head)
+            continue
+        safe_ctx = sanitize_untrusted_text(ctx.strip())
+        out.append(
+            EnrichedHead(
+                f"{safe_head}\n\n<context>\n{safe_ctx}\n</context>"
+                if safe_head
+                else f"<context>\n{safe_ctx}\n</context>"
+            )
+        )
+    return out
+
+
 def enrich_head(blocks: Sequence[str], index: int, head: str, *, doc_header: bool = False) -> str:
     """Return article head, optionally enriched with compact cross-block <context> for blocks > 0."""
     if not doc_header or index <= 0:
@@ -447,6 +535,55 @@ def definitions(text: str) -> dict[str, list[str]]:
     return out
 
 
+def all_block_glossaries(blocks: Sequence[str], head: str = "", max_chars: int = GLOSSARY_CHARS) -> list[str]:
+    """Compute block_glossary for every block in O(sum(|b|)) instead of O(B^2 * |b|)."""
+    n = len(blocks)
+    if n <= 1:
+        return [""] * n
+    defs_by_block = [definitions(b) for b in blocks]
+    # Inverted index: abbreviation -> list of (block_idx, sentence)
+    abbr_occurrences: dict[str, list[tuple[int, str]]] = {}
+    sent_positions: dict[str, list[tuple[int, int]]] = {}
+    for j, dmap in enumerate(defs_by_block):
+        blk = blocks[j]
+        for abbr, sents in dmap.items():
+            occ = abbr_occurrences.setdefault(abbr, [])
+            for s in sents:
+                occ.append((j, s))
+                if s not in sent_positions:
+                    sent_positions[s] = []
+                # Record first offset in block j once
+                pos_list = sent_positions[s]
+                if not pos_list or pos_list[-1][0] != j:
+                    pos_list.append((j, blk.find(s)))
+
+    out: list[str] = []
+    for index, block in enumerate(blocks):
+        used = {t for t in _ABBR_TOKEN.findall(block) if is_abbreviation(t)} - set(defs_by_block[index])
+        if not used:
+            out.append("")
+            continue
+        score: dict[str, int] = {}
+        for abbr in sorted(used):
+            for j, sentence in abbr_occurrences.get(abbr, ()):
+                if j != index and sentence not in head:
+                    score[sentence] = score.get(sentence, 0) + 1
+        if not score:
+            out.append("")
+            continue
+        first_order: dict[str, tuple[int, int]] = {}
+        for s in score:
+            first_order[s] = next((p for p in sent_positions[s] if p[0] != index), (n, 0))
+        chosen: list[str] = []
+        size = 0
+        for sentence in sorted(score, key=lambda s: (-score[s], first_order[s])):
+            if size + len(sentence) <= max_chars:
+                chosen.append(sentence)
+                size += len(sentence) + 1
+        out.append("\n".join(sorted(chosen, key=first_order.__getitem__)))
+    return out
+
+
 def block_glossary(blocks: Sequence[str], index: int, head: str = "", max_chars: int = GLOSSARY_CHARS) -> str:
     """The sentences of the other blocks that define the abbreviations of blocks[index].
 
@@ -498,7 +635,40 @@ def _words(text: str) -> set[str]:
     return set(re.findall(r"[a-z]{3,}", text.casefold()))
 
 
-def in_block(record: Mapping[str, str], block: str, head: str = "") -> bool:
+@dataclass
+class BlockIndex:
+    """Precomputed token, word, and number sets for a (block, head) pair to avoid O(R * |block|) rescans."""
+
+    block: str
+    head: str
+    combined: str
+    lower: str
+    block_numbers: frozenset[str]
+    all_numbers: frozenset[str]
+    name_words: frozenset[str]
+    text_words: frozenset[str]
+    vocab_cache: dict[str, bool] = field(default_factory=dict)
+
+
+def index_block(block: str, head: str = "") -> BlockIndex:
+    """Precompute number and word indices once for a (block, head) pair."""
+    combined = f"{block}\n{head}"
+    lower = combined.casefold()
+    return BlockIndex(
+        block=block,
+        head=head,
+        combined=combined,
+        lower=lower,
+        block_numbers=frozenset(numbers_in(block)),
+        all_numbers=frozenset(numbers_in(combined, min_value=0)),
+        name_words=frozenset(_words(block) | _words(head)),
+        text_words=frozenset(_TEXT_WORD.findall(lower)),
+    )
+
+
+def in_block(
+    record: Mapping[str, str], block: str, head: str = "", *, _index: BlockIndex | None = None
+) -> bool:
     """True if the model can find the row in the block: a value of the row and the name of its taxon.
 
     The model sees the head of the article before the block (schema.user_message), so a name in the
@@ -508,10 +678,14 @@ def in_block(record: Mapping[str, str], block: str, head: str = "") -> bool:
     stops a row of another source from matching a table by chance.
     """
     numbers = _row_numbers(record)
-    if numbers and not numbers & numbers_in(block):
+    block_nums = _index.block_numbers if _index is not None else numbers_in(block)
+    if numbers and not numbers & block_nums:
         return False
     names = _name_words(record)
-    return not names or bool(set(names) & (_words(block) | _words(head)))
+    if not names:
+        return True
+    words = _index.name_words if _index is not None else (_words(block) | _words(head))
+    return any(w in words for w in names)
 
 
 def assign_rows(blocks: Sequence[str], records: Sequence[Mapping[str, str]], head: str = "") -> list[int]:
@@ -624,7 +798,9 @@ def _has_vocab_evidence(value: str, lower: str, raw_text: str) -> bool:
 MIN_TEXT_SHARE = 0.5  # A text cell is in the block if this share of its words and numbers is in it
 
 
-def prune_cells(record: Mapping[str, str], block: str, head: str = "") -> tuple[dict[str, str], list[str]]:
+def prune_cells(
+    record: Mapping[str, str], block: str, head: str = "", *, _index: BlockIndex | None = None
+) -> tuple[dict[str, str], list[str]]:
     """Empty the cells of a row that are not in its block. Return the row and the emptied columns.
 
     The curator added information from outside the article: methods ("digital calipers"),
@@ -642,10 +818,18 @@ def prune_cells(record: Mapping[str, str], block: str, head: str = "") -> tuple[
     """
     from .coverage import VALUE_COLUMNS
 
-    text = f"{block}\n{head}"
-    lower = text.casefold()
-    words = set(_TEXT_WORD.findall(lower))
-    numbers = numbers_in(text, min_value=0)
+    if _index is not None:
+        text = _index.combined
+        lower = _index.lower
+        words: set[str] | frozenset[str] = _index.text_words
+        numbers: set[str] | frozenset[str] = _index.all_numbers
+        vocab_cache: dict[str, bool] | None = _index.vocab_cache
+    else:
+        text = f"{block}\n{head}"
+        lower = text.casefold()
+        words = set(_TEXT_WORD.findall(lower))
+        numbers = numbers_in(text, min_value=0)
+        vocab_cache = None
     out = dict(record)
     removed: list[str] = []
     for col, value in record.items():
@@ -657,7 +841,12 @@ def prune_cells(record: Mapping[str, str], block: str, head: str = "") -> tuple[
             if ok and not cell_numbers:  # A text value, e.g. "AEI, aerial insectivores"
                 ok = _text_share(value, words, numbers) >= MIN_TEXT_SHARE
         elif col in ("sex", "lifeStage"):
-            ok = _has_vocab_evidence(value, lower, text)
+            if vocab_cache is not None:
+                if value not in vocab_cache:
+                    vocab_cache[value] = _has_vocab_evidence(value, lower, text)
+                ok = vocab_cache[value]
+            else:
+                ok = _has_vocab_evidence(value, lower, text)
         elif col == "associatedReferences" and value.casefold() in _OWN_STUDY:
             ok = True
         else:
@@ -671,7 +860,7 @@ def prune_cells(record: Mapping[str, str], block: str, head: str = "") -> tuple[
     return out, removed
 
 
-def _text_share(value: str, words: set[str], numbers: set[str]) -> float:
+def _text_share(value: str, words: set[str] | frozenset[str], numbers: set[str] | frozenset[str]) -> float:
     found = [w in words for w in _TEXT_WORD.findall(value.casefold())]
     found += [n in numbers for n in numbers_in(value, min_value=0)]
     return sum(found) / len(found) if found else 1.0
@@ -712,7 +901,11 @@ def label_blocks(
     block_of_row = assign_rows(blocks, kept, head)
     out = LabelledBlocks(blocks, head, [], kept)
     if not keep_unsupported_rows:
-        keep = [in_block(r, blocks[b], head) for r, b in zip(kept, block_of_row, strict=True)]
+        block_indices = [index_block(b, head) for b in blocks]
+        keep = [
+            in_block(r, blocks[b], head, _index=block_indices[b])
+            for r, b in zip(kept, block_of_row, strict=True)
+        ]
         out.not_in_block = keep.count(False)
         kept = [r for r, k in zip(kept, keep, strict=True) if k]
         block_of_row = [b for b, k in zip(block_of_row, keep, strict=True) if k]
@@ -720,7 +913,7 @@ def label_blocks(
             seen: set[tuple[int, tuple[str, ...]]] = set()
             pruned_records, pruned_blocks = [], []
             for original, b in zip(kept, block_of_row, strict=True):
-                rec, removed = prune_cells(original, blocks[b], head)
+                rec, removed = prune_cells(original, blocks[b], head, _index=block_indices[b])
                 out.cells_removed.update(removed)
                 if any(original.get(c) for c in SUPPORT_COLUMNS) and not any(
                     rec.get(c) for c in SUPPORT_COLUMNS

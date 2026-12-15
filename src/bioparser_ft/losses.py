@@ -22,7 +22,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from .decision import IGNORE, answer_start, skip_tokens
+from .decision import IGNORE, build_skip_mask, skip_tokens
 
 _KEY_BOILERPLATE = re.compile(
     r"^\s*(?:ref|taxon|rank|trait|unit|n|min|max|disp|stat|value|sex|stage|by|locality|source)=?\s*$"
@@ -82,12 +82,15 @@ def compute_token_weights(
     vocab_table: Any,
     skip_ids: frozenset[int],
     cfg: SftLossConfig,
+    *,
+    skip_mask: Any = None,
 ) -> Any:
     """Compute per-token loss weights matching causal-LM shifted labels `labels[:, 1:]`.
 
     Returns a float32 tensor of shape `[B, T - 1]` with zero on ignored positions (`-100`).
     Within each sequence `b` having `L` trained tokens, weights are normalized to have mean 1.0 and
     then scaled by `L^(length_alpha - 1)` so the total sequence weight equals `L^length_alpha`.
+    Runs completely on `labels.device` with zero GPU-to-CPU synchronizations.
     """
     import torch
 
@@ -96,11 +99,24 @@ def compute_token_weights(
     safe_ids = shift_labels.clamp(min=0, max=vocab_table.shape[0] - 1)
     weights = torch.where(valid, vocab_table[safe_ids], torch.zeros_like(shift_labels, dtype=torch.float32))
 
-    # Boost the first non-skip answer token (decision between records and NO_RECORDS)
-    for b in range(labels.shape[0]):
-        pos = answer_start(labels[b].tolist(), skip_ids)
-        if pos is not None and pos > 0 and (pos - 1) < weights.shape[1] and bool(valid[b, pos - 1]):
-            weights[b, pos - 1] = max(float(weights[b, pos - 1].item()), cfg.decision_boost)
+    # Boost the first non-skip answer token (decision between records and NO_RECORDS) on GPU.
+    min_possible_weight = min(1.0, cfg.boilerplate_weight, cfg.salient_weight)
+    if cfg.decision_boost > min_possible_weight and weights.shape[1] > 0:
+        if skip_mask is None:
+            skip_mask = build_skip_mask(int(vocab_table.shape[0]), skip_ids, labels.device)
+        valid_full = labels != IGNORE
+        safe_full = labels.clamp(min=0, max=skip_mask.shape[0] - 1)
+        is_answer = valid_full & (~skip_mask[safe_full])
+        has_answer = is_answer.any(dim=1)
+        first_pos = is_answer.to(torch.int64).argmax(dim=1)
+        shift_idx = (first_pos - 1).clamp(min=0, max=weights.shape[1] - 1)
+        row_idx = torch.arange(labels.shape[0], device=labels.device)
+        apply_boost = (
+            has_answer & (first_pos > 0) & (first_pos - 1 < weights.shape[1]) & valid[row_idx, shift_idx]
+        )
+        cur = weights[row_idx, shift_idx]
+        boosted = torch.maximum(cur, cur.new_full((), cfg.decision_boost))
+        weights[row_idx, shift_idx] = torch.where(apply_boost, boosted, cur)
 
     # Normalize salience per sequence, then apply sublinear length factor L^(alpha - 1)
     seq_lens = valid.sum(dim=1, keepdim=True).to(torch.float32)  # [B, 1]
@@ -137,19 +153,20 @@ def fused_weighted_loss(
     else:
         per_token = -log_probs
     shift_mask = labels[:, 1:] != IGNORE
-    active_seqs = max(1, int(shift_mask.any(dim=1).sum().item()))
 
     def _denom(w: Any) -> Any:
         if mean_seq_weight is not None and mean_seq_weight > 0.0:
-            return w.new_tensor(float(active_seqs) * float(mean_seq_weight))
+            active_seqs = shift_mask.any(dim=1).sum().to(device=w.device, dtype=w.dtype).clamp(min=1.0)
+            return active_seqs * float(mean_seq_weight)
         return w.sum().clamp(min=1e-6)
 
     if log_probs.ndim == 2 and log_probs.shape == weights_2d.shape:
         w = weights_2d.to(device=log_probs.device, dtype=log_probs.dtype)
         return (per_token * w).sum() / _denom(w)
-    if log_probs.ndim == 1 and log_probs.shape[0] == int(shift_mask.sum().item()):
+    if log_probs.ndim == 1:
         w = weights_2d[shift_mask].to(device=log_probs.device, dtype=log_probs.dtype)
-        return (per_token * w).sum() / _denom(w)
+        if log_probs.shape[0] == w.shape[0]:
+            return (per_token * w).sum() / _denom(w)
     raise ValueError(
         f"unexpected fused log_probs shape {tuple(log_probs.shape)} for weights {tuple(weights_2d.shape)} "
         f"(active tokens={int(shift_mask.sum().item())})"
@@ -177,7 +194,7 @@ def attach_weighted_sft_loss(trainer: Any, tok: Any, cfg: SftLossConfig) -> None
     skip_ids = skip_tokens(tok)
     mean_seq_weight = _dataset_mean_seq_weight(getattr(trainer, "train_dataset", None), cfg.length_alpha)
     original: Callable[..., Any] = trainer.compute_loss
-    device_cache: dict[Any, Any] = {}
+    device_cache: dict[Any, tuple[Any, Any]] = {}
 
     def compute_loss(
         model: Any,
@@ -191,15 +208,20 @@ def attach_weighted_sft_loss(trainer: Any, tok: Any, cfg: SftLossConfig) -> None
             )
         labels = inputs["labels"]
         dev = labels.device
-        if dev not in device_cache:
-            device_cache[dev] = vocab_table.to(dev)
+        cached = device_cache.get(dev)
+        if cached is None:
+            vt = vocab_table.to(dev)
+            sm = build_skip_mask(int(vt.shape[0]), skip_ids, dev)
+            cached = (vt, sm)
+            device_cache[dev] = cached
+        vt, sm = cached
         model_inputs = {**inputs, "use_cache": False}
         outputs = model(**model_inputs, fused_lm_head=True)
         if getattr(outputs, "log_probs", None) is None:
             raise RuntimeError(
                 "Weighted DFT/salient SFT loss requires TRL's fused LM head (outputs.log_probs was None)."
             )
-        weights_2d = compute_token_weights(labels, device_cache[dev], skip_ids, cfg)
+        weights_2d = compute_token_weights(labels, vt, skip_ids, cfg, skip_mask=sm)
         loss = fused_weighted_loss(
             outputs.log_probs,
             labels,

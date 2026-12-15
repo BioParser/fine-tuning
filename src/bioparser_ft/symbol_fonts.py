@@ -678,12 +678,17 @@ def repair_pdf(source: Path, target: Path) -> Repair:
     try:
         writer = PdfWriter(clone_from=str(source))
         seen: set[int] = set()
+        checked_fonts: set[int] = set()
         fixes: dict[int, FontFix] = {}
         fonts: dict[int, Any] = {}
         for page in writer.pages:
             for font in _fonts(page.get("/Resources"), seen):
-                if id(font) not in fixes and (fix := font_fix(font)) is not None:
-                    fixes[id(font)], fonts[id(font)] = fix, font
+                fid = id(font)
+                if fid in checked_fonts:
+                    continue
+                checked_fonts.add(fid)
+                if (fix := font_fix(font)) is not None:
+                    fixes[fid], fonts[fid] = fix, font
         if fixes:
             for page in writer.pages:
                 _drawn(writer, page.get_contents(), page.get("/Resources"), fixes, result.changes)

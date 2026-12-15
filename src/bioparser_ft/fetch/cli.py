@@ -76,6 +76,15 @@ class Got:
     url: str
     source: str
     check: PdfCheck
+    n_bytes: int = 0
+    sha256: str = ""
+
+    def release_bytes(self) -> None:
+        """Compute size & SHA-256 and drop the raw PDF payload from RAM."""
+        if self.data:
+            self.n_bytes = len(self.data)
+            self.sha256 = hashlib.sha256(self.data).hexdigest()
+            self.data = b""
 
 
 @dataclass
@@ -182,10 +191,12 @@ def _apply(oc: Outcome, got: Got | None, out_dir: Path) -> None:
         return
     if got.check.verified:
         _save(out_dir / oc.paper.pdf_name, got.data)
+        got.release_bytes()
         (out_dir / "_unverified" / oc.paper.pdf_name).unlink(missing_ok=True)
         oc.status, oc.got = "downloaded", got
     elif oc.got is None or not oc.got.check.verified:
         _save(out_dir / "_unverified" / oc.paper.pdf_name, got.data)
+        got.release_bytes()
         oc.status, oc.got = "unverified", got
         oc.notes.append(f"unverified: {got.check.reason}")
 
@@ -343,8 +354,8 @@ def write_report(path: Path, outcomes: list[Outcome]) -> None:
             "resolved_by": r.source, "pdf_source": g.source if g else "", "pdf_url": g.url if g else "",
             "verified": ("yes" if g.check.verified else "no") if g else "",
             "title_recall": f"{g.check.title_recall:.2f}" if g and g.check.title_recall is not None else "",
-            "pages": g.check.pages if g else "", "bytes": len(g.data) if g else "",
-            "sha256": hashlib.sha256(g.data).hexdigest() if g else "",
+            "pages": g.check.pages if g else "", "bytes": (g.n_bytes or len(g.data)) if g else "",
+            "sha256": (g.sha256 or (hashlib.sha256(g.data).hexdigest() if g.data else "")) if g else "",
             "tsv_files": " | ".join(oc.paper.tsv_files), "citation": oc.paper.citation,
             "matched_title": r.title, "notes": " ; ".join(dict.fromkeys(oc.notes)),
         }  # fmt: skip

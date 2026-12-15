@@ -89,7 +89,7 @@ def numbers_in(text: str, *, min_value: int = 10) -> set[str]:
     return out
 
 
-def all_numbers_in(text: str, allowed: set[str], *, min_value: int = 0) -> bool:
+def all_numbers_in(text: str, allowed: set[str] | frozenset[str], *, min_value: int = 0) -> bool:
     """True if every numeric token in `text` has at least one canonical interpretation in `allowed`."""
     return all(bool(alts & allowed) for alts in token_number_sets(text, min_value=min_value))
 
@@ -164,17 +164,22 @@ def label_coverage(markdown: str, records: Iterable[Mapping[str, str]], sample: 
     )
 
 
-def invented_numbers(records: Iterable[Mapping[str, str]], text: str) -> tuple[int, int]:
+def invented_numbers(
+    records: Iterable[Mapping[str, str]],
+    text: str,
+    *,
+    allowed: set[str] | frozenset[str] | None = None,
+) -> tuple[int, int]:
     """Return (invented, generated): the numbers in the VALUE_COLUMNS of the records, and how many of
     them are not in text. A number that is not in the input is a value that the model invented.
 
     All numbers count here (min_value=0), also small counts, because the check is on the output.
     """
-    allowed = numbers_in(text, min_value=0)
+    text_nums = allowed if allowed is not None else numbers_in(text, min_value=0)
     generated = [
         alts
         for rec in records
         for col in VALUE_COLUMNS
         for alts in token_number_sets(rec.get(col, ""), min_value=0)
     ]
-    return sum(not (alts & allowed) for alts in generated), len(generated)
+    return sum(not (alts & text_nums) for alts in generated), len(generated)

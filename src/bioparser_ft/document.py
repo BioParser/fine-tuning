@@ -82,6 +82,7 @@ class Table:
     kind: str  # "html", "pipe", or "text" if the content is not a table that the parser can read
     continues: str | None = None  # The id of the table that this table continues
     image: str = ""  # The image of the table in the zip file, for a review
+    _cache: dict[str, Any] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     @property
     def n_rows(self) -> int:
@@ -113,15 +114,21 @@ class Document:
     blocks: list[Block] = field(default_factory=list)
     tables: list[Table] = field(default_factory=list)
     references: list[str] = field(default_factory=list)  # The entries of the reference list
+    _table_by_id: dict[str, Table] = field(default_factory=dict, init=False, repr=False, compare=False)
+    _cache: dict[str, Any] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def body(self) -> list[Block]:
         """The blocks of the article text: not the page parts, not the back matter."""
         return [b for b in self.blocks if not b.furniture and not b.back_matter]
 
     def table(self, table_id: str) -> Table:
-        for t in self.tables:
-            if t.id == table_id:
-                return t
+        if len(self._table_by_id) != len(self.tables):
+            self._table_by_id = {t.id: t for t in self.tables}
+        if table_id in self._table_by_id:
+            return self._table_by_id[table_id]
+        self._table_by_id = {t.id: t for t in self.tables}
+        if table_id in self._table_by_id:
+            return self._table_by_id[table_id]
         raise KeyError(table_id)
 
 

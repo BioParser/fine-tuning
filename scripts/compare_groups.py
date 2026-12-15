@@ -28,10 +28,11 @@ from bioparser_ft.analysis import (
     BOOTSTRAP_SAMPLES,
     BOOTSTRAP_SEED,
     INTERVAL_METRICS,
+    _article_metric_counts,
     _articles,
+    _f1_from_counts,
     _f1s,
     _interval,
-    _resample,
 )
 from bioparser_ft.evaluate import CLIENT_METRICS, SCORED_COLUMNS, score_document
 from bioparser_ft.maprun import baseline_records, client_records, silver_scores_of_predictions
@@ -62,32 +63,52 @@ def compare(
     if not ids:
         raise ValueError("no shared articles between A and B")
     articles = _articles(ids)
+    n_art = len(articles)
 
-    # Precompute per-article F1 once per run so macro bootstrap is O(B * N) instead of calling aggregate() B*N times
+    # Precompute per-article F1 and raw (tp, n_pred, n_gold) counts once per run before bootstrap
     per_article_a = [{i: _f1s([run[i]], metrics) for i in ids} for run in a]
     per_article_b = [{i: _f1s([run[i]], metrics) for i in ids} for run in b]
+    counts_a = [_article_metric_counts(run, articles, metrics) for run in a]
+    counts_b = [_article_metric_counts(run, articles, metrics) for run in b]
 
-    def group(
-        runs: Sequence[Scores],
+    def group_from_indices(
+        run_counts: Sequence[Mapping[str, list[tuple[int, int, int]]]],
         per_article: Sequence[Mapping[str, dict[str, float]]],
-        chosen: Sequence[str],
+        art_indices: Sequence[int],
     ) -> dict[str, float]:
         if macro:
+            chosen = [bid for idx in art_indices for bid in articles[idx]]
             if not chosen:
                 return dict.fromkeys(metrics, 0.0)
             inv = 1.0 / (len(per_article) * len(chosen))
             return {m: sum(pa[i][m] for pa in per_article for i in chosen) * inv for m in metrics}
-        f1s = [_f1s([run[i] for i in chosen], metrics) for run in runs]
-        return {m: sum(f[m] for f in f1s) / len(f1s) for m in metrics}
+        inv_runs = 1.0 / len(run_counts)
+        out_m: dict[str, float] = {}
+        for m in metrics:
+            total_f1 = 0.0
+            for rc in run_counts:
+                cm = rc[m]
+                tp = np_ = ng = 0
+                for idx in art_indices:
+                    t, p, g = cm[idx]
+                    tp += t
+                    np_ += p
+                    ng += g
+                total_f1 += _f1_from_counts(tp, np_, ng)
+            out_m[m] = total_f1 * inv_runs
+        return out_m
 
     rng = random.Random(BOOTSTRAP_SEED)
     diffs: dict[str, list[float]] = {m: [] for m in metrics}
     for _ in range(BOOTSTRAP_SAMPLES):
-        chosen = _resample(rng, articles)
-        fa, fb = group(a, per_article_a, chosen), group(b, per_article_b, chosen)
+        art_idxs = [rng.randrange(n_art) for _ in range(n_art)]
+        fa = group_from_indices(counts_a, per_article_a, art_idxs)
+        fb = group_from_indices(counts_b, per_article_b, art_idxs)
         for m in metrics:
             diffs[m].append(fb[m] - fa[m])
-    fa, fb = group(a, per_article_a, ids), group(b, per_article_b, ids)
+    all_idxs = list(range(n_art))
+    fa = group_from_indices(counts_a, per_article_a, all_idxs)
+    fb = group_from_indices(counts_b, per_article_b, all_idxs)
     out = {}
     for m in metrics:
         wins = losses = 0
