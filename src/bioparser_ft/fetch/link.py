@@ -31,6 +31,7 @@ from ..linking import paper_key
 from .citations import Paper, clean_doi, group_papers
 from .cli import read_report, write_report_rows
 from .matching import norm, tokens
+from .net import MAX_PDF_BYTES
 from .pdfcheck import is_pdf
 
 TEXT_PAGES = 3  # The title, the authors and the DOI are on the first pages
@@ -202,9 +203,29 @@ def evidence(target: Target, doc: FileText) -> Evidence:
     return Evidence(doi_in_text, doi_in_name, title, title_words, author, year, first_page)
 
 
+def _read_pdf_bounded(path: Path, max_bytes: int = MAX_PDF_BYTES) -> bytes | None:
+    """Read a PDF up to max_bytes; return None if it exceeds the limit."""
+    with path.open("rb") as fh:
+        data = fh.read(max_bytes + 1)
+    return None if len(data) > max_bytes else data
+
+
+def _file_size_and_sha256(path: Path) -> tuple[int, str]:
+    """Compute file byte size and SHA-256 digest in streaming chunks without loading the whole file."""
+    hasher = hashlib.sha256()
+    size = 0
+    with path.open("rb") as fh:
+        while chunk := fh.read(1024 * 1024):
+            size += len(chunk)
+            hasher.update(chunk)
+    return size, hasher.hexdigest()
+
+
 def decide(path: Path, targets: Sequence[Target]) -> Decision:
     """Compare one file with all papers, and decide what to do with it."""
-    data = path.read_bytes()
+    data = _read_pdf_bounded(path)
+    if data is None:
+        return Decision(path, "skip", reason=f"file larger than {MAX_PDF_BYTES} bytes")
     if not is_pdf(data):
         return Decision(path, "skip", reason="not a PDF file")
     texts, pages = read_pages(data)
@@ -335,7 +356,7 @@ def _apply(decisions: Sequence[Decision], pdf_dir: Path, report: Path) -> int:
             continue
         shutil.move(str(d.path), dest)
         moved += 1
-        data = dest.read_bytes()
+        size, digest = _file_size_and_sha256(dest)
         row = rows.setdefault(
             paper.key,
             {"key": paper.key, "tsv_files": " | ".join(paper.tsv_files), "citation": paper.citation},
@@ -349,8 +370,8 @@ def _apply(decisions: Sequence[Decision], pdf_dir: Path, report: Path) -> int:
             verified="yes" if d.evidence.confident else "manual",
             title_recall=f"{d.evidence.title:.2f}",
             pages=str(d.pages),
-            bytes=str(len(data)),
-            sha256=hashlib.sha256(data).hexdigest(),
+            bytes=str(size),
+            sha256=digest,
             notes=f"{old} ; {note}" if old else note,
         )
     if moved:
@@ -375,7 +396,11 @@ def run(args: argparse.Namespace) -> list[Decision]:
         if target is None:
             close = difflib.get_close_matches(links[path.name], [t.paper.key for t in targets], n=3)
             raise SystemExit(f"--link: no paper {links[path.name]!r}. Similar names: {close}")
-        texts, pages = read_pages(path.read_bytes())
+        raw = _read_pdf_bounded(path)
+        if raw is None:
+            decisions.append(Decision(path, "skip", reason=f"file larger than {MAX_PDF_BYTES} bytes"))
+            continue
+        texts, pages = read_pages(raw)
         ev = evidence(target, FileText.of(" ".join(texts), path.name, texts[0] if texts else ""))
         action, reason = (
             ("duplicate", f"pdfs/{target.paper.pdf_name} exists") if target.has_pdf else ("move", "")

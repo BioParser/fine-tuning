@@ -8,16 +8,55 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import ssl
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 HOST_ROOT = (
     Path(__file__).resolve().parents[2]
 )  # Project root mounted at /project inside the server container
+MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse 3xx redirects so a compromised or misconfigured endpoint cannot redirect requests."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        raise urllib.error.HTTPError(
+            req.full_url, code, f"refused redirect ({code}) to {newurl}", headers, fp
+        )
+
+
+def _validate_server_url(url: str) -> str:
+    cleaned = url.strip().rstrip("/")
+    if not cleaned or any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in cleaned):
+        raise ValueError(f"vLLM server URL contains whitespace or control characters: {url!r}")
+    parsed = urlsplit(cleaned)
+    if (
+        parsed.scheme.lower() not in ("http", "https")
+        or not parsed.hostname
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError(
+            f"vLLM server URL must use http:// or https:// with a host (no query/fragment): {url!r}"
+        )
+    return cleaned
 
 
 @dataclass(frozen=True)
@@ -31,19 +70,58 @@ class Sample:
 class VllmServer:
     """Minimal stdlib-only client for vLLM's completions, health, and runtime LoRA endpoints."""
 
-    def __init__(self, url: str, timeout: float = 3600.0, container_root: str = "/project") -> None:
-        self.url = url.rstrip("/")
+    def __init__(
+        self,
+        url: str,
+        timeout: float = 3600.0,
+        container_root: str = "/project",
+        *,
+        api_key: str | None = None,
+        ssl_context: ssl.SSLContext | None = None,
+        max_response_bytes: int = MAX_RESPONSE_BYTES,
+    ) -> None:
+        self.url = _validate_server_url(url)
         self.timeout = timeout
         self.container_root = container_root
+        self.api_key = api_key if api_key is not None else os.environ.get("VLLM_API_KEY") or None
+        self.max_response_bytes = max_response_bytes
+        handlers: list[urllib.request.BaseHandler] = [
+            urllib.request.HTTPHandler(),
+            urllib.request.HTTPSHandler(context=ssl_context),
+            urllib.request.HTTPErrorProcessor(),
+            urllib.request.HTTPDefaultErrorHandler(),
+            _NoRedirectHandler(),
+        ]
+        self._opener = urllib.request.OpenerDirector()
+        for handler in handlers:
+            self._opener.add_handler(handler)
+
+    def _headers(self, extra: Mapping[str, str] | None = None) -> dict[str, str]:
+        headers = dict(extra or {})
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
+
+    def _read_bounded(self, response: Any) -> bytes:
+        data: bytes = response.read(self.max_response_bytes + 1)
+        if len(data) > self.max_response_bytes:
+            raise ValueError(f"{self.url}: response exceeded {self.max_response_bytes} bytes")
+        return data
+
+    def _get(self, path: str, *, timeout: float) -> tuple[int, bytes]:
+        request = urllib.request.Request(self.url + path, headers=self._headers(), method="GET")
+        with self._opener.open(request, timeout=timeout) as response:
+            return int(response.status), self._read_bounded(response)
 
     def _post(self, path: str, body: Mapping[str, Any]) -> Any:
         request = urllib.request.Request(
             self.url + path,
             data=json.dumps(body).encode(),
-            headers={"Content-Type": "application/json"},
+            headers=self._headers({"Content-Type": "application/json"}),
+            method="POST",
         )
-        with urllib.request.urlopen(request, timeout=self.timeout) as response:
-            text = response.read().decode()
+        with self._opener.open(request, timeout=self.timeout) as response:
+            text = self._read_bounded(response).decode("utf-8")
         return json.loads(text) if text.strip().startswith(("{", "[")) else text
 
     def wait(self, seconds: float = 900.0) -> None:
@@ -51,9 +129,9 @@ class VllmServer:
         end = time.monotonic() + seconds
         while True:
             try:
-                with urllib.request.urlopen(self.url + "/health", timeout=10) as response:
-                    if response.status == 200:
-                        return
+                status, _ = self._get("/health", timeout=10)
+                if status == 200:
+                    return
             except OSError:
                 pass
             if time.monotonic() > end:
@@ -65,8 +143,8 @@ class VllmServer:
         return f"{self.container_root}/{path.resolve().relative_to(HOST_ROOT).as_posix()}"
 
     def _model_list(self) -> list[dict[str, Any]]:
-        with urllib.request.urlopen(self.url + "/v1/models", timeout=60) as response:
-            return list(json.loads(response.read())["data"])
+        _, data = self._get("/v1/models", timeout=60)
+        return list(json.loads(data)["data"])
 
     def models(self) -> list[str]:
         """Return the IDs of the base model and all loaded LoRA adapters."""

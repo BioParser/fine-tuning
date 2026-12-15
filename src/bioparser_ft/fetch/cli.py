@@ -48,7 +48,7 @@ from urllib.parse import quote
 from ..linking import paper_key
 from .citations import Paper, group_papers, safe_name
 from .landing import pdf_links_from_html
-from .net import PoliteClient
+from .net import PoliteClient, is_public_url
 from .pdfcheck import PdfCheck, check_pdf, is_pdf
 from .scholarly import Candidate, Resolution, Scholarly, make_candidate
 
@@ -189,7 +189,9 @@ def _apply(oc: Outcome, got: Got | None, out_dir: Path) -> None:
         oc.notes.append(f"unverified: {got.check.reason}")
 
 
-def _landing_url(oc: Outcome, *, manual: bool, proxy_prefix: str | None) -> str | None:
+def _landing_url(
+    oc: Outcome, *, manual: bool, proxy_prefix: str | None, allow_private: bool = False
+) -> str | None:
     r = oc.resolution
     url = (
         (f"https://doi.org/{quote(r.doi, safe='/')}" if r.doi else None)
@@ -197,14 +199,24 @@ def _landing_url(oc: Outcome, *, manual: bool, proxy_prefix: str | None) -> str 
         or (r.landing[0] if r.landing else None)
     )
     if url:
-        return (proxy_prefix or "") + url
+        if not is_public_url(url, allow_private=allow_private):
+            return None
+        final = (proxy_prefix or "") + url
+        if not is_public_url(final, allow_private=allow_private):
+            return None
+        return final
     if manual and oc.paper.citation:  # No DOI found: let the person search for the article
         return "https://scholar.google.com/scholar?q=" + quote(oc.paper.citation[:300])
     return None
 
 
 def browser_pass(
-    outcomes: list[Outcome], args: argparse.Namespace, *, manual: bool, stop: threading.Event | None = None
+    outcomes: list[Outcome],
+    args: argparse.Namespace,
+    *,
+    manual: bool,
+    stop: threading.Event | None = None,
+    allow_private: bool = False,
 ) -> None:
     pending = [o for o in outcomes if o.status in MISSING]
     if not pending:
@@ -221,11 +233,19 @@ def browser_pass(
     for item in enumerate(pending, 1):
         todo.put(item)
     if workers == 1:
-        _browser_worker(todo, len(pending), args, manual=manual, stop=stop)
+        _browser_worker(todo, len(pending), args, manual=manual, stop=stop, allow_private=allow_private)
         return
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="browser") as pool:
         futures = [
-            pool.submit(_browser_worker, todo, len(pending), args, manual=False, stop=stop)
+            pool.submit(
+                _browser_worker,
+                todo,
+                len(pending),
+                args,
+                manual=False,
+                stop=stop,
+                allow_private=allow_private,
+            )
             for _ in range(workers)
         ]
         try:
@@ -243,6 +263,7 @@ def _browser_worker(
     *,
     manual: bool,
     stop: threading.Event,
+    allow_private: bool = False,
 ) -> None:
     """Get the papers from the queue, one at a time, with one browser. Each thread has its own browser."""
     from .browser import BrowserFetcher
@@ -264,6 +285,7 @@ def _browser_worker(
                 executable_path=args.browser_executable,
                 channel=args.browser_channel,
                 sandbox=not args.no_browser_sandbox,
+                allow_private=allow_private,
             )
         )
         while not stop.is_set():
@@ -271,7 +293,7 @@ def _browser_worker(
                 i, oc = todo.get_nowait()
             except queue.Empty:
                 return
-            url = _landing_url(oc, manual=manual, proxy_prefix=proxy_prefix)
+            url = _landing_url(oc, manual=manual, proxy_prefix=proxy_prefix, allow_private=allow_private)
             if not url:
                 continue
             label = f"[{i}/{total}] {oc.paper.key}"

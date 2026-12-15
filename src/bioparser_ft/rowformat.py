@@ -48,8 +48,27 @@ from .schema import (
 from .tsv import MAX_WARNINGS, REPETITION_WARN_RUN, ParsedTsv, Record, normalize_cell
 
 COLUMN_OF_KEY: dict[str, str] = {key: col for col, key in OUTPUT_KEYS.items()}
-_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S)
 _FENCE = re.compile(r"^\s*```")
+
+
+def strip_think_blocks(text: str) -> tuple[str, bool]:
+    """Remove all closed <think>...</think> spans in linear O(N) time.
+
+    Returns (cleaned_text, had_unterminated_think). If an unclosed <think> remains, everything from
+    that <think> onward is truncated cleanly without regex backtracking.
+    """
+    out: list[str] = []
+    pos = 0
+    while True:
+        start = text.find("<think>", pos)
+        if start < 0:
+            out.append(text[pos:])
+            return "".join(out), False
+        out.append(text[pos:start])
+        end = text.find("</think>", start + len("<think>"))
+        if end < 0:
+            return "".join(out), True
+        pos = end + len("</think>")
 
 
 def to_model_text(records: Sequence[Mapping[str, str]], output_format: str = DEFAULT_FORMAT) -> str:
@@ -111,7 +130,7 @@ def _json_objects(line: str) -> list[list[tuple[str, str]]] | None:
         return None
     try:
         obj = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     items = obj if isinstance(obj, list) else [obj]
     return [
@@ -130,10 +149,9 @@ def parse_model_text(text: str, *, complete: bool = True, dedupe: bool = True) -
     sentence) is not a record. The text after an unterminated <think> is ignored.
     """
     warnings: list[str] = []
-    text = _THINK_BLOCK.sub("", text)
-    if "<think>" in text:  # For example, reasoning that the token budget cut
+    text, unterminated_think = strip_think_blocks(text)
+    if unterminated_think:  # For example, reasoning that the token budget cut
         warnings.append("unterminated <think> block; text after it ignored")
-        text = text.split("<think>", 1)[0]
     lines = [ln.rstrip("\r") for ln in text.split("\n")]
     if not complete:
         if lines[-1].strip():

@@ -25,7 +25,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from .coverage import SUPPORT_COLUMNS, numbers_in
-from .schema import MODEL_COLUMNS
+from .schema import MODEL_COLUMNS, EnrichedHead, sanitize_untrusted_text
 
 # Approximately 13,000 tokens of the Qwen3.5 tokenizer for typical parsed text (2.6 to 3.0 characters
 # for each token). With the system prompt, the head and the rows of the block, a block fits in 32,768
@@ -57,13 +57,16 @@ def _is_table(unit: str) -> bool:
     return unit.lstrip().lower().startswith("<table") or unit.lstrip().startswith("|")
 
 
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
 def _table_rows(table: str) -> tuple[str, list[str], str]:
     """Split an HTML table into the text before the first row, the rows and the text after them.
 
-    Each row starts at "<tr". The search uses str.find, not a regex: for a row without "</tr>", a
-    regex searches to the end of the text again for each row, and the time is quadratic.
+    Each row starts at "<tr". Uses length-preserving ASCII lowercasing so indices stay exact even
+    for Unicode characters whose .lower() changes string length (e.g. 'İ').
     """
-    lower = table.lower()
+    lower = table.translate(_ASCII_LOWER)
     starts = [m.start() for m in _TABLE_ROW_START.finditer(lower)]
     if not starts:
         return table, [], ""
@@ -74,9 +77,37 @@ def _table_rows(table: str) -> tuple[str, list[str], str]:
     return table[: starts[0]], rows, table[end:]
 
 
-_HTML_CELL = re.compile(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", re.IGNORECASE | re.DOTALL)
 _HTML_TAG = re.compile(r"<[^>]+>")
 _MAX_HTML_HEADER_ROWS = 4
+
+
+def extract_html_cells(row: str) -> list[str]:
+    """Extract inner HTML of <td>...</td> and <th>...</th> cells in linear O(N) time."""
+    lower = row.translate(_ASCII_LOWER)
+    cells: list[str] = []
+    pos = 0
+    n = len(lower)
+    while pos < n:
+        i_td = lower.find("<td", pos)
+        i_th = lower.find("<th", pos)
+        if i_td < 0 and i_th < 0:
+            break
+        start = i_td if i_th < 0 or (0 <= i_td < i_th) else i_th
+        after = start + 3
+        if after < n and (lower[after].isalnum() or lower[after] == "_"):
+            pos = after
+            continue
+        gt = lower.find(">", after)
+        if gt < 0:
+            break
+        end_td = lower.find("</td>", gt + 1)
+        end_th = lower.find("</th>", gt + 1)
+        if end_td < 0 and end_th < 0:
+            break
+        end = end_td if end_th < 0 or (0 <= end_td < end_th) else end_th
+        cells.append(row[gt + 1 : end])
+        pos = end + 5
+    return cells
 
 
 def _html_header_rows(rows: Sequence[str]) -> int:
@@ -86,7 +117,7 @@ def _html_header_rows(rows: Sequence[str]) -> int:
     limit = min(_MAX_HTML_HEADER_ROWS, len(rows) - 1)
     n_head = 0
     for r in range(limit):
-        cells = [re.sub(r"\s+", " ", _HTML_TAG.sub(" ", c)).strip() for c in _HTML_CELL.findall(rows[r])]
+        cells = [re.sub(r"\s+", " ", _HTML_TAG.sub(" ", c)).strip() for c in extract_html_cells(rows[r])]
         if any(is_number_cell(c) for c in cells):
             break
         n_head += 1
@@ -364,8 +395,12 @@ def enrich_head(blocks: Sequence[str], index: int, head: str, *, doc_header: boo
     ctx = block_doc_context(blocks, index, head)
     if not ctx:
         return head
-    return (
-        f"{head.strip()}\n\n<context>\n{ctx}\n</context>" if head.strip() else f"<context>\n{ctx}\n</context>"
+    safe_head = sanitize_untrusted_text(head.strip())
+    safe_ctx = sanitize_untrusted_text(ctx.strip())
+    return EnrichedHead(
+        f"{safe_head}\n\n<context>\n{safe_ctx}\n</context>"
+        if safe_head
+        else f"<context>\n{safe_ctx}\n</context>"
     )
 
 

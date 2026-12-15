@@ -242,6 +242,8 @@ __marimo__/
 !/fine_tuning_data/pdfs/_unverified/.gitkeep
 *.pdf
 *.zip
+/blobs/
+.mineru-service.lock
 
 # model weights can reproduce client data
 /lora_model/

@@ -173,6 +173,36 @@ class TrainConfig:
             raise ValueError(
                 "packing=True is incompatible with custom per-example SFT/decision loss weighting"
             )
+        _validate_extra_options(self.extra)
+
+
+# Strict allowlist for TOML [extra] SFTConfig options: explicitly blocks push_to_hub, hub_*,
+# output_dir, logging_dir, report_to, etc., so profiles cannot bypass push_private() or escape paths.
+_ALLOWED_EXTRA_KEYS: frozenset[str] = frozenset(
+    {
+        "bf16",
+        "dataloader_num_workers",
+        "dataloader_pin_memory",
+        "ddp_find_unused_parameters",
+        "fp16",
+        "group_by_length",
+        "logging_first_step",
+        "max_grad_norm",
+        "save_only_model",
+        "tf32",
+        "torch_compile",
+    }
+)
+
+
+def _validate_extra_options(extra: object) -> None:
+    if not isinstance(extra, Mapping):
+        raise ValueError("extra must be a mapping of allowed SFTConfig options")
+    disallowed = sorted(str(k) for k in extra if k not in _ALLOWED_EXTRA_KEYS)
+    if disallowed:
+        raise ValueError(
+            f"disallowed [extra] SFTConfig option(s): {disallowed} (allowed: {sorted(_ALLOWED_EXTRA_KEYS)})"
+        )
 
 
 # A profile value has the type of the default of its TrainConfig field. These fields have the
@@ -211,6 +241,8 @@ def read_profile(path: Path) -> dict[str, Any]:
         expected = _NONE_DEFAULT_TYPES[key] if default is None else type(default)
         if isinstance(value, bool) != (expected is bool) or not isinstance(value, expected):
             raise ValueError(f"{path}: {key} = {value!r} is not a {expected.__name__}")
+        if key == "extra":
+            _validate_extra_options(value)
         out[key] = value
     return out
 
@@ -378,6 +410,7 @@ def build_trainer(
     # With more than one GPU, DDP searches for parameters without a gradient after each backward
     # pass if find_unused_parameters is on. Unsloth turns it on, but all the LoRA weights get a
     # gradient (DDP warns that it found none without one), so the search only costs time.
+    _validate_extra_options(cfg.extra)
     extra = ({"ddp_find_unused_parameters": False} if cfg.num_gpus > 1 else {}) | cfg.extra
     use_weighted_loss = (
         cfg.loss_type == "dft"
@@ -527,7 +560,7 @@ def run(cfg: TrainConfig) -> Path:
         raise SystemExit("all the training examples are longer than max_seq_length")
 
     trainer = build_trainer(cfg, model, processor, train_rows, val_rows)
-    if problems := check_label_masking(trainer.train_dataset, processor):
+    if problems := check_label_masking(trainer.train_dataset, processor, packed=cfg.packing):
         raise SystemExit(f"problems of the label masking: {problems}")
 
     if resume_from is not None:
@@ -559,6 +592,23 @@ def merged_metadata(meta: Mapping[str, Any]) -> dict[str, Any]:
     round most of the fine-tuning away."""
     config = {**dict(meta.get("config") or {}), "load_in_4bit": False}
     return {**dict(meta), "config": config, "merged_16bit": True}
+
+
+def _restrict_dir_permissions(folder: Path) -> None:
+    """Restrict confidential model/metadata directory tree permissions to owner-only (0o700 / 0o600)."""
+    if folder.is_symlink() or not folder.is_dir():
+        return
+    try:
+        os.chmod(folder, 0o700)
+        for child in folder.iterdir():
+            if child.is_symlink():
+                continue
+            if child.is_dir():
+                _restrict_dir_permissions(child)
+            elif child.is_file():
+                os.chmod(child, 0o600)
+    except OSError:
+        pass
 
 
 def save_artifacts(
@@ -602,6 +652,9 @@ def save_artifacts(
         "best_model_checkpoint": getattr(trainer_state, "best_model_checkpoint", None),
     }
     (adapter_dir / "bioparser_ft.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    _restrict_dir_permissions(adapter_dir)
+    if (cfg.output_dir / "checkpoints").is_dir():
+        _restrict_dir_permissions(cfg.output_dir / "checkpoints")
     print(f"adapter saved to {adapter_dir}")
 
     if cfg.swa_last >= 2:
@@ -633,6 +686,7 @@ def save_artifacts(
                 (swa_dir / "bioparser_ft.json").write_text(
                     json.dumps(swa_meta, indent=2, ensure_ascii=False), encoding="utf-8"
                 )
+                _restrict_dir_permissions(swa_dir)
                 print(
                     f"SWA adapter saved to {swa_dir} ({len(selected)} checkpoints, "
                     f"mean SVD energy {swa_report['mean_svd_energy_retained']:.4f})"
@@ -645,6 +699,7 @@ def save_artifacts(
         (merged / "bioparser_ft.json").write_text(
             json.dumps(merged_metadata(meta), indent=2), encoding="utf-8"
         )
+        _restrict_dir_permissions(merged)
         print(f"merged model saved to {merged}")
     if cfg.push_to_hub:
         push_private(adapter_dir, cfg.push_to_hub)

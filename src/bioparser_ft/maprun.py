@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import re
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict
@@ -41,6 +42,24 @@ log = logging.getLogger(__name__)
 GOLD_ARTICLES = frozenset(
     {"073", "014", "001", "043", "094", "117", "162", "165", "136", "040", "047", "128", "034", "112", "179"}
 )
+_SAFE_ARTICLE_ID = re.compile(r"^[^/\\\x00]+$")
+
+
+def _safe_child_path(base_dir: Path, name: str, suffix: str = "") -> Path:
+    """Validate an article ID and verify the resulting path stays strictly inside base_dir."""
+    if (
+        not name
+        or name in (".", "..")
+        or ".." in name
+        or not _SAFE_ARTICLE_ID.fullmatch(name)
+        or Path(name).name != name
+    ):
+        raise ValueError(f"unsafe article identifier: {name!r}")
+    root = base_dir.resolve()
+    target = (root / f"{name}{suffix}").resolve()
+    if target == root or not target.is_relative_to(root):
+        raise ValueError(f"path escapes output directory: {target}")
+    return target
 
 
 def cv_articles(report_path: Path = Path("outputs/evidence/report.json")) -> list[str]:
@@ -130,7 +149,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
 
     for article in articles:
-        out = args.out_dir / f"{article}.json"
+        out = _safe_child_path(args.out_dir, article, ".json")
         if out.exists():
             continue
         doc = load_document(paths[article], key=article)

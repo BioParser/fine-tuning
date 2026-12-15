@@ -7,6 +7,7 @@ DataCite and CORE.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -84,6 +85,21 @@ def _crossref_year(item: dict[str, Any]) -> int | None:
 
 def _first(xs: Any) -> str:
     return xs[0] if isinstance(xs, list) and xs else (xs or "")
+
+
+_PMCID_RE = re.compile(r"^PMC[0-9]+$", re.IGNORECASE)
+_QUERY_CTRL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _escape_query_term(value: str) -> str:
+    """Escape backslashes and quotes and strip control characters for quoted search queries."""
+    cleaned = _QUERY_CTRL.sub(" ", value)
+    return cleaned.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _valid_pmcid(value: str) -> str:
+    cleaned = value.strip()
+    return cleaned.upper() if _PMCID_RE.fullmatch(cleaned) else ""
 
 
 class Scholarly:
@@ -262,7 +278,7 @@ class Scholarly:
             return None
         data = self.c.get_json(
             CORE,
-            {"q": f'title:"{paper.title[:200]}"', "limit": 5},
+            {"q": f'title:"{_escape_query_term(paper.title[:200])}"', "limit": 5},
             {"Authorization": f"Bearer {self.core_key}"},
         )
         best = None
@@ -328,7 +344,13 @@ class Scholarly:
         # Stage 1: Europe PMC for PMC copies, Semantic Scholar, and the full-text links in Crossref.
         headers = {"x-api-key": self.s2_key} if self.s2_key else None
         e = self.c.get_json(
-            EUROPEPMC, {"query": f'DOI:"{doi}"', "format": "json", "resultType": "core", "pageSize": 1}
+            EUROPEPMC,
+            {
+                "query": f'DOI:"{_escape_query_term(doi)}"',
+                "format": "json",
+                "resultType": "core",
+                "pageSize": 1,
+            },
         )
         s = self.c.get_json(S2 + f"DOI:{qdoi}", {"fields": "openAccessPdf"}, headers)
         cr = self.c.get_json(f"{CROSSREF}/{qdoi}", self._mailto())
@@ -338,16 +360,19 @@ class Scholarly:
             for f in (r.get("fullTextUrlList") or {}).get("fullTextUrl") or []:
                 if f.get("documentStyle") == "pdf" and f.get("availabilityCode") in ("OA", "F"):
                     found.append(make_candidate(f.get("url"), "europepmc", stage=1))
-        if pmcid.upper().startswith("PMC"):
+        safe_pmcid = _valid_pmcid(pmcid)
+        if safe_pmcid:
             found.append(
                 make_candidate(
-                    f"https://europepmc.org/backend/ptpmcrender.fcgi?accid={pmcid}&blobtype=pdf",
+                    f"https://europepmc.org/backend/ptpmcrender.fcgi?accid={safe_pmcid}&blobtype=pdf",
                     "europepmc",
                     stage=1,
                 )
             )
             found.append(
-                make_candidate(f"https://europepmc.org/articles/{pmcid}?pdf=render", "europepmc", stage=1)
+                make_candidate(
+                    f"https://europepmc.org/articles/{safe_pmcid}?pdf=render", "europepmc", stage=1
+                )
             )
         found.append(
             make_candidate(((s or {}).get("openAccessPdf") or {}).get("url"), "semanticscholar", stage=1)

@@ -25,8 +25,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      # Read, add and remove the labels of the pull request. Pull requests from Dependabot also have
-      # this permission.
+      # Read, add and remove the labels of the pull request. Pull requests from forks and Dependabot
+      # have a read-only token and skip label updates.
       pull-requests: write
 
     steps:
@@ -75,8 +75,9 @@ jobs:
             }
 
             const breaking = Boolean(match?.groups.bang) || /^BREAKING[ -]CHANGE: /m.test(pr.body ?? '');
-            if (pr.head.repo?.full_name !== pr.base.repo.full_name) {
-              core.notice(`The title is correct. This job cannot set labels on a pull request from a fork. A maintainer sets the label "${typeLabel(type)}"${breaking ? ` and the label "${BREAKING}"` : ''}.`);
+            const isDependabot = pr.user?.login === 'dependabot[bot]';
+            if (pr.head.repo?.full_name !== pr.base.repo.full_name || isDependabot) {
+              core.notice(`The title is correct. This job cannot set labels on a pull request from a fork or Dependabot (read-only token). A maintainer sets the label "${typeLabel(type)}"${breaking ? ` and the label "${BREAKING}"` : ''}.`);
               return;
             }
 
@@ -96,14 +97,22 @@ jobs:
               add.push(SKIP);
             }
 
-            for (const name of remove) {
-              try {
-                await github.rest.issues.removeLabel({ owner, repo, issue_number, name });
-              } catch (error) {
-                if (error.status !== 404) throw error; // 404: somebody removed the label already
+            try {
+              for (const name of remove) {
+                try {
+                  await github.rest.issues.removeLabel({ owner, repo, issue_number, name });
+                } catch (error) {
+                  if (error.status !== 404) throw error; // 404: somebody removed the label already
+                }
               }
-            }
-            if (add.length > 0) {
-              await github.rest.issues.addLabels({ owner, repo, issue_number, labels: add });
+              if (add.length > 0) {
+                await github.rest.issues.addLabels({ owner, repo, issue_number, labels: add });
+              }
+            } catch (error) {
+              if (error.status === 403) {
+                core.notice(`The title is correct, but the workflow token does not have permission to edit labels (HTTP 403).`);
+                return;
+              }
+              throw error;
             }
             core.info(`Type: ${type}. Breaking change: ${breaking}. Added: ${JSON.stringify(add)}. Removed: ${JSON.stringify(remove)}.`);

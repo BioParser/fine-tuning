@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from .document import Document, load_document
-from .maprun import GOLD_ARTICLES
+from .maprun import GOLD_ARTICLES, _safe_child_path
 from .maptask import read_mapping, result_records, table_definitions, tables_to_map
 from .postprocess import add_taxon_rank
 from .tables import table_text
@@ -234,7 +234,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         for article in args.articles:
             items = links[article]
             doc = load_document(Path(items[0]["path"]), key=article)
-            folder = args.out_dir / article
+            folder = _safe_child_path(args.out_dir, article)
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "review.md").write_text(
                 review_sheet(doc, items, induced.get(article, {})), encoding="utf-8"
@@ -244,24 +244,27 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.action == "draft":
         induced = _read_induced(args.mappings)
         for article in args.articles:
-            path = args.out_dir / article / "gold_draft.json"
+            folder = _safe_child_path(args.out_dir, article)
+            path = folder / "gold_draft.json"
             items = links[article]
             doc = load_document(Path(items[0]["path"]), key=article)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(
-                json.dumps(draft(doc, items, induced.get(article, {})), ensure_ascii=False, indent=1)
+                json.dumps(draft(doc, items, induced.get(article, {})), ensure_ascii=False, indent=1),
+                encoding="utf-8",
             )
             print(f"{article}: draft -> {path}")
         return
     for article in args.articles:
-        path = args.out_dir / article / "gold.json"
+        folder = _safe_child_path(args.out_dir, article)
+        path = folder / "gold.json"
         if not path.is_file():
             continue
         gold = json.loads(path.read_text(encoding="utf-8"))
         items = links[article]
         doc = load_document(Path(items[0]["path"]), key=article)
         records = gold_records(gold, doc, items[0]["record"].get("references", "") if items else "")
-        with (args.out_dir / article / "gold_records.jsonl").open("w", encoding="utf-8") as fh:
+        with (folder / "gold_records.jsonl").open("w", encoding="utf-8") as fh:
             for item in records:
                 fh.write(json.dumps(item, ensure_ascii=False) + "\n")
         print(f"{article}: {len(records)} gold records (client rows: {len(items)})")

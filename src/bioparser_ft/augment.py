@@ -62,12 +62,38 @@ _DECIMAL = re.compile(r"(\d+)([.,])(\d+)")
 _BINOMIAL = re.compile(r"([A-Z][a-z]{2,}) ([a-z]{3,})")
 _TRINOMIAL = re.compile(r"([A-Z][a-z]{2,}) ([a-z]{3,}) ([a-z]{3,})")
 _GENUS = re.compile(r"[A-Z][a-z]{2,}")
-_HTML_TABLE = re.compile(r"<table\b.*?</table>", re.IGNORECASE | re.DOTALL)
 _PIPE_TABLE = re.compile(r"(?:^[ \t]*\|.*(?:\n|$))+", re.MULTILINE)
 _MEASUREMENT_LEAK = re.compile(
-    r"\d+\.\d+\s*(?:±|\\pm)|\d+\.\d+\s*(?:mm|cm|g|kg|mg|kHz|Hz|mL|ml)\b",
+    r"(?<!\d)\d+\.\d+\s*(?:±|\\pm)|(?<!\d)\d+\.\d+\s*(?:mm|cm|g|kg|mg|kHz|Hz|mL|ml)\b",
     re.IGNORECASE,
 )
+
+
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _iter_html_table_spans(text: str) -> list[tuple[int, int]]:
+    """Find non-overlapping <table...> ... </table> spans in linear O(N) time."""
+    lower = text.translate(_ASCII_LOWER)
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    n = len(lower)
+    while pos < n:
+        start = lower.find("<table", pos)
+        if start < 0:
+            break
+        after = start + 6
+        if after < n and (lower[after].isalnum() or lower[after] == "_"):
+            pos = after
+            continue
+        end = lower.find("</table>", after)
+        if end < 0:
+            break
+        spans.append((start, end + 8))
+        pos = end + 8
+    return spans
+
+
 _MEASUREMENT_TABLE_CUE = re.compile(
     r"(?:±|\\pm|\b(?:mm|cm|kg|mg|khz|forearm|skull|condylobasal|zygomatic|braincase|body\s+mass|"
     r"body\s+weight|head[\s-]+body|tail\s+length|ear\s+length|hind\s*foot|mean\s*±|sd\b|s\.d\.))",
@@ -400,7 +426,7 @@ def taxon_variant(
 
 
 def _table_spans(text: str) -> list[tuple[int, int]]:
-    spans = [m.span() for m in _HTML_TABLE.finditer(text)]
+    spans = _iter_html_table_spans(text)
     spans += [m.span() for m in _PIPE_TABLE.finditer(text) if not any(a <= m.start() < b for a, b in spans)]
     return sorted(spans)
 
@@ -503,11 +529,11 @@ def table_permute_variant(block: Block, rng: random.Random) -> Block | str:
     pieces: list[str] = []
     last = 0
     changed = False
-    from .blocks import _HTML_CELL, _HTML_TAG
+    from .blocks import _HTML_TAG, extract_html_cells
     from .evidence import is_number_cell
 
-    for m in _HTML_TABLE.finditer(block.text):
-        table = m.group(0)
+    for tbl_start, tbl_end in _iter_html_table_spans(block.text):
+        table = block.text[tbl_start:tbl_end]
         if not (numbers_in(table) & values) or "rowspan" in table.casefold():
             continue
         start, rows, end = _table_rows(table)
@@ -522,7 +548,7 @@ def table_permute_variant(block: Block, rng: random.Random) -> Block | str:
             continue
         safe_body = True
         for row_html in body:
-            cells = [re.sub(r"\s+", " ", _HTML_TAG.sub(" ", c)).strip() for c in _HTML_CELL.findall(row_html)]
+            cells = [re.sub(r"\s+", " ", _HTML_TAG.sub(" ", c)).strip() for c in extract_html_cells(row_html)]
             if (
                 len(cells) < 2
                 or not cells[0]
@@ -537,9 +563,9 @@ def table_permute_variant(block: Block, rng: random.Random) -> Block | str:
         rng.shuffle(perm)
         if perm == body:
             perm = [*body[1:], body[0]]
-        pieces.append(block.text[last : m.start()])
+        pieces.append(block.text[last:tbl_start])
         pieces.append(start + "".join(rows[:n_head]) + "".join(perm) + end)
-        last = m.end()
+        last = tbl_end
         changed = True
     if not changed:
         return "no permutable HTML measurement table"

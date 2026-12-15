@@ -14,14 +14,18 @@ The code does not solve CAPTCHAs and it does not go around paywalls. A person ma
 from __future__ import annotations
 
 import contextlib
+import ipaddress
+import os
 import queue
+import re
 import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin
 
-from .net import MAX_PDF_BYTES
+from .net import MAX_PDF_BYTES, is_public_ip, is_public_url
 from .pdfcheck import is_pdf
 
 COOKIE_BUTTONS = (
@@ -41,7 +45,6 @@ PDF_TRIGGERS = (
     "a[href*='/pdf']",
     "a:has-text('PDF')",
     "button:has-text('PDF')",
-    "a:has-text('Download')",
 )
 _META_JS = """() => {
   for (const n of ['citation_pdf_url', 'bepress_citation_pdf_url', 'eprints.document_url']) {
@@ -92,12 +95,14 @@ class BrowserFetcher:
         channel: str | None = None,
         nav_timeout_s: float = 45.0,
         sandbox: bool = True,
+        allow_private: bool = False,
     ):
         self.profile_dir = profile_dir
         self.headless = headless
         self.executable_path = executable_path
         self.channel = channel
         self.sandbox = sandbox
+        self.allow_private = allow_private
         self.nav_timeout_ms = nav_timeout_s * 1000
         self._responses: list[Any] = []
         self._downloads: list[Any] = []
@@ -113,10 +118,13 @@ class BrowserFetcher:
             ) from exc
         self._pw = sync_playwright().start()
         self.profile_dir.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):
+            os.chmod(self.profile_dir, 0o700)
         kwargs: dict[str, Any] = {
             "user_data_dir": str(self.profile_dir),
             "headless": self.headless,
             "accept_downloads": True,
+            "service_workers": "block",
             # The browser opens pages of unknown sites. Playwright starts Chromium without its sandbox
             # by default. Without the sandbox, an attack on the browser runs code as your user.
             "chromium_sandbox": self.sandbox,
@@ -136,10 +144,80 @@ class BrowserFetcher:
                 ) from exc
             raise
         self.ctx.set_default_navigation_timeout(self.nav_timeout_ms)
+        self.ctx.route("**/*", self._route_guard)
+        if hasattr(self.ctx, "route_web_socket"):
+            self.ctx.route_web_socket(re.compile(r".*"), self._ws_guard)
         self.ctx.on("page", self._attach)
         for page in self.ctx.pages:
             self._attach(page)
         return self
+
+    def _ws_guard(self, ws: Any) -> None:
+        """Block WebSocket connections to non-public hosts unless allow_private is set."""
+        url = str(ws.url)
+        if not is_public_url(url, allow_private=self.allow_private, schemes=("ws", "wss")):
+            with contextlib.suppress(Exception):
+                ws.close(code=1008, reason="blocked by SSRF policy")
+            return
+        with contextlib.suppress(Exception):
+            ws.connect_to_server()
+
+    def _route_guard(self, route: Any) -> None:
+        """Enforce SSRF policy on initial requests AND HTTP 3xx redirect hops, plus response size caps."""
+        url = str(route.request.url)
+        if not is_public_url(url, allow_private=self.allow_private):
+            with contextlib.suppress(Exception):
+                route.abort("blockedbyclient")
+            return
+        try:
+            resp = route.fetch(max_redirects=0)
+        except Exception:
+            with contextlib.suppress(Exception):
+                route.abort("failed")
+            return
+        if resp.status in (301, 302, 303, 307, 308):
+            location = resp.headers.get("location")
+            if location:
+                target = urljoin(url, location)
+                if not is_public_url(target, allow_private=self.allow_private):
+                    with contextlib.suppress(Exception):
+                        route.abort("blockedbyclient")
+                    return
+        raw_len = resp.headers.get("content-length")
+        if raw_len and raw_len.strip().isdigit() and int(raw_len.strip()) > MAX_PDF_BYTES:
+            with contextlib.suppress(Exception):
+                route.abort("blockedbyclient")
+            return
+        try:
+            body = resp.body()
+        except Exception:
+            with contextlib.suppress(Exception):
+                route.abort("failed")
+            return
+        if len(body) > MAX_PDF_BYTES:
+            with contextlib.suppress(Exception):
+                route.abort("blockedbyclient")
+            return
+        with contextlib.suppress(Exception):
+            route.fulfill(response=resp, body=body)
+
+    def _response_origin_allowed(self, resp: Any) -> bool:
+        if not is_public_url(str(resp.url), allow_private=self.allow_private):
+            return False
+        if self.allow_private:
+            return True
+        try:
+            addr = resp.server_addr()
+        except Exception:
+            return True
+        if isinstance(addr, dict) and addr.get("ipAddress"):
+            raw_ip = str(addr["ipAddress"]).split("%", 1)[0]
+            try:
+                if not is_public_ip(ipaddress.ip_address(raw_ip)):
+                    return False
+            except ValueError:
+                return False
+        return True
 
     def __exit__(self, *exc: object) -> None:
         try:
@@ -153,6 +231,8 @@ class BrowserFetcher:
         page.on("download", lambda d: self._downloads.append(d))
 
     def _on_response(self, resp: Any) -> None:
+        if not is_public_url(str(resp.url), allow_private=self.allow_private):
+            return
         content_type = (resp.headers.get("content-type") or "").lower()
         if "pdf" in content_type or resp.url.lower().split("?")[0].endswith(".pdf"):
             self._responses.append(resp)  # The code reads the body later, outside the event handler
@@ -161,18 +241,33 @@ class BrowserFetcher:
         # Use the size limit of the HTTP mode (MAX_PDF_BYTES). One very large download can fill the memory.
         for dl in list(self._downloads):
             try:
-                path = dl.path()  # This call waits until the download is complete
-                if not path or Path(path).stat().st_size > MAX_PDF_BYTES:
+                if not is_public_url(str(dl.url), allow_private=self.allow_private):
+                    with contextlib.suppress(Exception):
+                        dl.cancel()
                     continue
-                data = Path(path).read_bytes()
+                if dl.failure():
+                    continue
+                path = dl.path()  # This call waits until the download is complete
+                if not path:
+                    continue
+                with Path(path).open("rb") as fh:
+                    data = fh.read(MAX_PDF_BYTES + 1)
+                if len(data) > MAX_PDF_BYTES:
+                    continue
             except Exception:
                 continue
             if is_pdf(data):
                 return data, dl.url
         for resp in list(self._responses):
             try:
-                too_large = int(resp.headers.get("content-length") or 0) > MAX_PDF_BYTES
-                data = resp.body() if resp.status == 200 and not too_large else b""
+                if resp.status != 200 or not self._response_origin_allowed(resp):
+                    continue
+                raw_len = resp.headers.get("content-length")
+                if raw_len and raw_len.strip().isdigit() and int(raw_len.strip()) > MAX_PDF_BYTES:
+                    continue
+                data = resp.body()
+                if len(data) > MAX_PDF_BYTES:
+                    continue
             except Exception:
                 continue
             if is_pdf(data):
@@ -202,10 +297,12 @@ class BrowserFetcher:
                 return None
             self._pump()
 
-    def _start(self, url: str) -> Any:
+    def _start(self, url: str) -> Any | None:
         from playwright.sync_api import Error as PlaywrightError
 
         self._responses, self._downloads = [], []
+        if not is_public_url(url, allow_private=self.allow_private):
+            return None
         page = self.ctx.new_page()
         # The error "Download is starting" (the URL is a file) or a slow page: keep the part that loaded
         with contextlib.suppress(PlaywrightError):
@@ -226,6 +323,8 @@ class BrowserFetcher:
         from playwright.sync_api import Error as PlaywrightError
 
         page = self._start(url)
+        if page is None:
+            return None
         try:
             if got := self._wait(3):
                 return got
@@ -241,8 +340,8 @@ class BrowserFetcher:
                 meta = page.evaluate(_META_JS)
             except PlaywrightError:
                 meta = None
-            # The page gives this URL. Open only http and https URLs, not file:, data: or javascript:.
-            if meta and meta.startswith(("https://", "http://")):
+            # The page gives this URL. Open only http/https URLs allowed by the SSRF policy.
+            if isinstance(meta, str) and is_public_url(meta, allow_private=self.allow_private):
                 with contextlib.suppress(PlaywrightError):
                     page.goto(meta, wait_until="commit")
                 if got := self._wait(10):
@@ -271,7 +370,8 @@ class BrowserFetcher:
         if self._stdin is None:
             self._stdin = _StdinLines()
         self._stdin.clear()
-        self._start(url)
+        if self._start(url) is None:
+            return None
         print(
             f"\n>>> {label}\n    Opened: {url}\n    Get the PDF in the browser window. If it is necessary, "
             f"log in or click 'Download PDF'. Push Enter here to go to the next paper. "

@@ -31,8 +31,11 @@ PDF_DIR="${1:-fine_tuning_data/pdfs}"
 OUT_DIR="${2:-fine_tuning_data/parsed}"
 
 mkdir -p "$OUT_DIR"
+PDF_DIR="$(cd -- "$PDF_DIR" && pwd)"
+OUT_DIR="$(cd -- "$OUT_DIR" && pwd)"
 REPAIRED_DIR="$(mktemp -d "${OUT_DIR%/}/.repaired.XXXXXX")"
-trap 'rm -rf "$REPAIRED_DIR"' EXIT
+MINERU_WORKDIR="$(mktemp -d "${OUT_DIR%/}/.mineru-work.XXXXXX")"
+trap 'rm -rf "$REPAIRED_DIR" "$MINERU_WORKDIR"' EXIT INT TERM
 uv run bioparser-repair-fonts "$PDF_DIR" "$REPAIRED_DIR" --report "$OUT_DIR/font_repair.json"
 PDF_DIR="$REPAIRED_DIR"
 
@@ -42,7 +45,7 @@ if command -v systemd-inhibit >/dev/null 2>&1; then # keep the machine awake for
   cmd=(systemd-inhibit --what=idle --who=mineru --why="PDF parsing" "${cmd[@]}")
 fi
 if [ -z "$GPUS" ]; then
-  "${cmd[@]}" "$PDF_DIR" "${opts[@]}"
+  (cd -- "$MINERU_WORKDIR" && "${cmd[@]}" "$PDF_DIR" "${opts[@]}")
 else
   read -r -a gpus <<< "$GPUS"
   # The largest files first, in turn to each GPU, so that the parts have a similar size.
@@ -54,8 +57,11 @@ else
     [ ${#part[@]} -gt 0 ] || continue
     log="$OUT_DIR/parse_gpu${gpus[i]}.log"
     echo "GPU ${gpus[i]}: ${#part[@]} PDF files, log $log"
-    GGML_VK_VISIBLE_DEVICES=${gpus[i]} CUDA_VISIBLE_DEVICES=${gpus[i]} \
-      "${cmd[@]}" "${part[@]}" "${opts[@]}" > "$log" 2>&1 &
+    (
+      cd -- "$MINERU_WORKDIR" && \
+      GGML_VK_VISIBLE_DEVICES=${gpus[i]} CUDA_VISIBLE_DEVICES=${gpus[i]} \
+        "${cmd[@]}" "${part[@]}" "${opts[@]}"
+    ) > "$log" 2>&1 &
     pids+=($!)
   done
   failed=0

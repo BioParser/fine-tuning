@@ -345,7 +345,11 @@ def test_browser_auto_mode(tmp_path: Path, page: str) -> None:
     try:
         # CI runners often cannot start the Chromium sandbox. These tests examine the PDF capture.
         with BrowserFetcher(
-            profile_dir=tmp_path / "profile", headless=True, executable_path=CHROMIUM, sandbox=False
+            profile_dir=tmp_path / "profile",
+            headless=True,
+            executable_path=CHROMIUM,
+            sandbox=False,
+            allow_private=True,
         ) as bf:
             got = bf.fetch_auto(f"http://127.0.0.1:{server.server_port}{page}")
         assert got is not None, f"no PDF captured from {page}"
@@ -365,7 +369,11 @@ def test_browser_manual_mode_waits_and_times_out(tmp_path: Path) -> None:
     base = f"http://127.0.0.1:{server.server_port}"
     try:
         with BrowserFetcher(
-            profile_dir=tmp_path / "profile", headless=True, executable_path=CHROMIUM, sandbox=False
+            profile_dir=tmp_path / "profile",
+            headless=True,
+            executable_path=CHROMIUM,
+            sandbox=False,
+            allow_private=True,
         ) as bf:
             got = bf.fetch_manual(f"{base}/human.html", "test paper", timeout_s=30)
             assert got is not None and got[0].startswith(b"%PDF-")
@@ -402,7 +410,10 @@ def test_proxy_only_in_manual_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         def fetch_manual(self, url: str, label: str, timeout_s: float) -> None:
             opened.append((self.headless, self.profile_dir, url))
 
+    from bioparser_ft.fetch import net
+
     monkeypatch.setattr(browser, "BrowserFetcher", FakeBrowser)
+    monkeypatch.setattr(net, "is_public_host", lambda h: h in {"doi.org", "login.libproxy.helsinki.fi"})
     prefix = "https://login.libproxy.helsinki.fi/login?url="
     profile = tmp_path / "profile"
     args = build_parser().parse_args(["--proxy-prefix", prefix, "--browser-profile", str(profile)])
@@ -670,7 +681,10 @@ def test_headless_pass_uses_parallel_browsers(tmp_path: Path, monkeypatch: pytes
                 seen.add((threading.get_ident(), self.profile_dir))
             time.sleep(0.05)  # The other threads take the next papers in this time
 
+    from bioparser_ft.fetch import net
+
     monkeypatch.setattr(browser, "BrowserFetcher", FakeBrowser)
+    monkeypatch.setattr(net, "is_public_host", lambda h: h == "doi.org")
     args = build_parser().parse_args(["--browser-workers", "3", "--browser-profile", str(tmp_path / "p")])
     outcomes = [
         Outcome(
@@ -706,7 +720,7 @@ def test_parallel_headless_pass_with_chromium(tmp_path: Path) -> None:
                     Resolution(title=title), "not_found")
             for i, page in enumerate(["/landing.html", "/js.html", "/meta.html", "/landing.html"])
         ]  # fmt: skip
-        browser_pass(outcomes, args, manual=False)
+        browser_pass(outcomes, args, manual=False, allow_private=True)
     finally:
         server.shutdown()
     assert [o.status for o in outcomes] == ["downloaded"] * 4

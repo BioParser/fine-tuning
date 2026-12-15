@@ -14,7 +14,7 @@ import unicodedata
 # C0/C1 control characters except TAB (\x09) and LF (\x0a); CR is normalised below.
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 # Zero-width characters that only waste tokens or break word matching.
-_ZERO_WIDTH = re.compile(r"[​-‍⁠﻿]")
+_ZERO_WIDTH = re.compile(r"[\u200b-\u200d\u2060\ufeff]")
 # ![alt](images/page_0_image_9.jpg): the image itself is not available to a text model.
 # The alt text cannot contain "[", and the path cannot contain "(". For this reason, each search
 # stops at the next "[" or "(", and the time is linear also for hostile input.

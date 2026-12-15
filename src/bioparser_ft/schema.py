@@ -7,6 +7,7 @@ The prompt of the model is in maptask.py, with its version MAPPING_PROMPT_VERSIO
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Any
@@ -455,6 +456,25 @@ def system_prompt(
     return prompt
 
 
+_SPECIAL_TOKEN = re.compile(r"<\|([^|>\n]{1,64})\|>")
+_RESERVED_WRAPPER_TAG = re.compile(r"<(/?)(article|context|definitions|traits)\b", re.IGNORECASE)
+
+
+class EnrichedHead(str):
+    """Article head string constructed by blocks.enrich_head with an already-sanitized <context> block."""
+
+
+def neutralize_special_tokens(text: str) -> str:
+    """Break literal ChatML/Qwen special-token markers (<|...|>) in untrusted text."""
+    return _SPECIAL_TOKEN.sub(r"< |\1| >", text)
+
+
+def sanitize_untrusted_text(text: str) -> str:
+    """Neutralize ChatML special tokens and escape reserved prompt wrapper tags in untrusted text."""
+    cleaned = neutralize_special_tokens(text)
+    return _RESERVED_WRAPPER_TAG.sub(r"&lt;\1\2", cleaned)
+
+
 def user_message(markdown: str, *, part: int = 1, parts: int = 1, head: str = "", glossary: str = "") -> str:
     """User turn. `markdown` must already be cleaned with markdown.clean_markdown.
 
@@ -462,16 +482,17 @@ def user_message(markdown: str, *, part: int = 1, parts: int = 1, head: str = ""
     blocks.article_head() of the article. The blocks after the first block start with the head.
     glossary (blocks.block_glossary) comes after the head, in <definitions>.
     """
+    safe_md = sanitize_untrusted_text(markdown.strip())
     if parts == 1:
-        return f"<article>\n{markdown.strip()}\n</article>"
+        return f"<article>\n{safe_md}\n</article>"
     if not 1 <= part <= parts:
         raise ValueError(f"part must be 1 ... {parts}, not {part}")
     pieces = []
     if part > 1 and head.strip():
-        pieces.append(head.strip())
+        pieces.append(str(head) if isinstance(head, EnrichedHead) else sanitize_untrusted_text(head.strip()))
     if glossary.strip():
-        pieces.append(f"<definitions>\n{glossary.strip()}\n</definitions>")
-    pieces.append(markdown.strip())
+        pieces.append(f"<definitions>\n{sanitize_untrusted_text(glossary.strip())}\n</definitions>")
+    pieces.append(safe_md)
     body = "\n\n[...]\n\n".join(pieces)
     return f'<article part="{part}/{parts}">\n{body}\n</article>'
 
@@ -514,7 +535,7 @@ def block_messages(
     """
     user = user_message(block, part=part, parts=parts, head=head, glossary=glossary)
     if traits is not None:
-        user += f"\n<traits>\n{traits.strip()}\n</traits>"
+        user += f"\n<traits>\n{sanitize_untrusted_text(traits.strip())}\n</traits>"
     messages = [
         {
             "role": "system",

@@ -73,6 +73,9 @@ MAX_LINES = 100_000
 # so many slots on a long cell give a very slow regex search: a model output must not stop a run.
 MAX_SLOTS = 8  # In one alternative of a template
 MAX_GLUED_SLOTS = 2  # Slots without a separator between them, for example {sd}{min} for "0.392.93"
+MAX_GLUED_PAIRS = 1  # At most one glued slot pair per alternative (prevents polynomial ReDoS)
+MAX_TEMPLATE_CHARS = 256  # Cap template length against ReDoS and cache abuse
+MAX_TEMPLATE_ALTERNATIVES = 8  # Cap '||' alternatives in one template
 MAX_VALUE_CELL_CHARS = 200  # A longer cell is not a value cell: parse_cell does not read it
 
 
@@ -166,6 +169,8 @@ def _literal(text: str) -> str:
 @lru_cache(maxsize=4096)
 def compile_template(template: str) -> re.Pattern[str]:
     """The regex of a cell template. Raises MappingError for an unknown or repeated slot."""
+    if len(template) > MAX_TEMPLATE_CHARS:
+        raise MappingError(f"template is longer than {MAX_TEMPLATE_CHARS} characters")
     leftover = _SLOT.sub("", template)
     if "{" in leftover or "}" in leftover:
         raise MappingError(f"template {template!r} has an unknown slot")
@@ -175,13 +180,23 @@ def compile_template(template: str) -> re.Pattern[str]:
     seen: set[str] = set()
     pos = 0
     glued = 0
+    glued_pairs = 0
     for slots, m in enumerate(_SLOT.finditer(template), start=1):
         between = template[pos : m.start()]
-        glued = glued + 1 if pos and not between else 1
-        if slots > MAX_SLOTS or glued > MAX_GLUED_SLOTS:
+        # Empty separators and numeric/punctuation-only separators (e.g. "1", ".", ",") overlap _NUMBER
+        # and can cause exponential regex backtracking if chained across multiple slots.
+        overlaps_number = not between or (bool(between.strip()) and not between.strip("0123456789., \t\r\n"))
+        if pos and overlaps_number:
+            glued += 1
+            if glued == 2:
+                glued_pairs += 1
+        else:
+            glued = 1
+        if slots > MAX_SLOTS or glued > MAX_GLUED_SLOTS or glued_pairs > MAX_GLUED_PAIRS:
             raise MappingError(
-                f"template {template!r} has more than {MAX_SLOTS} slots, or more than "
-                f"{MAX_GLUED_SLOTS} slots without a separator"
+                f"template {template!r} has more than {MAX_SLOTS} slots, more than "
+                f"{MAX_GLUED_SLOTS} slots without a separator (or with a numeric separator), "
+                f"or more than {MAX_GLUED_PAIRS} glued pair"
             )
         # Only spaces between two slots: the cell must have a space there (the numbers stay apart)
         parts.append(r"\s+" if pos and between and not between.strip() else _literal(between))
@@ -214,7 +229,12 @@ ALTERNATIVE = "||"  # Template alternatives: "{mean} ({min}-{max}) {n} || {mean}
 
 def template_alternatives(template: str) -> list[str]:
     """The alternatives of a template, in their sequence."""
-    return [t.strip() for t in template.split(ALTERNATIVE) if t.strip()]
+    if len(template) > MAX_TEMPLATE_CHARS:
+        raise MappingError(f"template is longer than {MAX_TEMPLATE_CHARS} characters")
+    alts = [t.strip() for t in template.split(ALTERNATIVE) if t.strip()]
+    if len(alts) > MAX_TEMPLATE_ALTERNATIVES:
+        raise MappingError(f"template has more than {MAX_TEMPLATE_ALTERNATIVES} alternatives")
+    return alts
 
 
 def check_template(template: str) -> None:

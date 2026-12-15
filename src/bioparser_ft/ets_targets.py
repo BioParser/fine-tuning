@@ -162,7 +162,7 @@ def _has_individual_count(
     target = next(iter(nums))
     joined = "\n".join([*local_texts, *caption_texts])
     explicit = re.compile(
-        rf"(?i)(?:\bn\s*[=:]?\s*{re.escape(target)}\b|\(\s*{re.escape(target)}\s*\)|"
+        rf"(?i)(?:\bn\s*(?:[=:]\s*)?{re.escape(target)}\b|\(\s*{re.escape(target)}\s*\)|"
         rf"(?:sample\s+size|specimens?|individuals?|males?|females?|adults?|juveniles?)\D{{0,12}}\b{re.escape(target)}\b|"
         rf"\b{re.escape(target)}\s+(?:specimens?|individuals?|males?|females?|adults?|juveniles?)\b)"
     )
