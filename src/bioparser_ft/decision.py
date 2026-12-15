@@ -41,7 +41,6 @@ import json
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -277,27 +276,6 @@ def no_token_id(tok: Any) -> int:
     from .schema import NO_RECORDS
 
     return int(tok(NO_RECORDS, add_special_tokens=False)["input_ids"][0])
-
-
-def choose_threshold(p_no: Sequence[float], empty: Sequence[bool]) -> tuple[float, float]:
-    """The threshold on P("no") with the most right decisions on labeled blocks (NO_RECORDS when
-    P("no") is above it), and the part of the right decisions. The candidates are 0.5 and the
-    midpoints between neighbouring probabilities; of the best ones, the middle one (a margin on both
-    sides)."""
-    if not p_no or len(p_no) != len(empty):
-        raise ValueError("choose_threshold needs one label for each probability")
-    values = sorted(set(p_no))
-    candidates = sorted(
-        {0.5, values[0] / 2, (values[-1] + 1) / 2, *((a + b) / 2 for a, b in pairwise(values))}
-    )
-
-    def accuracy(t: float) -> float:
-        return sum((p > t) == e for p, e in zip(p_no, empty, strict=True)) / len(p_no)
-
-    scores = [accuracy(t) for t in candidates]
-    best = max(scores)
-    tied = [t for t, a in zip(candidates, scores, strict=True) if a == best]
-    return tied[len(tied) // 2], best
 
 
 def _sigmoid(z: float) -> float:

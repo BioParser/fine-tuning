@@ -24,6 +24,8 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
+from .abbreviations import ABBR as _ABBR
+from .abbreviations import definitions, is_abbreviation
 from .coverage import SUPPORT_COLUMNS, all_numbers_in, numbers_in
 from .schema import MODEL_COLUMNS, EnrichedHead, sanitize_untrusted_text
 
@@ -499,40 +501,7 @@ def enrich_head(blocks: Sequence[str], index: int, head: str, *, doc_header: boo
 # names. With GLOSSARY_CHARS = 3000, 78% instead of 63% of the label trait names are in the input
 # of the model (dataset v8). The median glossary has approximately 940 characters.
 GLOSSARY_CHARS = 3_000
-_ABBR = r"[A-Za-z][A-Za-z0-9]{0,11}"
 _ABBR_TOKEN = re.compile(rf"(?<![A-Za-z0-9]){_ABBR}(?![A-Za-z0-9])")
-_PAREN_DEFINITION = re.compile(rf"\(\s*({_ABBR})\s*\)")  # "condylobasal length (CBL)"
-# "CBL - condylobasal length", "CBL: ...", "CBL = ...", at the start of a sentence, a line or a list item
-_LIST_DEFINITION = re.compile(rf"(?:^|[;\n]|\.\s)\s*({_ABBR})\s*(?:=|:|–|—| - |-)\s*[A-Za-z]", re.MULTILINE)
-_GLOSSARY_SENTENCE_END = re.compile(r"(?<=[.;])\s+(?=[A-Z(])|\n+")
-_MAX_DEFINITION_CHARS = 1_200  # A longer "sentence" is a table or a parse error
-
-
-def is_abbreviation(token: str) -> bool:
-    """'CBL', 'FA', 'E', 'M3M3', 'Cm3', 'FmaxE': all capitals, a digit, or a capital after the first letter.
-
-    'Table' and 'Mean' are not abbreviations.
-    """
-    return bool(re.fullmatch(_ABBR, token)) and (
-        token.isupper() or any(c.isdigit() for c in token) or any(c.isupper() for c in token[1:])
-    )
-
-
-def definitions(text: str) -> dict[str, list[str]]:
-    """Map each abbreviation that the text defines to the sentences (or list items) that define it.
-
-    Table rows (lines that start with "|" or "<") are not definitions.
-    """
-    out: dict[str, list[str]] = {}
-    for sentence in _GLOSSARY_SENTENCE_END.split(text):
-        sentence = sentence.strip()
-        if not sentence or len(sentence) > _MAX_DEFINITION_CHARS or sentence[0] in "|<":
-            continue
-        found = {m.group(1) for m in _PAREN_DEFINITION.finditer(sentence)}
-        found |= {m.group(1) for m in _LIST_DEFINITION.finditer(sentence)}
-        for abbreviation in sorted(a for a in found if is_abbreviation(a)):
-            out.setdefault(abbreviation, []).append(sentence)
-    return out
 
 
 def all_block_glossaries(blocks: Sequence[str], head: str = "", max_chars: int = GLOSSARY_CHARS) -> list[str]:

@@ -83,7 +83,7 @@ def test_build_and_inference_make_the_same_table_form(tmp_path: Path) -> None:
 
     from bioparser_ft.build_dataset import build
     from bioparser_ft.infer import prompt_settings as model_settings
-    from bioparser_ft.schema import article_messages
+    from bioparser_ft.schema import article_blocks, block_messages
     from bioparser_ft.train import prompt_settings as dataset_settings
 
     table = (
@@ -107,7 +107,7 @@ def test_build_and_inference_make_the_same_table_form(tmp_path: Path) -> None:
     # Inference makes the same messages from the setting of the training
     settings = dataset_settings(examples)
     assert settings["table_form"] == "labeled"
-    messages = article_messages(article, table_form=settings["table_form"])
+    messages = [block_messages(**b) for b in article_blocks(article, table_form=settings["table_form"])]
     assert examples[0]["messages"][:2] == messages[0]
     # The setting in bioparser_ft.json, and the default for the older adapters
     (tmp_path / "bioparser_ft.json").write_text(json.dumps({"table_form": "labeled"}), encoding="utf-8")

@@ -117,21 +117,6 @@ def test_the_trainer_loss_gets_the_weighted_decision_loss_and_the_logs() -> None
     assert float(trainer.compute_loss(model, dict(inputs)).detach()) == pytest.approx(base, rel=1e-5)
 
 
-def test_the_threshold_separates_a_drifted_adapter() -> None:
-    from bioparser_ft.decision import choose_threshold
-
-    # A drifted adapter: all values near 1, but the blocks without records are higher
-    p_no = [0.88, 0.91, 0.94, 0.95, 0.985, 0.99, 0.995]
-    empty = [False, False, False, False, True, True, True]
-    threshold, accuracy = choose_threshold(p_no, empty)
-    assert 0.95 < threshold < 0.985 and accuracy == 1.0
-    # A healthy adapter keeps a threshold that separates as well as 0.5
-    threshold, accuracy = choose_threshold([0.01, 0.02, 0.9, 0.97], [False, False, True, True])
-    assert 0.02 < threshold < 0.9 and accuracy == 1.0
-    with pytest.raises(ValueError):
-        choose_threshold([], [])
-
-
 def test_the_decision_processor_acts_on_the_first_token_only() -> None:
     from bioparser_ft.decision import DecisionProcessor
 
@@ -171,17 +156,15 @@ def test_the_calibrated_threshold_only_corrects_a_drift_toward_no_records() -> N
 
 
 def test_the_platt_threshold_is_smooth_and_separates() -> None:
-    from bioparser_ft.decision import choose_threshold, platt_threshold
+    from bioparser_ft.decision import platt_threshold
 
     # Separable data: the threshold is between the two groups
     t = platt_threshold([0.88, 0.91, 0.94, 0.95, 0.985, 0.99, 0.995], [False] * 4 + [True] * 3)
     assert 0.95 < t < 0.985
-    # Two separate ranges with the best accuracy: choose_threshold jumps with a small change, the fit
-    # moves little
+    # Two separate ranges with similar accuracy: the logistic fit moves little on a small perturbation
     p_no = [0.1, 0.2, 0.32, 0.35, 0.37, 0.43, 0.5, 0.52, 0.62, 0.64, 0.65, 0.8, 0.9]
     empty = [False, False, False, False, True, True, True, False, False, True, False, True, True]
     moved = [*p_no[:8], 0.6, 0.66, *p_no[10:]]
-    assert abs(choose_threshold(p_no, empty)[0] - choose_threshold(moved, empty)[0]) > 0.2
     assert abs(platt_threshold(p_no, empty) - platt_threshold(moved, empty)) < 0.05
     # No ranking: 0.5
     assert platt_threshold([0.9, 0.1], [False, True]) == 0.5

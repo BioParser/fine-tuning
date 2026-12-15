@@ -31,14 +31,13 @@ from .blocks import _TEXT_WORD, MIN_TEXT_SHARE, _text_share, assign_rows, has_ta
 from .contextfields import _SEX_WORDS, _STAGE_WORDS, _STATISTIC, _effective_captions, _found
 from .coverage import SUPPORT_COLUMNS, numbers_in
 from .document import Document, Table
-from .evidence import _N_CELL, Evidence, index_document, link_records
+from .evidence import Evidence, index_document, link_records
 from .maptask import article_text
 from .schema import MODEL_COLUMNS
 from .taxonnames import article_taxon_names
 from .traitnames import article_trait_names, cell_lines, value_cells
 
 _METHODS_SECTION = re.compile(r"method|material|measurement|study\s+area|sampling|morphometr", re.IGNORECASE)
-_N_HEADER = re.compile(r"(?i)(?:^|\b)(?:n|sample\s*size|no\.?\s*of\s*(?:specimens?|individuals?))(?:\b|$)")
 _SINGLE_SPECIMEN_CUE = re.compile(
     r"(?i)\b(?:holotype|paratype|single\s+specimen|one\s+specimen|one\s+individual|n\s*=\s*1)\b"
 )
@@ -137,67 +136,6 @@ def _has_unit(unit: str, texts: Sequence[str], *, methods_text: str = "") -> boo
     if alpha_parts:
         return all(_unit_pattern(p).search(haystack) for p in alpha_parts)
     return cleaned in haystack
-
-
-def _has_individual_count(
-    n_val: str,
-    record: Mapping[str, str],
-    ev: Evidence,
-    local_texts: Sequence[str],
-    caption_texts: Sequence[str],
-    table: Table | None,
-    line_cache: dict[tuple[str, int, int], tuple[list[str], list[str]]],
-) -> bool:
-    """True if individualCount is genuinely stated at the record's local evidence."""
-    cleaned = n_val.strip()
-    if not cleaned:
-        return True
-    nums = numbers_in(cleaned, min_value=0)
-    if len(nums) != 1:
-        blob = "\n".join([*local_texts, *caption_texts]).casefold()
-        return (
-            _text_share(cleaned, set(_TEXT_WORD.findall(blob)), numbers_in(blob, min_value=0))
-            >= MIN_TEXT_SHARE
-        )
-    target = next(iter(nums))
-    joined = "\n".join([*local_texts, *caption_texts])
-    explicit = re.compile(
-        rf"(?i)(?:\bn\s*(?:[=:]\s*)?{re.escape(target)}\b|\(\s*{re.escape(target)}\s*\)|"
-        rf"(?:sample\s+size|specimens?|individuals?|males?|females?|adults?|juveniles?)\D{{0,12}}\b{re.escape(target)}\b|"
-        rf"\b{re.escape(target)}\s+(?:specimens?|individuals?|males?|females?|adults?|juveniles?)\b)"
-    )
-    if explicit.search(joined):
-        return True
-    if table is not None:
-        vcells = set(value_cells(record, table, ev.cells))
-        for r, c in ev.cells:
-            cell_txt = table.text_at(r, c)
-            if target not in numbers_in(cell_txt, min_value=0):
-                continue
-            if (r, c) not in vcells and _N_CELL.match(cell_txt):
-                return True  # Dedicated n cell attached by evidence._with_n_cell
-            key = (ev.table, r, c)
-            if key not in line_cache:
-                line_cache[key] = cell_lines(table, r, c)
-            col_labels, row_labels = line_cache[key]
-            if any(_N_HEADER.search(lbl) for lbl in (*col_labels, *row_labels)):
-                return True
-            if target != "1":
-                # Value cell itself holds n alongside mean/range (e.g. "40.1 ± 1.2 (38-42) 12")
-                val_nums = {
-                    x for col in SUPPORT_COLUMNS for x in numbers_in(record.get(col, ""), min_value=0)
-                }
-                if target not in val_nums:
-                    return True
-        return bool(target == "1" and _SINGLE_SPECIMEN_CUE.search(joined))
-    # Text sentence evidence
-    if target == "1":
-        return bool(_SINGLE_SPECIMEN_CUE.search(ev.quote))
-    sent_nums = numbers_in(ev.quote, min_value=0)
-    if target not in sent_nums:
-        return False
-    val_nums = {x for col in SUPPORT_COLUMNS for x in numbers_in(record.get(col, ""), min_value=0)}
-    return target not in val_nums
 
 
 def _has_locality(
@@ -350,7 +288,16 @@ def purify_article_records(
             n_ok = (
                 is_single_specimen
                 or (bool(n_nums) and n_nums != {"1"} and n_nums <= full_nums)
-                or _has_individual_count(n_val, record, ev, local_texts, caption_texts, table, line_cache)
+                or (n_nums == {"1"} and any(_SINGLE_SPECIMEN_CUE.search(t) for t in all_local if t))
+                or (
+                    not n_nums
+                    and _text_share(
+                        n_val.strip(),
+                        set(_TEXT_WORD.findall("\n".join(all_local).casefold())),
+                        numbers_in("\n".join(all_local), min_value=0),
+                    )
+                    >= MIN_TEXT_SHARE
+                )
             )
             if not n_ok:
                 record["individualCount"] = ""
@@ -365,11 +312,11 @@ def purify_article_records(
                 record["statisticalMethod"] = ""
                 stats.cells_removed["statisticalMethod"] += 1
 
-        # 7. verbatimTraitUnit: require presence in local evidence, captions, or full PDF (UNITLESS/NA kept)
+        # 7. verbatimTraitUnit: require presence in full PDF (all_local is a subset of full_text; UNITLESS/NA kept)
         if unit := record.get("verbatimTraitUnit", ""):
             if unit not in unit_cache:
                 unit_cache[unit] = _has_unit(unit, (), methods_text=full_text)
-            if not unit_cache[unit] and not _has_unit(unit, all_local):
+            if not unit_cache[unit]:
                 record["verbatimTraitUnit"] = ""
                 stats.cells_removed["verbatimTraitUnit"] += 1
 

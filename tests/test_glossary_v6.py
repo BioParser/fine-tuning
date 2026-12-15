@@ -7,7 +7,8 @@ from pathlib import Path
 
 from conftest import CITATION_A, ets_row, write_ets
 
-from bioparser_ft.blocks import block_glossary, definitions, is_abbreviation, prune_cells
+from bioparser_ft.abbreviations import definitions, is_abbreviation
+from bioparser_ft.blocks import block_glossary, prune_cells
 from bioparser_ft.build_dataset import build
 from bioparser_ft.infer import prompt_settings
 from bioparser_ft.rowformat import parse_model_text, to_model_text
@@ -15,7 +16,8 @@ from bioparser_ft.schema import (
     DITTO,
     DITTO_COLUMNS,
     SYSTEM_PROMPT,
-    article_messages,
+    article_blocks,
+    block_messages,
     user_message,
 )
 from bioparser_ft.tsv import canonicalize
@@ -86,7 +88,10 @@ def test_build_and_inference_make_the_same_glossary(tmp_path: Path) -> None:
     assert table_example["glossary"] is True and report["glossary"] is True
     assert f"<definitions>\n{METHODS}\n</definitions>" in table_example["messages"][1]["content"]
     assert report["counts"]["blocks_with_glossary"] >= 1
-    by_part = {m[1]["content"]: m for m in article_messages(_article(), block_chars=5_000, glossary=True)}
+    by_part = {
+        m[1]["content"]: m
+        for m in (block_messages(**b) for b in article_blocks(_article(), block_chars=5_000, glossary=True))
+    }
     for e in examples:
         assert e["messages"][:2] == by_part[e["messages"][1]["content"]]
     # Without --glossary: no definitions, and the setting is False

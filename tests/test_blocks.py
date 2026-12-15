@@ -30,8 +30,8 @@ from bioparser_ft.schema import (
     NO_RECORDS,
     OUTPUT_KEYS,
     SYSTEM_PROMPTS,
-    article_messages,
-    build_messages,
+    article_blocks,
+    block_messages,
     system_prompt,
     user_message,
 )
@@ -172,22 +172,22 @@ def test_system_prompts() -> None:
     assert (
         "<traits>" in system_prompt("compact", two_step=True) and "<traits>" not in SYSTEM_PROMPTS["compact"]
     )
-    assert build_messages("x", prompt="compact")[0]["content"] == SYSTEM_PROMPTS["compact"]
+    assert block_messages("x", prompt="compact")[0]["content"] == SYSTEM_PROMPTS["compact"]
     with pytest.raises(ValueError, match="unknown system prompt"):
         system_prompt("nope")
 
 
-def test_article_messages_split_the_cleaned_text() -> None:
+def test_article_blocks_split_the_cleaned_text() -> None:
     raw = _article(12) + "\n\n# References\n\nSmith, J. 2020. Gone."
-    messages = article_messages(raw, block_chars=5_000, prompt="compact")
+    messages = [block_messages(**b, prompt="compact") for b in article_blocks(raw, block_chars=5_000)]
     assert len(messages) == 3
     assert all(m[0]["content"] == SYSTEM_PROMPTS["compact"] and len(m) == 2 for m in messages)
     assert messages[1][1]["content"].startswith(
         '<article part="2/3">\n# Bats of Somewhere\n\nDoe, J. and Roe, R.'
     )
     assert "Smith, J. 2020" not in json.dumps(messages)  # clean_markdown ran
-    short = article_messages("# T\n\nMus 66.2")
-    assert short == [build_messages("# T\n\nMus 66.2")]  # One block: the same messages as before
+    short = [block_messages(**b) for b in article_blocks("# T\n\nMus 66.2")]
+    assert short == [block_messages("# T\n\nMus 66.2")]  # One block: the same messages as before
 
 
 def test_block_outputs_are_parsed_separately() -> None:
@@ -286,9 +286,9 @@ def test_build_writes_one_example_for_each_block(tmp_path: Path) -> None:
     (record,) = parse_model_text(second[2]["content"]).records
     assert record["verbatimTraitValue"] == "37.42" and record["references"] == CITATION_A
     # The examples are the messages that inference makes for the same article
-    assert [e["messages"][:2] for e in examples] == article_messages(
-        _long_markdown(), block_chars=5_000, prompt="compact"
-    )[:2]
+    assert [e["messages"][:2] for e in examples] == [
+        block_messages(**b, prompt="compact") for b in article_blocks(_long_markdown(), block_chars=5_000)
+    ][:2]
     with pytest.raises(ValueError, match="unknown prompt"):
         build(ets_dir, parsed, out, prompt="nope")
 

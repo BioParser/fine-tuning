@@ -101,7 +101,7 @@ def _short(record: Mapping[str, str], key: str) -> str:
     return " ".join(record.get(FIELD_COLUMNS[key], "").split())
 
 
-def decide_traits_in(table: Table, rows: Sequence[tuple[Record, Evidence]]) -> str:
+def decide_traits_in(rows: Sequence[tuple[Record, Evidence]]) -> str:
     """ "rows" if each trait is a row of the table, "columns" if each trait is a column."""
     votes: Counter[str] = Counter()
     by_trait: dict[str, list[tuple[int, int]]] = defaultdict(list)
@@ -230,7 +230,7 @@ def _majority(values: Sequence[str]) -> tuple[str, int]:
 
 def induce(table: Table, rows: Sequence[tuple[Record, Evidence]]) -> Induction:
     """The mapping of a table from its linked label rows, and its reproduction of the rows."""
-    traits_in = decide_traits_in(table, rows)
+    traits_in = decide_traits_in(rows)
     placed: list[tuple[Record, int, Pattern, tuple[str, ...]]] = []  # record, group, pattern, templates
     keyed: list[tuple[Record, tuple[tuple[int, int], ...]]] = []  # record, value cells
     for rec, ev in rows:

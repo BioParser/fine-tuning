@@ -55,7 +55,7 @@ def columns_rows() -> list[tuple[dict[str, str], Evidence]]:
 
 def test_taxa_in_columns() -> None:
     rows = columns_rows()
-    assert decide_traits_in(COLUMNS, rows) == "rows"
+    assert decide_traits_in(rows) == "rows"
     result = induce(COLUMNS, rows)
     m = result.mapping
     assert (result.rows, result.reproduced, result.missing, result.extra) == (4, 4, 0, 0)

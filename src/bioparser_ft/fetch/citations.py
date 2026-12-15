@@ -52,7 +52,6 @@ class Paper:
     first_author: str = ""
     year: int | None = None
     title: str = ""  # Our best guess from the citation. The search and the PDF check use it.
-    is_thesis: bool = False
     doi: str | None = None  # From the citation or from doi_overrides.tsv
     url: str | None = None  # From doi_overrides.tsv: a landing page or a PDF
     overridden: bool = False  # True if the DOI or the URL comes from doi_overrides.tsv
@@ -186,8 +185,8 @@ def group_papers(tsv_dir: Path, overrides_path: Path | None = None) -> list[Pape
         stems = [p.stem[4:] if p.stem[:4].lower() == "ets_" else p.stem for p, _ in members]
         key = min(stems, key=lambda s: (len(s), s))
         citation = next((c for _, c in members if c), "")
-        first_author, year, title, thesis, doi = parse_citation(citation)
-        paper = Paper(key, citation, [p.name for p, _ in members], first_author, year, title, thesis, doi)
+        first_author, year, title, _thesis, doi = parse_citation(citation)
+        paper = Paper(key, citation, [p.name for p, _ in members], first_author, year, title, doi)
         if gkey.startswith("override:"):
             ov = overrides[_stem_key(members[0][0].name)]
             paper.doi = clean_doi(ov["doi"]) if ov.get("doi") else paper.doi

@@ -421,25 +421,6 @@ def format_summary(summary: Mapping[str, Any], metrics: Sequence[str] | None = N
 
 # The block model (bioparser-evaluate): the scores of the generated outputs of a dataset split.
 
-SCORES = ("precision", "recall", "f1", "accuracy")
-
-
-# The keys of scalar_metrics(), for example "cell_f1"
-SCALAR_METRICS = (
-    *(f"{level}_{score}" for level in METRICS for score in SCORES),
-    "exact_match",
-    "references_exact",
-)
-
-
-def scalar_metrics(summary: Mapping[str, Any]) -> dict[str, float]:
-    """Return the aggregate() values as one flat dict for a log, for example {"cell_f1": 0.8}."""
-    out = {f"{level}_{score}": float(summary[level][score]) for level in METRICS for score in SCORES}
-    for key in ("exact_match", "references_exact"):
-        if key in summary:  # Not there for 0 documents
-            out[key] = float(summary[key])
-    return out
-
 
 def gold_tsv(example: Mapping[str, Any]) -> str | None:
     """Return the gold records of a dataset example, or None if it has no assistant turn.

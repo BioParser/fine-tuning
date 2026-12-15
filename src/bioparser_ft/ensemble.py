@@ -31,7 +31,6 @@ from .document import Document, load_document
 from .evaluate import _field, _taxon
 from .evidence import index_document, linked_records
 from .maptask import accepted_name, article_text, derive_fields
-from .postprocess import ets_dataset
 from .tables import CellRecord, pool_records
 from .taxonnames import article_taxon_names, correct_table_taxa
 from .traitnames import article_trait_names
@@ -264,14 +263,6 @@ def drop_repeated_items(items: Sequence[dict[str, Any]]) -> list[dict[str, Any]]
             seen.add(key)
             out.append(item)
     return out
-
-
-def extract_article(
-    doc: Document, runs: Sequence[Sequence[Record]], min_votes: int, citation: str = ""
-) -> dict[str, Any]:
-    """The ETS form of one article (postprocess.ets_dataset) from the records of more runs of the
-    block model (article_items)."""
-    return ets_dataset(article_items(doc, runs, min_votes), citation)
 
 
 def read_runs(path: Path, names: Sequence[str]) -> dict[str, dict[tuple[int, str], list[dict[str, str]]]]:

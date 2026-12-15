@@ -11,7 +11,7 @@ import pytest
 
 from bioparser_ft.infer import base_model_of_adapter, check_base_model, check_prompt_version
 from bioparser_ft.rowformat import to_model_text
-from bioparser_ft.schema import build_messages
+from bioparser_ft.schema import block_messages
 
 
 def test_check_prompt_version_without_metadata(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -62,9 +62,9 @@ def test_predict_dataset_shows_running_metrics(
     gold = to_model_text([{"verbatimTraitValue": "1.5"}])
     ds = tmp_path / "test.jsonl"
     rows = [
-        {"id": "right", "messages": build_messages("x", gold)},
-        {"id": "empty", "messages": build_messages("y", gold)},
-        {"id": "no-gold", "messages": build_messages("z")},  # Not scored: no assistant turn
+        {"id": "right", "messages": block_messages("x", gold)},
+        {"id": "empty", "messages": block_messages("y", gold)},
+        {"id": "no-gold", "messages": block_messages("z")},  # Not scored: no assistant turn
     ]
     ds.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
     outputs = iter([gold, "", gold])

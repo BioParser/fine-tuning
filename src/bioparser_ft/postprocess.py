@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Mapping, MutableMapping, Sequence
+from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -121,26 +121,6 @@ def ets_dataset(items: Sequence[Mapping[str, Any]], citation: str = "") -> dict[
     return {"bibliographicCitation": citation, "author": CONSTANT_COLUMNS["author"], "records": records}
 
 
-def delivered_tsv_records(records: Iterable[Mapping[str, str]], citation: str = "") -> list[Record]:
-    """The records of the pipeline in the 20 columns of the delivered TSV files (schema.ETS_COLUMNS).
-
-    * references is the citation of the article. If citation is empty, it is the column of the record.
-    * author is BioParser, and taxonRank is in lowercase.
-    * associatedReferences is the cited source or ORIGINAL_STUDY.
-
-    scientificName, traitName and warnings are not in these columns. Write the records with
-    tsv.to_ets_tsv.
-    """
-    out: list[Record] = []
-    for record in records:
-        row = {column: record.get(column, "") for column in ETS_COLUMNS}
-        row["references"] = citation or row["references"]
-        row.update(CONSTANT_COLUMNS)
-        row["taxonRank"] = row["taxonRank"].lower()
-        out.append(row)
-    return out
-
-
 # The block model: the records of the outputs of the blocks of an article.
 
 _ABBREVIATED = re.compile(r"^([A-Z])\.\s*([a-z].*)$")
@@ -184,29 +164,6 @@ class EtsResult:
         )
 
 
-def to_ets_records(
-    model_output: str,
-    *,
-    references: str | None = None,
-    complete: bool = True,
-    fill_taxon_rank: bool = True,
-    expand_genera: bool = True,
-) -> EtsResult:
-    """Turn raw generated text into full 20-column ETS records (ETS column order).
-
-    references: a verified citation (e.g. from the client's Google Scholar lookup or a
-        DOI resolver); when given it replaces whatever the model generated.
-    complete:   pass False when generation stopped without EOS (see infer.Generation).
-    """
-    return block_outputs_to_ets_records(
-        [model_output],
-        [complete],
-        references=references,
-        fill_taxon_rank=fill_taxon_rank,
-        expand_genera=expand_genera,
-    )
-
-
 def block_outputs_to_ets_records(
     outputs: Sequence[str],
     completes: Sequence[bool],
@@ -215,7 +172,7 @@ def block_outputs_to_ets_records(
     fill_taxon_rank: bool = True,
     expand_genera: bool = True,
 ) -> EtsResult:
-    """Like to_ets_records, for the outputs of the blocks of one article (blocks.py), in sequence.
+    """Turn raw generated outputs of the blocks of one article (blocks.py) into full 20-column ETS records.
 
     The parser reads each output separately: a DITTO cell in the first row of a block has no cell
     above, and it does not get a value of the block before. The citation of the first block that has
@@ -261,10 +218,3 @@ def block_outputs_to_ets_records(
     if not out:
         warnings.append("no records parsed")
     return EtsResult(records=out, warnings=warnings, complete=complete)
-
-
-def records_from_json(payload: str | bytes) -> list[Record]:
-    """Inverse of EtsResult.to_json()['records'] with column validation (for API tests)."""
-    data = json.loads(payload)
-    records = data["records"] if isinstance(data, Mapping) else data
-    return [{c: str(r.get(c, "")) for c in ETS_COLUMNS} for r in records]

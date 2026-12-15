@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from .coverage import invented_numbers
@@ -199,12 +199,3 @@ def score_block_full(
         dup_pen=dup_pen,
         error_tags=tuple(dict.fromkeys(tags)),
     )
-
-
-def full_block_verifier() -> Callable[[str, str, str], float]:
-    """Return a verifier callable (output, target, block) -> float using score_block_full."""
-
-    def verify(output: str, target: str, block: str) -> float:
-        return score_block_full(output, target, block).total
-
-    return verify

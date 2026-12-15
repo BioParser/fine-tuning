@@ -33,11 +33,6 @@ from bioparser_ft.schema import DITTO, NO_RECORDS
 from bioparser_ft.vllm_client import Sample, VllmServer
 
 
-def first_p_no(server: VllmServer, adapter: str, prompt: list[int]) -> float:
-    """P("no") of the first answer token (the top 20 log-probabilities of the server)."""
-    return server.first_token_probability(adapter, prompt, "no")
-
-
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--server", default="http://127.0.0.1:8001")
@@ -236,7 +231,9 @@ def main() -> None:
                     tok(render_prompt(processor, r["messages"]), add_special_tokens=False)["input_ids"]
                     for r in train
                 ]
-                train_p = list(pool.map(lambda q: first_p_no(server, name, q), train_prompts))
+                train_p = list(
+                    pool.map(lambda q: server.first_token_probability(name, q, "no"), train_prompts)
+                )
                 empty = [r["messages"][-1]["content"].strip() == NO_RECORDS for r in train]
                 threshold, fitted, accuracy = calibrated_threshold(train_p, empty)
                 print(f"fitted threshold {fitted:.4f}", end="; ")
@@ -244,7 +241,9 @@ def main() -> None:
                     f"decision threshold {threshold:.4f} ({accuracy:.3f} right on {len(train)} training blocks)"
                 )
                 for i, value in zip(
-                    todo, pool.map(lambda i: first_p_no(server, name, prompts[i]), todo), strict=True
+                    todo,
+                    pool.map(lambda i: server.first_token_probability(name, prompts[i], "no"), todo),
+                    strict=True,
                 ):
                     p_no[i] = value
             futures = {pool.submit(greedy, i): i for i in todo}

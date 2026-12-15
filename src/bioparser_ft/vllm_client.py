@@ -61,7 +61,6 @@ class Sample:
     text: str
     tokens: list[int]
     cut: bool  # True when generation stopped at max_tokens (finish_reason == "length")
-    token_logprobs: tuple[float, ...] = ()
 
 
 class VllmServer:
@@ -325,7 +324,6 @@ class VllmServer:
         min_p: float = 0.0,
         top_p: float = 1.0,
         logit_bias: Mapping[int, float] | None = None,
-        return_logprobs: bool = False,
     ) -> list[Sample]:
         """Generate `n` completions for token IDs `prompt`."""
         body: dict[str, Any] = {
@@ -343,20 +341,15 @@ class VllmServer:
             body["min_p"] = min_p
         if logit_bias:
             body["logit_bias"] = {str(token): bias for token, bias in logit_bias.items()}
-        if return_logprobs:
-            body["logprobs"] = 1
         reply = self._post("/v1/completions", body)
         out = []
         for choice in sorted(reply["choices"], key=lambda c: c["index"]):
             tokens = choice.get("token_ids") or []
-            raw_lps = (choice.get("logprobs") or {}).get("token_logprobs") or []
-            token_lps = tuple(float(lp) if lp is not None else 0.0 for lp in raw_lps)
             out.append(
                 Sample(
                     text=choice["text"],
                     tokens=list(tokens),
                     cut=choice.get("finish_reason") == "length",
-                    token_logprobs=token_lps,
                 )
             )
         return out

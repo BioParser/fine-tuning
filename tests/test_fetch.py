@@ -143,7 +143,7 @@ def test_check_pdf() -> None:
     wrong = check_pdf(
         make_pdf("Population genetics of marine snails in the Baltic Sea" + FILLER), title, None
     )
-    assert wrong.usable and not wrong.verified
+    assert wrong.is_pdf and wrong.pages > 0 and not wrong.verified
     assert not check_pdf(b"<html>Access denied</html>", title, None).is_pdf
     # A very small file is an error page
     assert "bytes" in check_pdf(make_pdf(title, pad=0), title, None).reason

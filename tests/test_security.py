@@ -22,9 +22,7 @@ from bioparser_ft.augment import _MEASUREMENT_LEAK, _table_spans
 from bioparser_ft.blocks import _table_rows, enrich_head, extract_html_cells
 from bioparser_ft.chat import check_label_masking, check_prompt, render_prompt, render_training_text
 from bioparser_ft.document import MAX_GRID_CELLS, STRUCTURED_MEMBER, read_structured
-from bioparser_ft.ets_targets import _has_individual_count
 from bioparser_ft.evaluate import _norm
-from bioparser_ft.evidence import Evidence
 from bioparser_ft.induce import _same
 from bioparser_ft.infer import _write_atomic, extract_cache_path, with_traits
 from bioparser_ft.linking import MarkdownSource, discover_markdown, link
@@ -294,12 +292,6 @@ def test_redos_fixes_stay_linear_and_reject_abusive_templates() -> None:
     t0 = time.perf_counter()
     assert parse_to_unicode(b"beginbfchar " * 4_000) == {}
     assert parse_to_unicode(b"beginbfrange " * 4_000) == {}
-    assert time.perf_counter() - t0 < 0.5
-
-    # 6. ets_targets.py \bn\s*(?:[=:]\s*)?
-    t0 = time.perf_counter()
-    ev = Evidence(kind="text", quote="n" + " " * 20_000 + "x")
-    assert not _has_individual_count("12", {}, ev, [ev.quote], [], None, {})
     assert time.perf_counter() - t0 < 0.5
 
 
