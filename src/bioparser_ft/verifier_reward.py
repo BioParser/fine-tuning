@@ -28,6 +28,8 @@ from .rowformat import parse_model_text
 from .schema import NO_RECORDS
 
 _WORD_RE = re.compile(r"[A-Za-z]{3,}")
+_THINK_PREFIX_RE = re.compile(r"^\s*<think>.*?</think>\s*", re.DOTALL)
+_TAXON_QUALIFIERS = frozenset({"cf", "aff", "sp", "spp", "nov", "nr", "var", "ssp", "subsp"})
 
 
 @dataclass(frozen=True)
@@ -46,18 +48,23 @@ class BlockReward:
     error_tags: tuple[str, ...]
 
 
-def _taxon_grounded_in_block(taxon: str, block_cf: str) -> bool:
-    """True if the specific epithet (or only word >=3 chars) of taxon appears in block_cf."""
+def _is_exact_no_records(output: str) -> bool:
+    """True iff output (after optional empty/closed leading <think> block) is strictly NO_RECORDS."""
+    cleaned = _THINK_PREFIX_RE.sub("", output).strip()
+    return cleaned.casefold() == NO_RECORDS.casefold()
+
+
+def _taxon_grounded_in_block(taxon: str, block_words: frozenset[str] | set[str]) -> bool:
+    """True if the specific epithet (whole-word match, no genus-only fallback) appears in block_words."""
     words = _WORD_RE.findall(taxon)
     if not words:
         return True
-    # Match the specific epithet (second word) or final epithet; handles "M. myotis" and trinomials.
-    epithet = words[-1].casefold()
-    if epithet in block_cf:
-        return True
-    if len(words) >= 2 and words[1].casefold() in block_cf:
-        return True
-    return words[0].casefold() in block_cf
+    if len(words) == 1:
+        return words[0].casefold() in block_words
+    epithets = [w.casefold() for w in words[1:] if w.casefold() not in _TAXON_QUALIFIERS]
+    if not epithets:
+        return words[0].casefold() in block_words
+    return epithets[-1] in block_words
 
 
 def _excess_duplicate_fraction(got: Sequence[Mapping[str, str]], want: Sequence[Mapping[str, str]]) -> float:
@@ -82,28 +89,36 @@ def score_block_full(
 ) -> BlockReward:
     """Score one candidate block completion against the gold target and input block text."""
     want = parse_model_text(target).records
-    raw_got = parse_model_text(output, complete=complete, dedupe=False).records
-    got = parse_model_text(output, complete=complete, dedupe=True).records
+    parsed_raw = parse_model_text(output, complete=complete, dedupe=False)
+    parsed = parse_model_text(output, complete=complete, dedupe=True)
+    raw_got = parsed_raw.records
+    got = parsed.records
     tags: list[str] = []
+    exact_no_records = _is_exact_no_records(output)
+    has_format_noise = parsed_raw.malformed_rows > 0 or bool(parsed_raw.warnings) or "```" in output
 
     if not want:
         if not got:
             base = 1.0
             numbers_f1 = value_lenient_f1 = cell_f1 = record_lenient_f1 = 1.0
-            format_pen = 0.0 if NO_RECORDS in output else -1.0
+            format_pen = 0.0 if (exact_no_records and not has_format_noise) else -1.0
             if format_pen < 0.0:
                 tags.append("bad_format")
         else:
             base = 0.0
             numbers_f1 = value_lenient_f1 = cell_f1 = record_lenient_f1 = 0.0
-            format_pen = 0.0
+            format_pen = -0.5 if has_format_noise else 0.0
             tags.append("false_positive_empty")
+            if format_pen < 0.0:
+                tags.append("bad_format")
     else:
         if not got:
             base = 0.0
             numbers_f1 = value_lenient_f1 = cell_f1 = record_lenient_f1 = 0.0
-            format_pen = 0.0 if NO_RECORDS in output else -1.0
-            tags.append("false_negative_empty" if NO_RECORDS in output else "bad_format")
+            format_pen = 0.0 if (exact_no_records and not has_format_noise) else -1.0
+            tags.append(
+                "false_negative_empty" if (exact_no_records and not has_format_noise) else "bad_format"
+            )
         else:
             summary = aggregate([score_document(got, want)])
             numbers_f1 = float(summary["numbers"]["f1"])
@@ -111,7 +126,9 @@ def score_block_full(
             cell_f1 = float(summary["cell"]["f1"])
             record_lenient_f1 = float(summary["record_lenient"]["f1"])
             base = 0.25 * numbers_f1 + 0.30 * value_lenient_f1 + 0.25 * cell_f1 + 0.20 * record_lenient_f1
-            format_pen = 0.0
+            format_pen = -0.5 if has_format_noise else 0.0
+            if format_pen < 0.0:
+                tags.append("bad_format")
             num_p = float(summary["numbers"]["precision"])
             num_r = float(summary["numbers"]["recall"])
             if num_r + 0.15 < num_p and num_r < 0.85:
@@ -133,11 +150,11 @@ def score_block_full(
         if generated > 0 and invented > 0:
             grounding_pen = -float(invented) / float(generated)
             tags.append("invented_number")
-        block_cf = block.casefold()
+        block_words = frozenset(_WORD_RE.findall(block.casefold()))
         ungrounded_taxa = sum(
             1
             for r in got
-            if (t := r.get("verbatimScientificName", "")) and not _taxon_grounded_in_block(t, block_cf)
+            if (t := r.get("verbatimScientificName", "")) and not _taxon_grounded_in_block(t, block_words)
         )
         if ungrounded_taxa > 0:
             taxon_pen = -0.30 * (ungrounded_taxa / len(got))

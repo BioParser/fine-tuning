@@ -116,7 +116,14 @@ def assign_split(
 
 
 def _citation_key(records: Sequence[Record]) -> str:
-    return " ".join(records[0]["references"].split()).casefold() if records else ""
+    return next(
+        (
+            " ".join(r.get("references", "").split()).casefold()
+            for r in records
+            if r.get("references", "").strip()
+        ),
+        "",
+    )
 
 
 def _citation_of(tsv: Path) -> str:
@@ -398,7 +405,6 @@ def build(
     cross_pair_citations: list[str] = []
     train_articles: list[Article] = []  # For the simulated examples
     article_fields: dict[str, dict[str, Any]] = {}
-    enriched_heads: dict[tuple[str, int], str] = {}
 
     def records_row(
         block_id: str,
@@ -472,7 +478,10 @@ def build(
         records, duplicate_rows = unique_article_rows(records, warnings)
         # Preserve original citation for split hashing even if drop_references=True strips ref from targets
         original_citation = _citation_key(records)
-        original_reference = records[0]["references"] if records else ""
+        original_reference = next(
+            (r["references"] for r in records if r.get("references", "").strip()),
+            "",
+        )
 
         cov = label_coverage(markdown, records)
         # Check cheap text-level coverage and --exclude-articles FIRST before loading structured JSON / linking evidence
@@ -485,17 +494,17 @@ def build(
         purified_records: list[dict[str, str]] | None = None
         purified_evidences = None
         purify_cells_removed: Counter[str] = Counter()
-        if (
-            reason is None
-            and (ets_targets or min_evidence_coverage > 0)
-            and pair.markdown.path.suffix == ".zip"
-            and records
-        ):
-            try:
-                doc = load_document(pair.markdown.path, key=example_id)
-            except (OSError, ValueError) as exc:
-                warnings.append(f"structured_content unavailable for evidence check: {exc}")
-                doc = None
+        if reason is None and (ets_targets or min_evidence_coverage > 0) and records:
+            if pair.markdown.path.suffix != ".zip":
+                warnings.append("structured_content unavailable: MinerU .zip required for evidence checks")
+                reason = "structured_content unavailable (.zip required)"
+            else:
+                try:
+                    doc = load_document(pair.markdown.path, key=example_id)
+                except (OSError, ValueError) as exc:
+                    warnings.append(f"structured_content unavailable for evidence check: {exc}")
+                    reason = f"structured_content unavailable: {exc}"
+                    doc = None
         if doc is not None:
             if ets_targets:
                 purified_records, purified_evidences, pstats = purify_article_records(
@@ -677,8 +686,6 @@ def build(
                 continue  # Possibly a table that the curator did not label. Test split matches production 1:1.
             block_id = example_id if len(blocks) == 1 else f"{example_id}#{part}"
             block_head = enrich_head(blocks, part - 1, head, doc_header=doc_header)
-            if doc_header:
-                enriched_heads[(example_id, part)] = block_head
             where: dict[str, Any] = {
                 "block": block,
                 "part": part,
@@ -704,6 +711,7 @@ def build(
                         "two_step": True,
                         "block_chars": block_chars,
                         "glossary": glossary,
+                        **({"doc_header": True} if doc_header else {}),
                         "n_rows": len(block_rows),
                         **({"table_form": table_form} if table_form != DEFAULT_TABLE_FORM else {}),
                         "messages": traits_messages(
@@ -722,13 +730,14 @@ def build(
             factor=augment_factor,
             methods=augment_methods,
             salt=salt,
+            doc_header=doc_header,
         )
         for v in variants:
             where = {
                 "block": v.block.text,
                 "part": v.block.part,
                 "parts": v.block.parts,
-                "head": enriched_heads.get((v.block.article_id, v.block.part), v.block.head),
+                "head": v.block.head,
             }
             extra = {"augment": v.method, "source_id": v.source_id}
             row = records_row(
@@ -741,12 +750,16 @@ def build(
             )
             rows_by_split["train"].append(row)
 
+    from .infer import _write_atomic
+
     out_dir.mkdir(parents=True, exist_ok=True)
     for split, rows in rows_by_split.items():
-        with (out_dir / f"{split}.jsonl").open("w", encoding="utf-8") as fh:
-            # Step 1 of a block before its step 2: inference needs the list of step 1
-            for row in sorted(rows, key=lambda r: (r["article_id"], r["part"], r["task"] != "traits")):
-                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        # Step 1 of a block before its step 2: inference needs the list of step 1
+        ordered = sorted(rows, key=lambda r: (r["article_id"], r["part"], r["task"] != "traits"))
+        _write_atomic(
+            out_dir / f"{split}.jsonl",
+            "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in ordered),
+        )
 
     excluded = [i for i in infos if i.excluded_reason]
     used = [i for i in infos if i.split]
@@ -757,6 +770,7 @@ def build(
         "two_step": two_step,
         "block_chars": block_chars,
         "glossary": glossary,
+        "doc_header": doc_header,
         "ets_targets": ets_targets,
         "drop_references": drop_references,
         **({"table_form": table_form} if table_form != DEFAULT_TABLE_FORM else {}),
@@ -794,9 +808,7 @@ def build(
         ),
         "examples": [asdict(i) for i in infos],
     }
-    (out_dir / "build_report.json").write_text(
-        json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
+    _write_atomic(out_dir / "build_report.json", json.dumps(report, indent=2, ensure_ascii=False))
     return report
 
 

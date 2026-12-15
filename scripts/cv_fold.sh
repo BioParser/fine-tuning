@@ -14,8 +14,8 @@
 # outputs/cv5/<RUN>_f<FOLD>.log, and a line in outputs/cv5/progress.txt. PREDICT=0 skips the
 # predictions (for the runs that get their outputs from the vLLM server: scripts/vllm_predict.py
 # --calibrate-on, which also calibrates, so use it with CALIBRATE=0).
-set -u
-cd "$(dirname "$0")/.." || exit 1
+set -euo pipefail
+cd -- "$(dirname "$0")/.."
 run=$1 data=$2 fold=$3
 shift 3
 d=data/cv5/${data}_f$fold
@@ -40,12 +40,18 @@ if [ "${CALIBRATE:-1}" = 1 ] && ! grep -q '"method": "platt"' "$out/lora_adapter
     exit 1
   fi
 fi
-if [ "${PREDICT:-1}" = 1 ] && { [ ! -s "$out/preds_test.jsonl" ] ||
-    [ "$(wc -l < "$out/preds_test.jsonl")" -lt "$(wc -l < "$d/test.jsonl")" ]; }; then
-  if ! HF_HUB_OFFLINE=1 uv run --offline bioparser-predict --model "$out/lora_adapter" --dataset "$d/test.jsonl" \
-      --max-new-tokens 20000 --out "$out/preds_test.jsonl" >> "$log" 2>&1; then
-    note "FAILED predict $run f$fold"
+if [ "${PREDICT:-1}" = 1 ]; then
+  if [ ! -f "$d/test.jsonl" ]; then
+    note "FAILED predict $run f$fold (missing $d/test.jsonl)"
     exit 1
+  fi
+  if [ ! -s "$out/preds_test.jsonl" ] ||
+      [ "$(wc -l < "$out/preds_test.jsonl")" -lt "$(wc -l < "$d/test.jsonl")" ]; then
+    if ! HF_HUB_OFFLINE=1 uv run --offline bioparser-predict --model "$out/lora_adapter" --dataset "$d/test.jsonl" \
+        --max-new-tokens 20000 --out "$out/preds_test.jsonl" >> "$log" 2>&1; then
+      note "FAILED predict $run f$fold"
+      exit 1
+    fi
   fi
 fi
 note "done $run f$fold"

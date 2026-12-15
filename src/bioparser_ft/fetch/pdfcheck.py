@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import io
-import logging
+import re
 from dataclasses import dataclass
 
 from .matching import title_recall_in_text
 
 MIN_PDF_BYTES = 4096  # A smaller "PDF" is almost always an error page or an empty file
 TITLE_RECALL_OK = 0.6  # The part of the title words that must be in the first pages
-
-logging.getLogger("pypdf").setLevel(logging.ERROR)
 
 
 def is_pdf(data: bytes) -> bool:
@@ -52,7 +50,7 @@ def check_pdf(data: bytes, title: str, doi: str | None, *, min_bytes: int = MIN_
         text = " ".join((reader.pages[i].extract_text() or "") for i in range(min(3, pages)))
     except Exception as exc:  # A damaged or unusual PDF file: keep it, but not as verified
         return PdfCheck(True, False, reason=f"pypdf cannot read the file: {type(exc).__name__}")
-    doi_found = bool(doi and doi.lower() in text.lower().replace(" ", ""))
+    doi_found = bool(doi and re.sub(r"\s+", "", doi.lower()) in re.sub(r"\s+", "", text.lower()))
     if len(text.strip()) < 200:
         return PdfCheck(True, doi_found, pages, None, doi_found, "no text layer: a scanned document?")
     recall = title_recall_in_text(title, text) if title else None

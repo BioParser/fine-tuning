@@ -37,14 +37,15 @@ from .blocks import (
     LabelledBlocks,
     _html_header_rows,
     _table_rows,
+    enrich_head,
     has_table,
     in_block,
     label_blocks,
     prune_cells,
 )
-from .coverage import SUPPORT_COLUMNS, VALUE_COLUMNS, numbers_in
+from .coverage import SUPPORT_COLUMNS, VALUE_COLUMNS, all_numbers_in, numbers_in
 from .maptask import NEW_NAME
-from .schema import MODEL_COLUMNS
+from .schema import MODEL_COLUMNS, EnrichedHead
 
 METHODS = ("cut", "value", "taxon", "negative", "negative_table", "table_permute")
 CUT_CHARS = 24_000
@@ -137,7 +138,7 @@ class Variant:
     block: Block
 
 
-def real_blocks(article: Article) -> list[tuple[str, Block]]:
+def real_blocks(article: Article, *, doc_header: bool = False) -> list[tuple[str, Block]]:
     """The examples that build_dataset made of the article, as (id, block)."""
     lab = article.labelled
     out = []
@@ -145,8 +146,24 @@ def real_blocks(article: Article) -> list[tuple[str, Block]]:
         if not rows and has_table(text):
             continue  # build_dataset does not use these blocks
         block_id = article.id if len(lab.blocks) == 1 else f"{article.id}#{part}"
-        out.append((block_id, Block(article.id, part, len(lab.blocks), text, lab.head, tuple(rows))))
+        head = enrich_head(lab.blocks, part - 1, lab.head, doc_header=doc_header)
+        out.append((block_id, Block(article.id, part, len(lab.blocks), text, head, tuple(rows))))
     return out
+
+
+def _preserve_head_type(original: str, transformed: str) -> str:
+    return EnrichedHead(transformed) if isinstance(original, EnrichedHead) else transformed
+
+
+def _strip_enriched_context(head: str) -> str:
+    if not isinstance(head, EnrichedHead):
+        return head
+    marker = "\n\n<context>\n"
+    if marker in head:
+        return head.split(marker, 1)[0]
+    if head.startswith("<context>\n"):
+        return ""
+    return str(head)
 
 
 def finish(
@@ -176,7 +193,7 @@ def finish(
     allowed = numbers_in(f"{block.text}\n{block.head}", min_value=0)
     for row in out:
         for col in VALUE_COLUMNS:
-            if not numbers_in(row.get(col, ""), min_value=0) <= allowed:
+            if not all_numbers_in(row.get(col, ""), allowed, min_value=0):
                 return "a number of the target is not in the input"
     if not out and has_table(block.text) and not allow_empty_table:
         return "a table without rows"  # As build_dataset: perhaps a table that the curator did not label
@@ -216,13 +233,20 @@ def value_variant(block: Block, rng: random.Random) -> Block | str:
     factor = Decimal(1)
     while abs(factor - 1) < Decimal(str(MIN_VALUE_CHANGE)):
         factor = Decimal(str(round(rng.uniform(low, high), 4)))
+    pct_values: set[Decimal] = set()
+    for rec in block.rows:
+        if rec.get("verbatimTraitUnit", "").strip() == "%":
+            for col in SUPPORT_COLUMNS:
+                for token in _NUMBER.findall(rec.get(col, "")):
+                    if parsed := _decimal(token):
+                        pct_values.add(parsed[0])
     places: dict[Decimal, int] = {}  # Each decimal value of the rows, and its most decimals there
     for rec in block.rows:
         if rec.get("verbatimTraitUnit", "").strip() == "%":
             continue  # Never scale percentages past physical [0, 100] bounds
         for col in SUPPORT_COLUMNS:
             for token in _NUMBER.findall(rec.get(col, "")):
-                if parsed := _decimal(token):
+                if (parsed := _decimal(token)) and parsed[0] not in pct_values:
                     places[parsed[0]] = max(places.get(parsed[0], 0), parsed[1])
     if not places:
         return "no decimal value in the rows"
@@ -252,7 +276,8 @@ def value_variant(block: Block, rng: random.Random) -> Block | str:
     ]
     if any(_in_order(old) and not _in_order(rec) for old, rec in zip(block.rows, rows, strict=True)):
         return "min, value and max out of order"
-    text, head = _NUMBER.sub(one, block.text), _NUMBER.sub(one, block.head)
+    text = _NUMBER.sub(one, block.text)
+    head = _preserve_head_type(block.head, _NUMBER.sub(one, block.head))
     if text == block.text:
         return "no value of the rows is in the block"
     return finish(replace(block, text=text, head=head), rows)
@@ -406,7 +431,8 @@ def taxon_variant(
     def one(m: re.Match[str]) -> str:
         return _same_case(forms[re.sub(r"\s+", "", m.group(0)).casefold()], m.group(0))
 
-    text, head, new_citations = (pattern.sub(one, s) for s in (block.text, block.head, citations))
+    text, raw_head, new_citations = (pattern.sub(one, s) for s in (block.text, block.head, citations))
+    head = _preserve_head_type(block.head, raw_head)
     new_words = set(re.findall(r"[a-z]+", f"{text}\n{head}\n{new_citations}".casefold()))
     new_epithets = set(epithet_of.values())
     old_words = {g.casefold() for g in species} | {e for _, e in epithet_of if e not in new_epithets}
@@ -474,7 +500,10 @@ def negative_variant(block: Block) -> Block | str:
     removed: set[str] = set()
     for a, b in spans:
         removed |= numbers_in(block.text[a:b])
-    allowed = numbers_in(f"{text}\n{block.head}", min_value=0)
+    # Strip cross-block <context> from negative variants so measurement sentences/continued table
+    # captions from earlier blocks are not re-injected into a table-removed negative block.
+    neg_head = _strip_enriched_context(block.head)
+    allowed = numbers_in(f"{text}\n{neg_head}", min_value=0)
     rows = []
     for rec in block.rows:
         cells = [rec.get(c, "") for c in SUPPORT_COLUMNS]
@@ -482,13 +511,13 @@ def negative_variant(block: Block) -> Block | str:
             if _stated_in_a_sentence(rec, text):
                 rows.append(rec)
             continue
-        if all(numbers_in(cell, min_value=0) <= allowed for cell in cells) and in_block(
-            rec, text, block.head
+        if all(all_numbers_in(cell, allowed, min_value=0) for cell in cells) and in_block(
+            rec, text, neg_head
         ):
             rows.append(rec)
     if not rows and _MEASUREMENT_LEAK.search(text):
         return "remaining text still contains measurements"
-    return finish(replace(block, text=text), rows, strict=False)
+    return finish(replace(block, text=text, head=neg_head), rows, strict=False)
 
 
 def is_non_measurement_table(block_text: str) -> bool:
@@ -501,25 +530,46 @@ def is_non_measurement_table(block_text: str) -> bool:
     return _NON_MEASUREMENT_TABLE_CUE.search(block_text) is not None
 
 
-def negative_table_blocks(article: Article) -> list[tuple[str, Block]]:
+def negative_table_blocks(article: Article, *, doc_header: bool = False) -> list[tuple[str, Block]]:
     """Verified non-measurement table blocks from an article (hard negatives with <table>)."""
     lab = article.labelled
     out: list[tuple[str, Block]] = []
     for part, (text, rows) in enumerate(zip(lab.blocks, lab.rows, strict=True), start=1):
         if rows or not is_non_measurement_table(text):
             continue
+        head = enrich_head(lab.blocks, part - 1, lab.head, doc_header=doc_header)
         out.append(
             (
                 f"{article.id}#{part}~negative_table",
-                Block(article.id, part, len(lab.blocks), text, lab.head, ()),
+                Block(article.id, part, len(lab.blocks), text, head, ()),
             )
         )
     return out
 
 
+def _reorder_rows_for_text(rows: Sequence[Row], new_text: str) -> list[Row]:
+    """Reorder target rows to match the reading order of their values inside `new_text`."""
+    token_positions: dict[str, int] = {}
+    for m in _NUMBER.finditer(new_text):
+        for canon in numbers_in(m.group(0), min_value=0):
+            token_positions.setdefault(canon, m.start())
+
+    def row_key(indexed: tuple[int, Row]) -> tuple[int, int]:
+        idx, rec = indexed
+        positions = [
+            token_positions[n]
+            for col in SUPPORT_COLUMNS
+            for n in numbers_in(rec.get(col, ""), min_value=0)
+            if n in token_positions
+        ]
+        return (min(positions) if positions else len(new_text), idx)
+
+    return [rec for _, rec in sorted(enumerate(rows), key=row_key)]
+
+
 def table_permute_variant(block: Block, rng: random.Random) -> Block | str:
-    """Permute non-header data rows in HTML measurement tables (without rowspan) to break row-order
-    and ditto memorization while preserving exact table semantics."""
+    """Permute non-header data rows in HTML measurement tables (without rowspan/tfoot) to break
+    row-order and ditto memorization while preserving exact table semantics and target ordering."""
     values: set[str] = set()
     for rec in block.rows:
         for col in SUPPORT_COLUMNS:
@@ -534,7 +584,8 @@ def table_permute_variant(block: Block, rng: random.Random) -> Block | str:
 
     for tbl_start, tbl_end in _iter_html_table_spans(block.text):
         table = block.text[tbl_start:tbl_end]
-        if not (numbers_in(table) & values) or "rowspan" in table.casefold():
+        table_lower = table.translate(_ASCII_LOWER)
+        if not (numbers_in(table) & values) or "rowspan" in table_lower or "<tfoot" in table_lower:
             continue
         start, rows, end = _table_rows(table)
         if len(rows) < 4:
@@ -570,10 +621,14 @@ def table_permute_variant(block: Block, rng: random.Random) -> Block | str:
     if not changed:
         return "no permutable HTML measurement table"
     pieces.append(block.text[last:])
-    return finish(replace(block, text="".join(pieces)), block.rows)
+    new_text = "".join(pieces)
+    reordered = _reorder_rows_for_text(block.rows, new_text)
+    return finish(replace(block, text=new_text), reordered)
 
 
-def cut_blocks(article: Article, cut_chars: int = CUT_CHARS) -> list[tuple[str, Block]]:
+def cut_blocks(
+    article: Article, cut_chars: int = CUT_CHARS, *, doc_header: bool = False
+) -> list[tuple[str, Block]]:
     """The blocks of the article with the block size cut_chars that are not real blocks, as (id, block)."""
     lab = label_blocks(article.markdown, article.records, cut_chars)
     real = set(article.labelled.blocks)
@@ -581,10 +636,11 @@ def cut_blocks(article: Article, cut_chars: int = CUT_CHARS) -> list[tuple[str, 
     for part, (text, rows) in enumerate(zip(lab.blocks, lab.rows, strict=True), start=1):
         if text in real or (not rows and has_table(text)):
             continue
+        head = enrich_head(lab.blocks, part - 1, lab.head, doc_header=doc_header)
         out.append(
             (
                 f"{article.id}~cut#{part}",
-                Block(article.id, part, len(lab.blocks), text, lab.head, tuple(rows)),
+                Block(article.id, part, len(lab.blocks), text, head, tuple(rows)),
             )
         )
     return out
@@ -641,6 +697,7 @@ def simulate(
     salt: str = "",
     cut_chars: int = CUT_CHARS,
     max_per_article: int | None = None,
+    doc_header: bool = False,
 ) -> tuple[list[Variant], dict[str, Any]]:
     """The simulated examples for the train articles: (factor - 1) * real_examples of them, or all
     the variants that pass the checks if there are fewer. The same salt gives the same result."""
@@ -659,13 +716,13 @@ def simulate(
 
     for article in articles:
         if "cut" in candidates:
-            for variant_id, block in cut_blocks(article, cut_chars):
+            for variant_id, block in cut_blocks(article, cut_chars, doc_header=doc_header):
                 add("cut", variant_id, article.id, finish(block, block.rows))
         if "negative_table" in candidates:
-            for variant_id, block in negative_table_blocks(article):
+            for variant_id, block in negative_table_blocks(article, doc_header=doc_header):
                 add("negative_table", variant_id, article.id, finish(block, (), allow_empty_table=True))
         genera = {r.get("verbatimScientificName", "").split(" ")[0] for r in article.records}
-        for block_id, block in real_blocks(article):
+        for block_id, block in real_blocks(article, doc_header=doc_header):
             if not block.rows:
                 continue  # A block of text without rows: nothing to change
             for method in ("value", "taxon", "negative", "table_permute"):

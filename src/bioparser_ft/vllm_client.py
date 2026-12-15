@@ -6,6 +6,7 @@ container launched by scripts/vllm_server.sh.
 
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import os
@@ -19,10 +20,21 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-HOST_ROOT = (
-    Path(__file__).resolve().parents[2]
-)  # Project root mounted at /project inside the server container
+
+def _discover_host_root() -> Path:
+    """Resolve repository/project root mounted at /project in the vLLM container (wheel-safe)."""
+    if env_root := os.environ.get("BIOPARSER_PROJECT_ROOT"):
+        return Path(env_root).resolve()
+    here = Path(__file__).resolve()
+    for candidate in (Path.cwd().resolve(), *Path.cwd().resolve().parents, *here.parents):
+        if (candidate / "pyproject.toml").is_file():
+            return candidate
+    return Path.cwd().resolve()
+
+
+HOST_ROOT = _discover_host_root()
 MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+_RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -79,12 +91,16 @@ class VllmServer:
         api_key: str | None = None,
         ssl_context: ssl.SSLContext | None = None,
         max_response_bytes: int = MAX_RESPONSE_BYTES,
+        max_retries: int = 3,
+        retry_backoff: float = 1.0,
     ) -> None:
         self.url = _validate_server_url(url)
         self.timeout = timeout
         self.container_root = container_root
         self.api_key = api_key if api_key is not None else os.environ.get("VLLM_API_KEY") or None
         self.max_response_bytes = max_response_bytes
+        self.max_retries = max(1, max_retries)
+        self.retry_backoff = max(0.0, retry_backoff)
         handlers: list[urllib.request.BaseHandler] = [
             urllib.request.HTTPHandler(),
             urllib.request.HTTPSHandler(context=ssl_context),
@@ -108,10 +124,49 @@ class VllmServer:
             raise ValueError(f"{self.url}: response exceeded {self.max_response_bytes} bytes")
         return data
 
-    def _get(self, path: str, *, timeout: float) -> tuple[int, bytes]:
+    def _retry_delay(self, attempt: int, retry_after: str | None = None) -> float:
+        if retry_after:
+            try:
+                wait = float(retry_after.strip())
+                if math.isfinite(wait) and wait >= 0:
+                    return min(wait, 60.0)
+            except ValueError:
+                pass
+        return float(self.retry_backoff * (2**attempt))
+
+    def _open_with_retries(
+        self, request: urllib.request.Request, *, timeout: float, retries: int | None = None
+    ) -> tuple[int, bytes]:
+        attempts = max(1, self.max_retries if retries is None else retries)
+        for attempt in range(attempts):
+            try:
+                with self._opener.open(request, timeout=timeout) as response:
+                    return int(response.status), self._read_bounded(response)
+            except urllib.error.HTTPError as exc:
+                if exc.code not in _RETRYABLE_STATUS or attempt == attempts - 1:
+                    raise
+                delay = self._retry_delay(attempt, exc.headers.get("Retry-After") if exc.headers else None)
+                if delay > 0:
+                    time.sleep(delay)
+            except TimeoutError:
+                raise
+            except urllib.error.URLError as exc:
+                if isinstance(exc.reason, TimeoutError) or attempt == attempts - 1:
+                    raise
+                delay = self._retry_delay(attempt)
+                if delay > 0:
+                    time.sleep(delay)
+            except (OSError, http.client.HTTPException):
+                if attempt == attempts - 1:
+                    raise
+                delay = self._retry_delay(attempt)
+                if delay > 0:
+                    time.sleep(delay)
+        raise RuntimeError("unreachable")
+
+    def _get(self, path: str, *, timeout: float, retries: int | None = None) -> tuple[int, bytes]:
         request = urllib.request.Request(self.url + path, headers=self._headers(), method="GET")
-        with self._opener.open(request, timeout=timeout) as response:
-            return int(response.status), self._read_bounded(response)
+        return self._open_with_retries(request, timeout=timeout, retries=retries)
 
     def _post(self, path: str, body: Mapping[str, Any]) -> Any:
         request = urllib.request.Request(
@@ -120,8 +175,8 @@ class VllmServer:
             headers=self._headers({"Content-Type": "application/json"}),
             method="POST",
         )
-        with self._opener.open(request, timeout=self.timeout) as response:
-            text = self._read_bounded(response).decode("utf-8")
+        _, raw = self._open_with_retries(request, timeout=self.timeout)
+        text = raw.decode("utf-8")
         return json.loads(text) if text.strip().startswith(("{", "[")) else text
 
     def wait(self, seconds: float = 900.0) -> None:
@@ -129,7 +184,7 @@ class VllmServer:
         end = time.monotonic() + seconds
         while True:
             try:
-                status, _ = self._get("/health", timeout=10)
+                status, _ = self._get("/health", timeout=10, retries=1)
                 if status == 200:
                     return
             except OSError:

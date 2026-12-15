@@ -743,19 +743,35 @@ def report(articles: Sequence[ArticleLinks]) -> dict[str, Any]:
 
 
 def write_links(articles: Sequence[ArticleLinks], path: Path) -> None:
-    """One JSON line for each label row: the article, the row and its evidence."""
-    with path.open("w", encoding="utf-8") as fh:
-        for a in articles:
-            for i, (row, ev) in enumerate(zip(a.rows, a.evidence, strict=True)):
-                line = {
-                    "article": a.id,
-                    "path": str(a.path),
-                    "row": i,
-                    "excluded": a.excluded,
-                    "record": row,
-                    "evidence": asdict(ev),
-                }
-                fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+    """One JSON line for each label row: the article, the row and its evidence (atomic write)."""
+    import contextlib
+    import os
+    import tempfile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
+        ) as fh:
+            tmp_path = fh.name
+            for a in articles:
+                for i, (row, ev) in enumerate(zip(a.rows, a.evidence, strict=True)):
+                    line = {
+                        "article": a.id,
+                        "path": str(a.path),
+                        "row": i,
+                        "excluded": a.excluded,
+                        "record": row,
+                        "evidence": asdict(ev),
+                    }
+                    fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_path)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -769,10 +785,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     args = ap.parse_args(argv)
     articles = link_articles(args.tsv_dir, args.markdown_dir, args.manifest, only=args.only)
+    from .infer import _write_atomic
+
     args.out_dir.mkdir(parents=True, exist_ok=True)
     write_links(articles, args.out_dir / "links.jsonl")
     result = report(articles)
-    (args.out_dir / "report.json").write_text(json.dumps(result, indent=2, ensure_ascii=False))
+    _write_atomic(args.out_dir / "report.json", json.dumps(result, indent=2, ensure_ascii=False))
     print(
         f"{result['articles']} articles ({result['articles_excluded']} excluded), {result['rows']} label rows, "
         f"{result['rows_of_used_articles']} in the used articles"

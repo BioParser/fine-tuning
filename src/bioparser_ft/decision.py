@@ -94,6 +94,14 @@ class DecisionState:
     count: int = 0
     handles: list[Any] = field(default_factory=list)
 
+    def close(self) -> None:
+        """Remove all registered forward hooks and release any retained hidden-state tensor."""
+        self.hidden = None
+        while self.handles:
+            handle = self.handles.pop()
+            if hasattr(handle, "remove"):
+                handle.remove()
+
 
 def decision_term(
     hidden: Any,
@@ -152,8 +160,13 @@ def add_decision_loss(trainer: Any, tok: Any, weight: float) -> DecisionState:
     ) -> Any:
         input_ids, labels = inputs.get("input_ids"), inputs.get("labels")
         state.hidden = None
-        result = original(model, inputs, return_outputs=return_outputs, num_items_in_batch=num_items_in_batch)
-        hidden, state.hidden = state.hidden, None
+        try:
+            result = original(
+                model, inputs, return_outputs=return_outputs, num_items_in_batch=num_items_in_batch
+            )
+            hidden = state.hidden
+        finally:
+            state.hidden = None
         if not model.training or hidden is None or input_ids is None or labels is None:
             return result
         term = decision_term(hidden, head.weight, input_ids, labels, state.skip)
@@ -168,7 +181,13 @@ def add_decision_loss(trainer: Any, tok: Any, weight: float) -> DecisionState:
         # loss of each micro-batch by the accumulation steps.
         examples = args.per_device_train_batch_size
         if num_items_in_batch is not None:
-            examples *= args.gradient_accumulation_steps
+            accum = max(
+                1,
+                int(
+                    getattr(trainer, "current_gradient_accumulation_steps", args.gradient_accumulation_steps)
+                ),
+            )
+            examples *= accum
         extra = state.weight * ce / examples
         if return_outputs:
             loss, outputs = result
@@ -366,8 +385,11 @@ def calibrate_main(argv: Sequence[str] | None = None) -> None:
         # The probe, to fit the threshold again without the GPU
         "probe": {"p_no": [round(p, 6) for p in p_no], "empty": empty},
     }
-    (args.adapter / "bioparser_ft.json").write_text(
-        json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8"
+    from .infer import _write_atomic
+
+    _write_atomic(
+        args.adapter / "bioparser_ft.json",
+        json.dumps(meta, indent=2, ensure_ascii=False),
     )
     print(
         f"{args.adapter}: threshold {threshold:.4f}; right decisions on {len(rows)} training blocks "

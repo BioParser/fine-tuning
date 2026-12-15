@@ -150,27 +150,25 @@ def fused_weighted_loss(
     if log_probs.ndim == 1 and log_probs.shape[0] == int(shift_mask.sum().item()):
         w = weights_2d[shift_mask].to(device=log_probs.device, dtype=log_probs.dtype)
         return (per_token * w).sum() / _denom(w)
-    # Fallback for unexpected shape: flatten valid mask
-    flat_w = weights_2d.reshape(-1)[: per_token.numel()].to(device=log_probs.device, dtype=log_probs.dtype)
-    return (per_token.reshape(-1) * flat_w).sum() / _denom(flat_w)
+    raise ValueError(
+        f"unexpected fused log_probs shape {tuple(log_probs.shape)} for weights {tuple(weights_2d.shape)} "
+        f"(active tokens={int(shift_mask.sum().item())})"
+    )
 
 
 def _dataset_mean_seq_weight(train_dataset: Any, length_alpha: float) -> float | None:
     """Compute dataset-wide E[L_i^length_alpha] over active response lengths L_i > 0."""
     if train_dataset is None:
         return None
-    try:
-        cols = getattr(train_dataset, "column_names", None) or ()
-        if "labels" not in cols:
-            return None
-        totals = []
-        for lbls in train_dataset["labels"]:
-            n = sum(1 for x in lbls[1:] if x != IGNORE)
-            if n > 0:
-                totals.append(float(n) ** length_alpha)
-        return (sum(totals) / len(totals)) if totals else None
-    except Exception:
+    cols = getattr(train_dataset, "column_names", None) or ()
+    if "labels" not in cols:
         return None
+    totals = []
+    for lbls in train_dataset["labels"]:
+        n = sum(1 for x in lbls[1:] if x != IGNORE)
+        if n > 0:
+            totals.append(float(n) ** length_alpha)
+    return (sum(totals) / len(totals)) if totals else None
 
 
 def attach_weighted_sft_loss(trainer: Any, tok: Any, cfg: SftLossConfig) -> None:

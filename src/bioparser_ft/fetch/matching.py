@@ -72,7 +72,8 @@ def verify(
     # The online year and the print year of an article can be different
     year_ok = year is None or cand_year is None or abs(cand_year - year) <= 1
     fa = norm(first_author)
-    author_ok = bool(fa) and any(fa in norm(a) for a in cand_authors if a)
+    author_pat = re.compile(rf"(?<!\w){re.escape(fa)}(?!\w)") if fa else None
+    author_ok = author_pat is not None and any(author_pat.search(norm(a)) for a in cand_authors if a)
     if len(cand) < 3:
         confidence = "low"
     elif recall >= 0.9 and precision >= 0.7 and year_ok and author_ok:

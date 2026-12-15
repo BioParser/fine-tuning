@@ -17,7 +17,9 @@ import json
 from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
+from bioparser_ft.infer import _write_atomic
 from bioparser_ft.rowformat import parse_model_text
 from bioparser_ft.schema import MODEL_COLUMNS
 
@@ -26,9 +28,9 @@ FOLDS = 5
 
 def run_lines(
     run: str, data: str, runs_dir: Path, data_dir: Path, folds: Sequence[int] = range(FOLDS)
-) -> list[dict[str, object]] | None:
+) -> list[dict[str, Any]] | None:
     """The lines of one run, or None if a fold is not complete."""
-    lines: list[dict[str, object]] = []
+    lines: list[dict[str, Any]] = []
     for k in folds:
         test = data_dir / f"{data}_f{k}" / "test.jsonl"
         preds = runs_dir / f"{run}_f{k}" / "preds_test.jsonl"
@@ -79,12 +81,13 @@ def main() -> None:
                 item = json.loads(line)
                 if (item["run"], int(item["fold"])) not in written:
                     kept.append(line)
-    with args.out.open("w", encoding="utf-8") as fh:
-        fh.writelines(kept)
-        for run, lines in new.items():
-            if lines:
-                fh.writelines(json.dumps(x, ensure_ascii=False) + "\n" for x in lines)
-                print(f"{run}: {len(lines)} article lines, {sum(len(x['records']) for x in lines)} records")  # type: ignore[arg-type]
+    out_chunks = list(kept)
+    for run, lines in new.items():
+        if lines:
+            out_chunks.extend(json.dumps(x, ensure_ascii=False) + "\n" for x in lines)
+            n_records = sum(len(x["records"]) for x in lines)
+            print(f"{run}: {len(lines)} article lines, {n_records} records")
+    _write_atomic(args.out, "".join(out_chunks))
 
 
 if __name__ == "__main__":

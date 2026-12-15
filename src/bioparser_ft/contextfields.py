@@ -36,11 +36,16 @@ _SEX_WORDS = (
 _STAGE_WORDS = (
     (re.compile(r"\bsub-?adults?\b|\bsubad\.", re.I), "Subadult"),
     (re.compile(r"\bjuveniles?\b|\bjuv\.", re.I), "Juvenile"),
-    (re.compile(r"\badults?\b|\bad\.", re.I), "Adult"),
+    (re.compile(r"(?<!sub-)(?<!sub)\badults?\b|\bad\.", re.I), "Adult"),
 )
-_STATISTIC = re.compile(
-    r"\b(?:(?i:standard deviations?|standard errors?(?: of the mean)?)|S\.E\.M\.|S\.D\.|S\.E\.|SEM|SD|SE)(?!\w)"
+_STATISTIC_STRONG = re.compile(
+    r"\b(?:(?i:standard deviations?|standard errors?(?: of the mean)?)|S\.E\.M\.|S\.D\.|S\.E\.|SEM|SD)(?!\w)"
 )
+# Bare "SE" must not match compass directions like "SE Brazil", "SE USA", "in SE Europe", or "NW/SE".
+_STATISTIC_SE = re.compile(
+    r"(?<!\w)(?<!in\s)(?<!from\s)(?<!near\s)(?<!of\s)(?<!to\s)(?<!NW/)(?<!NE/)(?<!SW/)SE(?!\w)(?!\s+[A-Z])"
+)
+_STATISTIC = re.compile(rf"(?:{_STATISTIC_STRONG.pattern}|{_STATISTIC_SE.pattern})")
 _CONTINUED_CAPTION = re.compile(
     r"^\s*(?:table|tab\.|tabla|tabela|tableau)\s*([A-Z]?\d+)\b.*?(?:continued|cont\.|contd\.?)",
     re.IGNORECASE,
@@ -48,30 +53,39 @@ _CONTINUED_CAPTION = re.compile(
 _TABLE_NUM = re.compile(r"^\s*(?:table|tab\.|tabla|tabela|tableau)\s*([A-Z]?\d+)\b", re.IGNORECASE)
 
 
-def _effective_captions(table: Table, doc: Document) -> list[str]:
-    """Return [caption, *footnotes] for table, inheriting parent caption on continued tables."""
-    texts = [table.caption, *table.footnotes]
-    parent: Table | None = None
+def _find_parent_table(table: Table, doc: Document) -> Table | None:
     if table.continues:
         parent = next((t for t in doc.tables if t.id == table.continues), None)
-    if parent is None:
-        m_cont = _CONTINUED_CAPTION.match(table.caption or "")
-        if m_cont:
-            target_num = m_cont.group(1).casefold()
-            for prev in doc.tables:
-                if prev.id == table.id:
-                    break
-                m_prev = _TABLE_NUM.match(prev.caption or "")
-                if (
-                    m_prev
-                    and m_prev.group(1).casefold() == target_num
-                    and not _CONTINUED_CAPTION.match(prev.caption or "")
-                ):
-                    parent = prev
-                    break
-    if parent is not None:
-        texts = [table.caption, parent.caption, *table.footnotes, *parent.footnotes]
-    return texts
+        if parent is not None:
+            return parent
+    m_cont = _CONTINUED_CAPTION.match(table.caption or "")
+    if m_cont:
+        target_num = m_cont.group(1).casefold()
+        for prev in doc.tables:
+            if prev.id == table.id:
+                break
+            m_prev = _TABLE_NUM.match(prev.caption or "")
+            if (
+                m_prev
+                and m_prev.group(1).casefold() == target_num
+                and not _CONTINUED_CAPTION.match(prev.caption or "")
+            ):
+                return prev
+    return None
+
+
+def _effective_captions(table: Table, doc: Document) -> list[str]:
+    """Return [captions..., *footnotes...] for table, walking multi-hop continued-table chains."""
+    captions = [table.caption]
+    footnotes = list(table.footnotes)
+    seen = {table.id}
+    cur = table
+    while (parent := _find_parent_table(cur, doc)) is not None and parent.id not in seen:
+        seen.add(parent.id)
+        captions.append(parent.caption)
+        footnotes.extend(parent.footnotes)
+        cur = parent
+    return [*captions, *footnotes]
 
 
 def _found(
@@ -80,19 +94,19 @@ def _found(
     """The field values that the texts state, each one time. A whole label can also be a code ("F", "♂♂")."""
     out: list[str] = []
     for text in texts:
-        value = CELL_CODES.get(column, {}).get(text.strip().casefold()) if labels else None
-        if value is None:
-            # "subadults" is not also "adults", "females" is not also "males": the first word wins in each text
-            value = next((v for pattern, v in words if pattern.search(text)), None)
-            if value is not None and column == "sex":
-                both = re.search(r"\bfemales?\b|♀", text, re.I) and re.search(
-                    r"(?<!fe)\bmales?\b|♂", text, re.I
-                )
-                if both and value != "Mixed":
-                    out += [v for v in ("Female", "Male") if v not in out]
-                    continue
-        if value is not None and value not in out:
-            out.append(value)
+        code_value = CELL_CODES.get(column, {}).get(text.strip().casefold()) if labels else None
+        if code_value is not None:
+            if code_value not in out:
+                out.append(code_value)
+            continue
+        matched = [v for pattern, v in words if pattern.search(text)]
+        if column == "sex" and "Mixed" in matched:
+            if "Mixed" not in out:
+                out.append("Mixed")
+            continue
+        for v in matched:
+            if v not in out:
+                out.append(v)
     return out
 
 
@@ -110,16 +124,31 @@ def _places(item: dict[str, Any], doc: Document) -> tuple[list[list[str]], Table
 
 
 def _choose(levels: list[list[str]], model: str, *, caption_level: int | None, sex: bool) -> str:
+    model_cf = model.strip().casefold()
     for n, values in enumerate(levels):
         if not values:
             continue
         if len(values) == 1:
             return values[0]
-        if model in values:
-            return model
+        if model_cf:
+            for v in values:
+                if v.casefold() == model_cf:
+                    return v
         if sex and n == caption_level and "Female" in values and "Male" in values:
             return "Mixed"
         return ""
+    return ""
+
+
+def _find_statistic(places: Sequence[Sequence[str]]) -> str:
+    """Find dispersion statistic across place levels, preferring unambiguous terms over bare 'SE'."""
+    for texts in places:
+        for text_part in texts:
+            if m := _STATISTIC_STRONG.search(text_part):
+                return m.group(0)
+        for text_part in texts:
+            if m := _STATISTIC_SE.search(text_part):
+                return m.group(0)
     return ""
 
 
@@ -199,15 +228,7 @@ def article_context_fields(items: Sequence[dict[str, Any]], doc: Document, *, te
                 else:
                     record.pop(column, None)
         if record.get("dispersion"):
-            stated = next(
-                (
-                    m.group(0)
-                    for texts in places
-                    for text_part in texts
-                    if (m := _STATISTIC.search(text_part))
-                ),
-                "",
-            )
+            stated = _find_statistic(places)
             if stated and stated != record.get("statisticalMethod", ""):
                 record["statisticalMethod"] = stated
                 changed += 1

@@ -70,7 +70,14 @@ def safe_name(stem: str) -> str:
 
 def clean_doi(doi: str) -> str:
     doi = doi.strip().removeprefix("https://doi.org/").removeprefix("http://dx.doi.org/")
-    return doi.rstrip(".,;)]").lower()
+    # Strip trailing punctuation, but preserve balanced ')' / ']' in valid SICI DOIs.
+    while doi and (
+        doi[-1] in ".,;"
+        or (doi[-1] == ")" and doi.count(")") > doi.count("("))
+        or (doi[-1] == "]" and doi.count("]") > doi.count("["))
+    ):
+        doi = doi[:-1]
+    return doi.lower()
 
 
 def _title_from_rest(rest: str) -> tuple[str, bool]:

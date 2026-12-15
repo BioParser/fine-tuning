@@ -26,12 +26,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from .document import Document, load_document
+from .infer import _write_atomic
 from .maprun import GOLD_ARTICLES, _safe_child_path
 from .maptask import read_mapping, result_records, table_definitions, tables_to_map
 from .postprocess import add_taxon_rank
@@ -141,6 +143,11 @@ def _read_induced(mappings_path: Path) -> dict[str, dict[str, dict[str, Any]]]:
     return out
 
 
+def _table_sort_key(table_id: str) -> tuple[int, str]:
+    m = re.search(r"(\d+)", table_id)
+    return (int(m.group(1)), table_id) if m else (10**9, table_id)
+
+
 def gold_records(gold: Mapping[str, Any], doc: Document, references: str = "") -> list[dict[str, Any]]:
     """The gold records of a checked article: the mappings expanded, and the text records.
 
@@ -148,7 +155,7 @@ def gold_records(gold: Mapping[str, Any], doc: Document, references: str = "") -
     mapping that does not agree with its table.
     """
     out: list[dict[str, Any]] = []
-    for table_id, entry in sorted(gold.get("tables", {}).items()):
+    for table_id, entry in sorted(gold.get("tables", {}).items(), key=lambda kv: _table_sort_key(kv[0])):
         table = doc.table(table_id)
         data = entry.get("mapping", entry)
         mapping, error = read_mapping(data, table)
@@ -232,26 +239,30 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.action == "sheets":
         induced = _read_induced(args.mappings)
         for article in args.articles:
-            items = links[article]
+            items = links.get(article)
+            if not items:
+                print(f"{article}: no links found in {args.links}, skipping")
+                continue
             doc = load_document(Path(items[0]["path"]), key=article)
             folder = _safe_child_path(args.out_dir, article)
             folder.mkdir(parents=True, exist_ok=True)
-            (folder / "review.md").write_text(
-                review_sheet(doc, items, induced.get(article, {})), encoding="utf-8"
-            )
+            _write_atomic(folder / "review.md", review_sheet(doc, items, induced.get(article, {})))
             print(f"{article}: {len(items)} label rows -> {folder / 'review.md'}")
         return
     if args.action == "draft":
         induced = _read_induced(args.mappings)
         for article in args.articles:
+            items = links.get(article)
+            if not items:
+                print(f"{article}: no links found in {args.links}, skipping")
+                continue
             folder = _safe_child_path(args.out_dir, article)
             path = folder / "gold_draft.json"
-            items = links[article]
             doc = load_document(Path(items[0]["path"]), key=article)
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(
+            _write_atomic(
+                path,
                 json.dumps(draft(doc, items, induced.get(article, {})), ensure_ascii=False, indent=1),
-                encoding="utf-8",
             )
             print(f"{article}: draft -> {path}")
         return
@@ -261,12 +272,19 @@ def main(argv: Sequence[str] | None = None) -> None:
         if not path.is_file():
             continue
         gold = json.loads(path.read_text(encoding="utf-8"))
-        items = links[article]
+        if not gold.get("checked", False):
+            print(f"{article}: skipped (checked is not true in {path})")
+            continue
+        items = links.get(article)
+        if not items:
+            print(f"{article}: no links found in {args.links}, skipping")
+            continue
         doc = load_document(Path(items[0]["path"]), key=article)
         records = gold_records(gold, doc, items[0]["record"].get("references", "") if items else "")
-        with (folder / "gold_records.jsonl").open("w", encoding="utf-8") as fh:
-            for item in records:
-                fh.write(json.dumps(item, ensure_ascii=False) + "\n")
+        _write_atomic(
+            folder / "gold_records.jsonl",
+            "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in records),
+        )
         print(f"{article}: {len(records)} gold records (client rows: {len(items)})")
 
 

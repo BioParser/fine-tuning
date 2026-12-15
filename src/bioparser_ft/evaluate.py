@@ -78,7 +78,7 @@ def _norm(value: str) -> str:
         num = num.replace(",", "")
     elif _DECIMAL_COMMA.fullmatch(num):
         num = num.replace(",", ".")
-    if len(num) > 64:
+    if len(num) > 64 or "_" in num:
         return v
     try:
         d = Decimal(num)
@@ -325,6 +325,7 @@ def score_document(
     ref_p = _norm(_str_value(pred[0].get("references", ""))) if pred else ""
     ref_g = _norm(_str_value(gold[0].get("references", ""))) if gold else ""
     out["references_exact"] = bool(ref_g) and ref_p == ref_g
+    out["has_gold_references"] = bool(ref_g)
     out["exact_match"] = rows_p == rows_g
     out["rows_pred"], out["rows_gold"] = len(pred), len(gold)
     if block is not None:
@@ -342,7 +343,10 @@ def aggregate(doc_scores: Sequence[dict[str, Any]]) -> dict[str, Any]:
         result[name] = _scores(tp, n_pred, n_gold)
     if doc_scores:
         result["exact_match"] = sum(d["exact_match"] for d in doc_scores) / len(doc_scores)
-        result["references_exact"] = sum(d["references_exact"] for d in doc_scores) / len(doc_scores)
+        with_refs = [d for d in doc_scores if d.get("has_gold_references", True)]
+        result["references_exact"] = (
+            sum(d["references_exact"] for d in with_refs) / len(with_refs) if with_refs else 0.0
+        )
         result["rows_pred"] = sum(d["rows_pred"] for d in doc_scores)
         result["rows_gold"] = sum(d["rows_gold"] for d in doc_scores)
     grounded = [d["grounding"] for d in doc_scores if "grounding" in d]

@@ -16,9 +16,13 @@ merged delta back to rank `out_rank` via exact truncated SVD (optimal Frobenius 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import hashlib
 import json
 import math
+import os
 import shutil
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -91,12 +95,26 @@ def merge_lora_adapters(
     if method not in ("svd", "ties", "dare_ties"):
         raise ValueError(f"unknown merge method {method!r}; use 'svd', 'ties', or 'dare_ties'")
     w_list = [1.0 / len(adapters)] * len(adapters) if weights is None else list(weights)
-    if len(w_list) != len(adapters) or sum(w_list) <= 0:
-        raise ValueError("weights must match adapter count and have positive sum")
+    if len(w_list) != len(adapters) or any(not math.isfinite(w) or w < 0 for w in w_list) or sum(w_list) <= 0:
+        raise ValueError(
+            "weights must match adapter count, be finite and non-negative, and have positive sum"
+        )
     w_sum = sum(w_list)
     w_norm = [w / w_sum for w in w_list]
 
     configs = [json.loads((a / "adapter_config.json").read_text(encoding="utf-8")) for a in adapters]
+    base_models = {c.get("base_model_name_or_path") for c in configs if c.get("base_model_name_or_path")}
+    if len(base_models) > 1:
+        raise ValueError(f"cannot merge adapters trained on different base models: {sorted(base_models)}")
+    prompt_versions = set()
+    for a in adapters:
+        mp = a / "bioparser_ft.json"
+        if mp.is_file():
+            pv = json.loads(mp.read_text(encoding="utf-8")).get("prompt_version")
+            if pv:
+                prompt_versions.add(str(pv))
+    if len(prompt_versions) > 1:
+        raise ValueError(f"cannot merge adapters with different prompt_version: {sorted(prompt_versions)}")
     state_dicts = [load_file(str(a / "adapter_model.safetensors"), device="cpu") for a in adapters]
     scales = [_lora_scale(c) for c in configs]
 
@@ -164,7 +182,11 @@ def merge_lora_adapters(
             if method == "ties":
                 combined = _ties_merge(deltas, w_norm, density)
             else:
-                combined = _ties_merge(_dare_preprocess(deltas, dare_drop, seed), w_norm, density)
+                # Independent per-layer DARE seed so layers do not share identical dropout masks
+                layer_seed = (
+                    seed ^ int(hashlib.sha256(prefix.encode("utf-8")).hexdigest()[:8], 16)
+                ) & 0x7FFFFFFF
+                combined = _ties_merge(_dare_preprocess(deltas, dare_drop, layer_seed), w_norm, density)
             u, s, vh = torch.linalg.svd(combined, full_matrices=False)
             k = min(target_r, s.shape[0])
             u, vh = u[:, :k], vh[:k, :]
@@ -192,6 +214,8 @@ def merge_lora_adapters(
         ws = sum(w for w, _ in present)
         merged_sd[key] = (sum(w * t for w, t in present) / ws).to(target_dtype).contiguous()
 
+    from .infer import _write_atomic
+
     out_dir.mkdir(parents=True, exist_ok=True)
     # Copy tokenizer/processor/README metadata files from first adapter (never trainer/optimizer state)
     _SKIP_COPY = {
@@ -205,14 +229,18 @@ def merge_lora_adapters(
         "trainer_state.json",
         "training_args.bin",
     }
-    for item in adapters[0].iterdir():
-        if (
-            item.is_file()
-            and item.name not in _SKIP_COPY
-            and not item.name.startswith("rng_state")
-            and item.suffix not in (".pt", ".pth", ".bin")
-        ):
-            shutil.copy2(item, out_dir / item.name)
+    same_dir = out_dir.resolve() == adapters[0].resolve()
+    if not same_dir:
+        for item in adapters[0].iterdir():
+            if (
+                item.is_file()
+                and item.name not in _SKIP_COPY
+                and not item.name.startswith("rng_state")
+                and item.suffix not in (".pt", ".pth", ".bin")
+            ):
+                dst = out_dir / item.name
+                if item.resolve() != dst.resolve():
+                    shutil.copy2(item, dst)
     all_targets = sorted(
         {
             t
@@ -224,8 +252,23 @@ def merge_lora_adapters(
     )
     if all_targets:
         first_cfg["target_modules"] = all_targets
-    (out_dir / "adapter_config.json").write_text(json.dumps(first_cfg, indent=2), encoding="utf-8")
-    save_file(merged_sd, str(out_dir / "adapter_model.safetensors"))
+    meta_path = adapters[0] / "bioparser_ft.json"
+    meta_text = meta_path.read_text(encoding="utf-8") if meta_path.is_file() else None
+
+    tmp_sf_name: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=out_dir, prefix=".adapter_model.", suffix=".tmp", delete=False
+        ) as tf:
+            tmp_sf_name = tf.name
+        save_file(merged_sd, tmp_sf_name)
+        os.replace(tmp_sf_name, out_dir / "adapter_model.safetensors")
+        tmp_sf_name = None
+    finally:
+        if tmp_sf_name is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_sf_name)
+    _write_atomic(out_dir / "adapter_config.json", json.dumps(first_cfg, indent=2))
 
     report = {
         "method": method,
@@ -236,9 +279,8 @@ def merge_lora_adapters(
         "mean_svd_energy_retained": round(sum(energies) / max(1, len(energies)), 6),
         "min_svd_energy_retained": round(min(energies) if energies else 1.0, 6),
     }
-    meta_path = adapters[0] / "bioparser_ft.json"
-    if meta_path.is_file():
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if meta_text is not None:
+        meta = json.loads(meta_text)
         meta.pop("decision", None)  # Merged adapter must be re-calibrated fresh
         if isinstance(meta.get("config"), dict):
             meta["config"]["lora_r"] = int(first_cfg["r"])
@@ -247,9 +289,7 @@ def merge_lora_adapters(
             if all_targets:
                 meta["config"]["target_modules"] = all_targets
         meta["soup"] = report
-        (out_dir / "bioparser_ft.json").write_text(
-            json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8"
-        )
+        _write_atomic(out_dir / "bioparser_ft.json", json.dumps(meta, indent=2, ensure_ascii=False))
     return report
 
 

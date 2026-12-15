@@ -37,7 +37,7 @@ _PIPE_SEPARATOR = re.compile(r":?-{3,}:?")
 _SUP = re.compile(r"<sup>([^<]{0,200})</sup>", re.IGNORECASE)
 _SUB = re.compile(r"<sub>([^<]{0,200})</sub>", re.IGNORECASE)
 _BREAK = re.compile(r"<br\s{0,5}/?>", re.IGNORECASE)
-_TAG = re.compile(r"<[^<>]{0,200}>")
+_TAG = re.compile(r"</?[A-Za-z][A-Za-z0-9:-]*(?:\s+[^<>]{0,200})?/?>")
 
 
 @dataclass(frozen=True)
@@ -136,6 +136,8 @@ class _TableParser(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "tr":
+            if self._cell is not None:  # Close an unclosed cell before starting the next row
+                self._end_cell()
             self.rows.append([])
         elif tag in ("td", "th"):
             if not self.rows:
@@ -154,7 +156,7 @@ class _TableParser(HTMLParser):
                 self._cell.append(" ")
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in ("td", "th") and self._cell is not None:
+        if tag in ("td", "th", "tr") and self._cell is not None:
             self._end_cell()
 
     def handle_data(self, data: str) -> None:

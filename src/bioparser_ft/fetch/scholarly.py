@@ -156,18 +156,23 @@ class Scholarly:
 
     def _search(self, paper: Paper) -> Resolution:
         best: Resolution | None = None
+        errors: list[str] = []
         for finder in (self._crossref, self._openalex_search, self._s2_search, self._datacite, self._core):
             try:
                 res = finder(paper)
             except Exception as exc:  # An error in one API must not stop the full run
-                res = Resolution(notes=[f"{finder.__name__}: {exc!r}"])
+                errors.append(f"{finder.__name__}: {exc!r}")
+                continue
             if res and res.verdict and res.verdict.accepted:
                 if best is None or res.rank > best.rank:
                     best = res
                 if best.confidence == "high" and (best.doi or best.candidates):
                     break
-        return best or Resolution(
-            notes=["no result agrees with the citation: add a DOI or URL to doi_overrides.tsv"]
+        if best is not None:
+            best.notes.extend(errors)
+            return best
+        return Resolution(
+            notes=[*errors, "no result agrees with the citation: add a DOI or URL to doi_overrides.tsv"]
         )
 
     def _crossref(self, paper: Paper) -> Resolution | None:

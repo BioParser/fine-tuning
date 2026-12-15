@@ -24,7 +24,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-from .coverage import SUPPORT_COLUMNS, numbers_in
+from .coverage import SUPPORT_COLUMNS, all_numbers_in, numbers_in
 from .schema import MODEL_COLUMNS, EnrichedHead, sanitize_untrusted_text
 
 # Approximately 13,000 tokens of the Qwen3.5 tokenizer for typical parsed text (2.6 to 3.0 characters
@@ -77,7 +77,7 @@ def _table_rows(table: str) -> tuple[str, list[str], str]:
     return table[: starts[0]], rows, table[end:]
 
 
-_HTML_TAG = re.compile(r"<[^>]+>")
+_HTML_TAG = re.compile(r"</?[A-Za-z][A-Za-z0-9:-]*(?:\s+[^<>]{0,200})?/?>")
 _MAX_HTML_HEADER_ROWS = 4
 
 
@@ -653,7 +653,7 @@ def prune_cells(record: Mapping[str, str], block: str, head: str = "") -> tuple[
             continue  # The model does not write the other columns, for example author
         if col in VALUE_COLUMNS:
             cell_numbers = numbers_in(value, min_value=0)
-            ok = not cell_numbers or cell_numbers <= numbers
+            ok = not cell_numbers or all_numbers_in(value, numbers, min_value=0)
             if ok and not cell_numbers:  # A text value, e.g. "AEI, aerial insectivores"
                 ok = _text_share(value, words, numbers) >= MIN_TEXT_SHARE
         elif col in ("sex", "lifeStage"):

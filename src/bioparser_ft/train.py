@@ -25,6 +25,7 @@ checkpoint has the lowest validation loss, and early stopping (--early-stopping-
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import importlib.metadata
 import json
@@ -34,7 +35,7 @@ import shutil
 import sys
 import tomllib
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import MISSING, asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
@@ -146,7 +147,9 @@ class TrainConfig:
         if not 0.0 <= self.warmup_fraction < 1.0:
             raise ValueError(f"warmup_fraction must be in [0, 1), not {self.warmup_fraction}")
         distributed.per_device_grad_accum(self.grad_accum, self.num_gpus)  # Raises if not a multiple
-        if self.model_revision is None:
+        if self.model_revision is None or any(
+            k != self.model_name and v == self.model_revision for k, v in MODEL_REVISIONS.items()
+        ):
             self.model_revision = MODEL_REVISIONS.get(self.model_name)
         if self.early_stopping_patience < 0 or self.early_stopping_threshold < 0:
             raise ValueError("early_stopping_patience and early_stopping_threshold must be 0 or more")
@@ -236,6 +239,9 @@ def read_profile(path: Path) -> dict[str, Any]:
             value = Path(value)
         elif key == "target_modules" and isinstance(value, list) and all(isinstance(v, str) for v in value):
             value = tuple(value)
+        elif key == "lora_alpha" and isinstance(value, (int, float)) and not isinstance(value, bool):
+            out[key] = value
+            continue
         elif isinstance(default, float) and isinstance(value, int) and not isinstance(value, bool):
             value = float(value)  # "epochs = 3" is 3.0
         expected = _NONE_DEFAULT_TYPES[key] if default is None else type(default)
@@ -393,6 +399,27 @@ def load_model(cfg: TrainConfig) -> tuple[Any, Any]:
     return model, processor
 
 
+@contextlib.contextmanager
+def _serialized_model_load(cfg: TrainConfig) -> Iterator[None]:
+    """Serialize multi-GPU model download and Unsloth cache compilation across ranks."""
+    if cfg.num_gpus <= 1:
+        yield
+        return
+    try:
+        import fcntl
+    except ImportError:
+        yield
+        return
+    cfg.output_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = cfg.output_dir / ".load_model.lock"
+    with lock_path.open("a+") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
 def build_trainer(
     cfg: TrainConfig,
     model: Any,
@@ -486,7 +513,7 @@ def build_trainer(
     if cfg.decision_weight > 0:
         from .decision import add_decision_loss
 
-        add_decision_loss(trainer, text_tokenizer(processor), cfg.decision_weight)
+        trainer._decision_state = add_decision_loss(trainer, text_tokenizer(processor), cfg.decision_weight)
         _info(f"decision loss on the first answer token, weight {cfg.decision_weight}")
     if has_eval and cfg.early_stopping_patience:
         from transformers import EarlyStoppingCallback
@@ -536,7 +563,8 @@ def run(cfg: TrainConfig) -> Path:
     if cfg.resume and resume_from is None:
         raise SystemExit(f"--resume: there is no checkpoint in {cfg.output_dir / 'checkpoints'}")
 
-    model, processor = load_model(cfg)
+    with _serialized_model_load(cfg):
+        model, processor = load_model(cfg)
     import torch  # After Unsloth
 
     attached = lora_report(model)
@@ -565,24 +593,33 @@ def run(cfg: TrainConfig) -> Path:
 
     if resume_from is not None:
         _info(f"resume from {resume_from}. Use the same dataset and options as the first run.")
-    stats = trainer.train(resume_from_checkpoint=str(resume_from) if resume_from else None)
+    try:
+        stats = trainer.train(resume_from_checkpoint=str(resume_from) if resume_from else None)
+    finally:
+        decision_state = getattr(trainer, "_decision_state", None)
+        if decision_state is not None and hasattr(decision_state, "close"):
+            decision_state.close()
     if torch.cuda.is_available():  # Each process shows the memory of its GPU
         gpu = f"GPU {torch.cuda.current_device()} " if cfg.num_gpus > 1 else ""
         print(f"{gpu}peak reserved VRAM: {torch.cuda.max_memory_reserved() / 2**30:.2f} GiB", flush=True)
     adapter_dir = cfg.output_dir / "lora_adapter"
-    if trainer.is_world_process_zero():  # The other processes have the same weights: they write nothing
-        save_artifacts(
-            cfg,
-            model,
-            processor,
-            train_rows,
-            val_rows,
-            dropped + val_dropped,
-            stats.metrics,
-            trainer.state,
-            dataset_prompt(train_raw + val_raw),
-        )
-    distributed.destroy_process_group()
+    distributed.barrier()
+    try:
+        if trainer.is_world_process_zero():  # The other processes have the same weights: they write nothing
+            save_artifacts(
+                cfg,
+                model,
+                processor,
+                train_rows,
+                val_rows,
+                dropped + val_dropped,
+                stats.metrics,
+                trainer.state,
+                dataset_prompt(train_raw + val_raw),
+            )
+    finally:
+        distributed.barrier()
+        distributed.destroy_process_group()
     return adapter_dir
 
 
@@ -659,6 +696,7 @@ def save_artifacts(
 
     if cfg.swa_last >= 2:
         ckpt_root = cfg.output_dir / "checkpoints"
+        max_step = int(getattr(trainer_state, "global_step", 0) or 0)
         if ckpt_root.is_dir():
             numbered: list[tuple[int, Path]] = []
             for p in ckpt_root.iterdir():
@@ -667,7 +705,9 @@ def save_artifacts(
                     and (m := re.fullmatch(r"checkpoint-(\d+)", p.name))
                     and (p / "adapter_model.safetensors").is_file()
                 ):
-                    numbered.append((int(m[1]), p))
+                    step = int(m[1])
+                    if max_step <= 0 or step <= max_step:
+                        numbered.append((step, p))
             selected = [path for _, path in sorted(numbered)][-cfg.swa_last :]
             if len(selected) >= 2:
                 from .soup import merge_lora_adapters
@@ -745,7 +785,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="QLoRA: the base weights in 4 bits, for a model that is too large for 16-bit LoRA (Qwen3.5-9B)",
     )
     ap.add_argument("--lora-r", type=int, default=d.lora_r)
-    ap.add_argument("--lora-alpha", type=int, default=d.lora_alpha)
+    ap.add_argument("--lora-alpha", type=float, default=d.lora_alpha)
     ap.add_argument(
         "--use-rslora",
         action=argparse.BooleanOptionalAction,

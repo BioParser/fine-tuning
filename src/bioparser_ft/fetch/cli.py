@@ -33,6 +33,7 @@ import argparse
 import contextlib
 import csv
 import hashlib
+import logging
 import os
 import queue
 import re
@@ -330,13 +331,13 @@ def read_report(path: Path) -> dict[str, dict[str, str]]:
 
 def write_report(path: Path, outcomes: list[Outcome]) -> None:
     previous = read_report(path)
-    rows: list[Mapping[str, object]] = []
+    updated: dict[str, Mapping[str, object]] = {}
     for oc in outcomes:
         if oc.status == "exists" and oc.paper.key in previous:
-            rows.append(previous[oc.paper.key] | {"status": "exists"})
+            updated[oc.paper.key] = previous[oc.paper.key] | {"status": "exists"}
             continue
         r, g = oc.resolution, oc.got
-        rows.append({
+        updated[oc.paper.key] = {
             "key": oc.paper.key, "status": oc.status, "confidence": r.confidence,
             "oa_status": oc.oa_status, "doi": r.doi or "",
             "resolved_by": r.source, "pdf_source": g.source if g else "", "pdf_url": g.url if g else "",
@@ -346,18 +347,25 @@ def write_report(path: Path, outcomes: list[Outcome]) -> None:
             "sha256": hashlib.sha256(g.data).hexdigest() if g else "",
             "tsv_files": " | ".join(oc.paper.tsv_files), "citation": oc.paper.citation,
             "matched_title": r.title, "notes": " ; ".join(dict.fromkeys(oc.notes)),
-        })  # fmt: skip
+        }  # fmt: skip
+    # Preserve untouched rows from earlier runs (e.g. when running with --only, --limit, or Ctrl+C).
+    rows: list[Mapping[str, object]] = [updated.get(k, previous[k]) for k in previous]
+    rows.extend(updated[oc.paper.key] for oc in outcomes if oc.paper.key not in previous)
     write_report_rows(path, rows)
 
 
 def write_report_rows(path: Path, rows: Iterable[Mapping[str, object]]) -> None:
-    """Write pdf_sources.tsv: one row for each paper, in the columns of REPORT_COLUMNS."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="", encoding="utf-8") as fh:
-        w = csv.writer(fh, delimiter="\t", lineterminator="\n", quoting=csv.QUOTE_NONE, escapechar="\\")
-        w.writerow(REPORT_COLUMNS)
-        for row in rows:
-            w.writerow([_cell(row.get(c, "")) for c in REPORT_COLUMNS])
+    """Write pdf_sources.tsv atomically: one row for each paper, in the columns of REPORT_COLUMNS."""
+    import io
+
+    from ..infer import _write_atomic
+
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter="\t", lineterminator="\n", quoting=csv.QUOTE_NONE, escapechar="\\")
+    w.writerow(REPORT_COLUMNS)
+    for row in rows:
+        w.writerow([_cell(row.get(c, "")) for c in REPORT_COLUMNS])
+    _write_atomic(path, buf.getvalue())
 
 
 def update_manifest(path: Path, papers: list[Paper]) -> int:
@@ -378,11 +386,10 @@ def update_manifest(path: Path, papers: list[Paper]) -> int:
             rows[tsv] = target
             added += 1
     if added:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("w", newline="", encoding="utf-8") as fh:
-            fh.write("tsv\tmarkdown\n")
-            for tsv, md in sorted(rows.items()):
-                fh.write(f"{tsv}\t{md}\n")
+        from ..infer import _write_atomic
+
+        lines = ["tsv\tmarkdown\n", *(f"{tsv}\t{md}\n" for tsv, md in sorted(rows.items()))]
+        _write_atomic(path, "".join(lines))
     return added
 
 
@@ -470,7 +477,10 @@ def run(args: argparse.Namespace, client: PoliteClient | None = None) -> list[Ou
     papers = group_papers(args.tsv_dir, args.overrides)
     if args.only:
         papers = [p for p in papers if any(o.casefold() in p.key.casefold() for o in args.only)]
-    papers = papers[: args.limit] if args.limit else papers
+    if args.limit is not None:
+        if args.limit < 0:
+            raise SystemExit(f"--limit must be 0 or more, not {args.limit}")
+        papers = papers[: args.limit]
     email = args.email or os.environ.get("BIOPARSER_CONTACT_EMAIL")
     if not email:
         print(
@@ -504,7 +514,8 @@ def run(args: argparse.Namespace, client: PoliteClient | None = None) -> list[Ou
         stop.set()  # For example Ctrl+C: the threads stop after their current request
         raise
     finally:
-        paper_pool.shutdown(wait=False, cancel_futures=True)
+        stop.set()
+        paper_pool.shutdown(wait=True, cancel_futures=True)
         client.close()
         outcomes = [results[i] for i in sorted(results)]
         write_report(args.report, outcomes)
@@ -601,6 +612,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
+    logging.getLogger("pypdf").setLevel(logging.ERROR)
     run(build_parser().parse_args(argv))
 
 

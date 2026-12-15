@@ -9,10 +9,13 @@ reads LOCAL_RANK and loads the model on that GPU.
 
 from __future__ import annotations
 
+import contextlib
 import os
+import signal
 import subprocess
 import sys
 from collections.abc import Sequence
+from typing import Any
 
 
 def world_size() -> int:
@@ -61,7 +64,7 @@ def torchrun_command(num_gpus: int, module: str, args: Sequence[str]) -> list[st
 
 
 def launch(num_gpus: int, module: str, args: Sequence[str]) -> int:
-    """Start the training processes with torchrun, wait for them, and return the exit code."""
+    """Start the training processes with torchrun, forward termination signals, wait, and return exit code."""
     import torch  # Only to count the GPUs. The parent process does not use a GPU.
 
     found = torch.cuda.device_count()  # This value obeys CUDA_VISIBLE_DEVICES
@@ -71,12 +74,43 @@ def launch(num_gpus: int, module: str, args: Sequence[str]) -> int:
     # torchrun sets 1 thread for each process if OMP_NUM_THREADS is not set. The CPU work of the
     # training (activation offload, tokenization) is faster with a share of the CPU cores.
     env.setdefault("OMP_NUM_THREADS", str(max(1, (os.cpu_count() or 1) // num_gpus)))
-    return subprocess.run(torchrun_command(num_gpus, module, args), env=env, check=False).returncode
+    proc = subprocess.Popen(torchrun_command(num_gpus, module, args), env=env)
+    previous: dict[signal.Signals, Any] = {}
+
+    def _forward(signum: int, _frame: Any) -> None:
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                proc.send_signal(signum)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        with contextlib.suppress(OSError, ValueError):
+            previous[sig] = signal.getsignal(sig)
+            signal.signal(sig, _forward)
+    try:
+        return proc.wait()
+    finally:
+        for sig, handler in previous.items():
+            with contextlib.suppress(OSError, ValueError):
+                signal.signal(sig, handler)
+
+
+def barrier() -> None:
+    """Synchronize all distributed ranks when a process group is active."""
+    try:
+        import torch.distributed as dist
+    except ImportError:
+        return
+
+    if dist.is_available() and dist.is_initialized():
+        dist.barrier()
 
 
 def destroy_process_group() -> None:
     """Release the connections between the processes at the end of the training."""
-    import torch.distributed as dist
+    try:
+        import torch.distributed as dist
+    except ImportError:
+        return
 
     if dist.is_available() and dist.is_initialized():
         dist.destroy_process_group()

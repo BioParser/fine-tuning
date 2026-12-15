@@ -129,7 +129,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     from .train import MODEL_REVISIONS  # The same base weights as the training
 
     revision = args.revision or MODEL_REVISIONS.get(args.model)
-    (args.out_dir / "run.json").write_text(
+    from .infer import _write_atomic
+
+    _write_atomic(
+        args.out_dir / "run.json",
         json.dumps(
             {
                 "model": args.model,
@@ -139,7 +142,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 "prompt_version": MAPPING_PROMPT_VERSION,
             },
             indent=2,
-        )
+        ),
     )
     model, processor = load_model(args.model, revision, args.max_seq_length, args.load_in_4bit)
 
@@ -156,7 +159,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         results = map_article(
             doc, generate, args.max_new_tokens, examples=not args.no_examples, retry=not args.no_retry
         )
-        out.write_text(json.dumps([asdict(r) for r in results], ensure_ascii=False))
+        _write_atomic(out, json.dumps([asdict(r) for r in results], ensure_ascii=False))
         errors = sum(bool(r.error) for r in results)
         records = sum(len(r.records) for r in results)
         log.info("%s: %d tables, %d errors, %d records", article, len(results), errors, records)
@@ -192,10 +195,11 @@ def client_records(links_path: Path = Path("outputs/evidence/links.jsonl")) -> d
 
 def gold_set(gold_dir: Path) -> dict[str, Records]:
     """The gold records of each gold article (outputs/gold/<article>/gold_records.jsonl)."""
-    return {
-        path.parent.name: [json.loads(line)["record"] for line in path.open(encoding="utf-8")]
-        for path in sorted(gold_dir.glob("*/gold_records.jsonl"))
-    }
+    out: dict[str, Records] = {}
+    for path in sorted(gold_dir.glob("*/gold_records.jsonl")):
+        with path.open(encoding="utf-8") as fh:
+            out[path.parent.name] = [json.loads(line)["record"] for line in fh if line.strip()]
+    return out
 
 
 def silver_set(
@@ -265,8 +269,8 @@ def silver_scores_of_predictions(
         ]
         text = article_text(doc)
         article_trait_names(items, doc, text)
-        article_taxon_names(items, doc)
-        derive_fields(items, text)
+        taxon_hints = article_taxon_names(items, doc)
+        derive_fields(items, text, hints=taxon_hints)
         got = [item["record"] for item in items]
         scores[article] = score_document(got, want, ETS_SCORED_COLUMNS)
         for i, j in align_rows(got, want):
@@ -356,12 +360,27 @@ def score_main(argv: Sequence[str] | None = None) -> None:
         )
         return
     if args.silver is not None and args.ets_dir is not None:
-        ets_by_article = {stem.casefold(): p for stem, p in _ets_files_by_stem(args.ets_dir).items()}
-        silver, _ = silver_set(args.silver, list(ets_by_article))
-        scores = {
-            article: score_document(load_ets_records(ets_by_article[article]), want, ETS_SCORED_COLUMNS)
-            for article, want in sorted(silver.items())
-        }
+        from .evidence import index_document, link_records
+
+        ets_raw = _ets_files_by_stem(args.ets_dir)
+        ets_by_cf = {stem.casefold(): path for stem, path in ets_raw.items()}
+        paths = article_paths()
+        matched_articles = [a for a in paths if a in ets_raw or a.casefold() in ets_by_cf]
+        silver, silver_tables = silver_set(args.silver, matched_articles or list(ets_raw))
+        scores = {}
+        for article, want in sorted(silver.items()):
+            ets_path = ets_raw.get(article) or ets_by_cf.get(article.casefold())
+            if ets_path is None:
+                continue
+            got = load_ets_records(ets_path)
+            if article in paths and article in silver_tables:
+                doc = load_document(paths[article], key=article)
+                got = [
+                    r
+                    for r, e in zip(got, link_records(got, index_document(doc)), strict=True)
+                    if e.kind == "table" and e.table in silver_tables[article]
+                ]
+            scores[article] = score_document(got, want, ETS_SCORED_COLUMNS)
         if not scores:
             raise SystemExit("no ETS file matches an article with a silver target")
         summary = aggregate(list(scores.values()))

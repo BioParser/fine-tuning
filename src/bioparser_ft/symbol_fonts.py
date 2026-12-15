@@ -431,7 +431,15 @@ def _value(obj: Any) -> Any:
 
 
 def _hex(token: bytes) -> bytes:
-    return bytes.fromhex(re.sub(rb"\s", b"", token).decode("ascii"))
+    cleaned = re.sub(rb"\s", b"", token).decode("ascii", errors="ignore")
+    if not cleaned:
+        return b""
+    if len(cleaned) % 2:
+        cleaned = "0" + cleaned
+    try:
+        return bytes.fromhex(cleaned)
+    except ValueError:
+        return b""
 
 
 def _utf16(token: bytes) -> str:
@@ -439,7 +447,8 @@ def _utf16(token: bytes) -> str:
 
 
 def _code(token: bytes) -> int:
-    return int.from_bytes(_hex(token), "big") if _hex(token) else 0
+    raw = _hex(token)
+    return int.from_bytes(raw, "big") if raw else 0
 
 
 def parse_to_unicode(data: bytes) -> dict[int, str] | None:
@@ -456,12 +465,18 @@ def parse_to_unicode(data: bytes) -> dict[int, str] | None:
         while i + 2 < len(tokens):
             low, high = _code(tokens[i][1:-1]), _code(tokens[i + 1][1:-1])
             if tokens[i + 2] == b"[":
-                end = tokens.index(b"]", i + 3)
+                try:
+                    end = tokens.index(b"]", i + 3)
+                except ValueError:
+                    break
                 for k, target in enumerate(tokens[i + 3 : end]):
                     out[low + k] = _utf16(target[1:-1])
                 i = end + 1
             else:
                 first = _hex(tokens[i + 2][1:-1])
+                if not first:
+                    i += 3
+                    continue
                 for k in range(high - low + 1):
                     last = first[-1] + k
                     if last > 0xFF:
@@ -654,6 +669,7 @@ def repair_pdf(source: Path, target: Path) -> Repair:
     of the source, and Repair.error gives the reason of a failure.
     """
     from pypdf import PdfWriter
+    from pypdf.errors import PyPdfError
     from pypdf.generic import DecodedStreamObject, NameObject
 
     if target.resolve() == source.resolve():
@@ -681,7 +697,8 @@ def repair_pdf(source: Path, target: Path) -> Repair:
             with target.open("wb") as fh:
                 writer.write(fh)
             return result
-    except Exception as exc:  # A damaged PDF: parse the original, as before the repair
+    except (PyPdfError, OSError, ValueError, KeyError, IndexError, TypeError, zlib.error) as exc:
+        # A damaged PDF: parse the original, as before the repair (never mask ImportError/AttributeError)
         log.warning("%s: no font repair (%s: %s)", source.name, type(exc).__name__, exc)
         result = Repair(error=f"{type(exc).__name__}: {exc}")
     target.parent.mkdir(parents=True, exist_ok=True)

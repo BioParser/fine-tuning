@@ -34,7 +34,13 @@ from .maptask import defined_trait_name
 from .tables import STATISTIC_WORDS, is_value_text, plain_label, qualifies_values
 
 _SCRIPT_DIGITS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉", "01234567890123456789")
-_FOOTNOTE_MARK = re.compile(r"\^\S*")
+_FOOTNOTE_MARK = re.compile(
+    r"\^(?!\{?(?:st|nd|rd|th)\}?(?![A-Za-z]))"
+    r"(?:\{(?:[A-Za-z]{1,2}(?:,[A-Za-z]{1,2})*|[*†‡§¶#]+|\d{1,2})\}"
+    r"|[A-Za-z]{1,2}(?:,[A-Za-z]{1,2})*(?![A-Za-z0-9])"
+    r"|[*†‡§¶#]+"
+    r"|(?<=[0-9)\]]\^)\d{1,2}(?![0-9A-Za-z]))"
+)
 # A cell of numbers and their marks: "40.1", "1.63±0.06", "5.76~6.70", "12/15", "<0.05", "45 %"
 _NUMBERS_ONLY = re.compile(r"[\d\s.,;:±()\[\]–—−\-~～/<>=%+*]*\d[\d\s.,;:±()\[\]–—−\-~～/<>=%+*]*")
 # Units: a label of units and statistics ("kg min", "mm (mean)") tells the form of the values
@@ -216,7 +222,11 @@ def table_trait_name(
     for _, labels in lines:
         for label in labels:
             name = defined(label)
-            if name and (_key(name) in keys or len(_words(name) & words) >= max(1, len(_words(name)) - 1)):
+            if not name:
+                continue
+            name_words = _words(name)
+            needed = len(name_words) if len(name_words) <= 2 else len(name_words) - 1
+            if _key(name) in keys or (name_words and len(name_words & words) >= needed):
                 return _line_label(labels)
     taxon = _words(record.get("verbatimScientificName", ""))
     rows = [labels for kind, labels in lines if kind == "row"]

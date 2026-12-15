@@ -28,9 +28,8 @@ from pathlib import Path
 
 from bioparser_ft.chat import render_prompt, text_tokenizer
 from bioparser_ft.decision import RECORDS_START, calibrated_threshold, records_start_tokens
-from bioparser_ft.infer import stop_loop
-from bioparser_ft.rowformat import DITTO
-from bioparser_ft.schema import NO_RECORDS
+from bioparser_ft.infer import _write_atomic, stop_loop
+from bioparser_ft.schema import DITTO, NO_RECORDS
 from bioparser_ft.vllm_client import Sample, VllmServer
 
 
@@ -187,11 +186,14 @@ def main() -> None:
             if path.is_file():  # Keep only the complete blocks
                 with path.open(encoding="utf-8") as fh:
                     kept = [line for line in fh if line.strip() and json.loads(line)["id"] in done]
-                path.write_text("".join(kept), encoding="utf-8")
+                _write_atomic(path, "".join(kept))
 
     def write(i: int, sample: Sample, seconds: float, others: list[Sample]) -> None:
+        p_val = p_no[i]
         decision = (
-            {"p_no": round(p_no[i], 5), "decision_threshold": threshold} if threshold is not None else {}
+            {"p_no": round(p_val, 5) if p_val is not None else None, "decision_threshold": threshold}
+            if threshold is not None
+            else {}
         )
         text, looped = stop_loop(args.prefix + sample.text)
         item = {
