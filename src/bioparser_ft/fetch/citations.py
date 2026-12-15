@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..linking import paper_key
 from ..tsv import read_ets_tsv
 
 DOI_RE = re.compile(r"10\.\d{4,9}/[^\s\"<>]+")
@@ -141,8 +142,7 @@ def parse_citation(citation: str) -> tuple[str, int | None, str, bool, str | Non
 
 def _stem_key(name: str) -> str:
     stem = name[:-4] if name.lower().endswith(".tsv") else name
-    stem = stem[4:] if stem[:4].lower() == "ets_" else stem
-    return " ".join(stem.split()).casefold()
+    return paper_key(stem)
 
 
 def load_overrides(path: Path | None) -> dict[str, dict[str, str]]:

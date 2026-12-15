@@ -20,14 +20,12 @@ from decimal import Decimal
 from typing import Any
 
 from .coverage import VALUE_COLUMNS as NUMBER_COLUMNS
-from .schema import LIST_SEPARATOR
-from .tables import POOLED, number_value, script_digits
+from .records import POOLED, number_value, script_digits
+from .schema import ETS_VOCABULARIES, LIST_SEPARATOR
 
-# The ETS vocabulary of the fields. A capital letter, hyphen ("sub-adult") or plural ("Males") is the same term.
-VOCABULARIES: Mapping[str, frozenset[str]] = {
-    "sex": frozenset({"male", "female", "mixed", "hermaphrodite", "unknown"}),
-    "lifeStage": frozenset({"adult", "subadult", "juvenile", "unknown"}),
-}
+# The ETS vocabulary of the fields (single source of truth in schema.py).
+# A capital letter, hyphen ("sub-adult") or plural ("Males") is the same term.
+VOCABULARIES: Mapping[str, frozenset[str]] = ETS_VOCABULARIES
 # The columns that the article must write as they are in the record
 VERBATIM_COLUMNS = ("verbatimScientificName", "verbatimTraitName", "verbatimLocality")
 

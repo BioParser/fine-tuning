@@ -233,7 +233,8 @@ def merge_lora_adapters(
             if acc is not None and ws > 0:
                 merged_sd[key] = (acc / ws).to(target_dtype).contiguous()
 
-    from .infer import _write_atomic, weights_metadata
+    from .infer import weights_metadata
+    from .io_utils import write_atomic
 
     out_dir.mkdir(parents=True, exist_ok=True)
     # Copy tokenizer/processor/README metadata files from first adapter (never trainer/optimizer state)
@@ -287,7 +288,7 @@ def merge_lora_adapters(
         if tmp_sf_name is not None:
             with contextlib.suppress(OSError):
                 os.unlink(tmp_sf_name)
-    _write_atomic(out_dir / "adapter_config.json", json.dumps(first_cfg, indent=2))
+    write_atomic(out_dir / "adapter_config.json", json.dumps(first_cfg, indent=2))
 
     report = {
         "method": method,
@@ -309,7 +310,7 @@ def merge_lora_adapters(
                 meta["config"]["target_modules"] = all_targets
         meta["soup"] = report
         meta.update(weights_metadata(out_dir))
-        _write_atomic(out_dir / "bioparser_ft.json", json.dumps(meta, indent=2, ensure_ascii=False))
+        write_atomic(out_dir / "bioparser_ft.json", json.dumps(meta, indent=2, ensure_ascii=False))
     return report
 
 

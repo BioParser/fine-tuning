@@ -15,75 +15,19 @@ stage 65%, sex 43%).
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from itertools import combinations
 
 from .coverage import VALUE_COLUMNS
+from .ensemble import CONTEXT_COLUMNS as CONTEXT_COLUMNS
+from .ensemble import vote_context as vote_context
 from .ensemble import vote_values
-from .evaluate import TRAIT, _field, _norm, _scores, _str_value, _taxon, lenient_trait_groups
+from .evaluate import TRAIT, _field, _scores, _str_value, _taxon, lenient_trait_groups
 from .rowformat import parse_model_text, to_model_text
 from .schema import NO_RECORDS
 
 Records = Sequence[Mapping[str, str]]
-
-# The fields of a record that vote_context votes on (not the taxon, the trait and the values: they
-# define the record)
-CONTEXT_COLUMNS = (
-    "verbatimTraitUnit",
-    "statisticalMethod",
-    "sex",
-    "lifeStage",
-    "verbatimLocality",
-    "associatedReferences",
-)
-_SIGNATURE_VALUE_COLUMNS = (
-    "verbatimTraitValue",
-    "measurementValue_min",
-    "measurementValue_max",
-    "dispersion",
-    "individualCount",
-)
-
-
-def _signature(record: Mapping[str, str]) -> tuple[str, str, tuple[str, ...]]:
-    """The taxon, normalized trait, and all numeric value columns of a record."""
-    vals = tuple(_field(record, c) for c in _SIGNATURE_VALUE_COLUMNS)
-    return _taxon(record), _norm(record.get(TRAIT, "")), vals
-
-
-def vote_context(kept: Sequence[Mapping[str, str]], outputs: Sequence[Records]) -> list[dict[str, str]]:
-    """The kept records, each context field (CONTEXT_COLUMNS) set to the value of most of the records
-    of the outputs with the same taxon, trait and numeric values (voting on normalized/canonicalized
-    values; a tie keeps the value of the record; an empty field counts as a value)."""
-    pool: dict[tuple[str, str, tuple[str, ...]], list[Mapping[str, str]]] = defaultdict(list)
-    for output in outputs:
-        for record in output:
-            pool[_signature(record)].append(record)
-    result = []
-    for record in kept:
-        new = dict(record)
-        same = pool.get(_signature(record), [])
-        for column in CONTEXT_COLUMNS:
-            norm_counts: Counter[str] = Counter()
-            raw_by_norm: dict[str, Counter[str]] = defaultdict(Counter)
-            for r in same:
-                raw = r.get(column, "")
-                key = _field(r, column) if raw else ""
-                norm_counts[key] += 1
-                raw_by_norm[key][raw] += 1
-            if not norm_counts:
-                continue
-            cur_raw = record.get(column, "")
-            cur_key = _field(record, column) if cur_raw else ""
-            best_key, n = norm_counts.most_common(1)[0]
-            if n > norm_counts[cur_key]:
-                if best_key:
-                    new[column] = raw_by_norm[best_key].most_common(1)[0][0]
-                else:
-                    new.pop(column, None)
-        result.append(new)
-    return result
 
 
 def _extract_candidate_facts(

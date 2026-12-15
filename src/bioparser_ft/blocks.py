@@ -21,13 +21,13 @@ from __future__ import annotations
 import itertools
 import re
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from .abbreviations import ABBR as _ABBR
 from .abbreviations import definitions, is_abbreviation
 from .coverage import SUPPORT_COLUMNS, all_numbers_in, numbers_in
-from .schema import MODEL_COLUMNS, EnrichedHead, sanitize_untrusted_text
+from .schema import MODEL_COLUMNS, EnrichedHead, is_own_study, sanitize_untrusted_text
 
 # Approximately 13,000 tokens of the Qwen3.5 tokenizer for typical parsed text (2.6 to 3.0 characters
 # for each token). With the system prompt, the head and the rows of the block, a block fits in 32,768
@@ -62,7 +62,7 @@ def _is_table(unit: str) -> bool:
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
-def _table_rows(table: str) -> tuple[str, list[str], str]:
+def table_rows(table: str) -> tuple[str, list[str], str]:
     """Split an HTML table into the text before the first row, the rows and the text after them.
 
     Each row starts at "<tr". Uses length-preserving ASCII lowercasing so indices stay exact even
@@ -79,7 +79,11 @@ def _table_rows(table: str) -> tuple[str, list[str], str]:
     return table[: starts[0]], rows, table[end:]
 
 
-_HTML_TAG = re.compile(r"</?[A-Za-z][A-Za-z0-9:-]*(?:\s+[^<>]{0,200})?/?>")
+_table_rows = table_rows  # Backwards-compatible alias
+
+
+HTML_TAG = re.compile(r"</?[A-Za-z][A-Za-z0-9:-]*(?:\s+[^<>]{0,200})?/?>")
+_HTML_TAG = HTML_TAG  # Backwards-compatible alias
 _MAX_HTML_HEADER_ROWS = 4
 
 
@@ -112,7 +116,7 @@ def extract_html_cells(row: str) -> list[str]:
     return cells
 
 
-def _html_header_rows(rows: Sequence[str]) -> int:
+def html_header_rows(rows: Sequence[str]) -> int:
     """Number of leading header rows (1.._MAX_HTML_HEADER_ROWS) without numeric data cells."""
     from .evidence import is_number_cell
 
@@ -126,12 +130,15 @@ def _html_header_rows(rows: Sequence[str]) -> int:
     return max(1, n_head)
 
 
+_html_header_rows = html_header_rows  # Backwards-compatible alias
+
+
 def _split_html_table(table: str, max_chars: int) -> list[str]:
     """Split an HTML table between its rows. Each part repeats its leading header rows."""
-    start, rows, end = _table_rows(table)  # start is "<table>" or "<table><tbody>"
+    start, rows, end = table_rows(table)  # start is "<table>" or "<table><tbody>"
     if len(rows) < 2:
         return _split_text(table, max_chars)
-    n_head = _html_header_rows(rows)
+    n_head = html_header_rows(rows)
     header = "".join(rows[:n_head])
     end = end or "</table>"
     if len(start) + len(header) + len(end) > max_chars // 2:
@@ -596,12 +603,18 @@ def _row_numbers(record: Mapping[str, str]) -> set[str]:
     return numbers
 
 
-def _name_words(record: Mapping[str, str]) -> list[str]:
+def name_words(record: Mapping[str, str]) -> list[str]:
+    """Lowercase >=3-letter alphabetic words from a record's ``verbatimScientificName``."""
     return [w.casefold() for w in re.findall(r"[A-Za-z]{3,}", record.get("verbatimScientificName", ""))]
 
 
-def _words(text: str) -> set[str]:
+def block_words(text: str) -> set[str]:
+    """Set of lowercase >=3-letter ASCII words in ``text``."""
     return set(re.findall(r"[a-z]{3,}", text.casefold()))
+
+
+_name_words = name_words  # Backwards-compatible aliases
+_words = block_words
 
 
 @dataclass
@@ -721,7 +734,6 @@ KEEP_COLUMNS = frozenset(
         "statisticalMethod",
     }
 )
-_OWN_STUDY = frozenset({"original study", "this study"})
 # A controlled value of sex or lifeStage is in the text if one of these is in it (casefolded)
 # Whole words: "male" is in "female", and "adult" is in "subadult".
 _VOCABULARY_EVIDENCE: Mapping[str, re.Pattern[str]] = {
@@ -733,7 +745,8 @@ _VOCABULARY_EVIDENCE: Mapping[str, re.Pattern[str]] = {
     "juvenile": re.compile(r"\bjuveniles?\b|\byoung\b"),
     "subadult": re.compile(r"\bsub-?adults?\b"),
 }
-_TEXT_WORD = re.compile(r"[a-zà-ÿ]{3,}")
+TEXT_WORD = re.compile(r"[a-zà-ÿ]{3,}")
+_TEXT_WORD = TEXT_WORD  # Backwards-compatible alias
 _SEX_CELL_CODES = {
     "male": re.compile(r"<t[dh]\b[^>]*>\s*(?:m|♂+)\s*</t[dh]>", re.IGNORECASE),
     "female": re.compile(r"<t[dh]\b[^>]*>\s*(?:f|♀+)\s*</t[dh]>", re.IGNORECASE),
@@ -808,7 +821,7 @@ def prune_cells(
             cell_numbers = numbers_in(value, min_value=0)
             ok = not cell_numbers or all_numbers_in(value, numbers, min_value=0)
             if ok and not cell_numbers:  # A text value, e.g. "AEI, aerial insectivores"
-                ok = _text_share(value, words, numbers) >= MIN_TEXT_SHARE
+                ok = text_share(value, words, numbers) >= MIN_TEXT_SHARE
         elif col in ("sex", "lifeStage"):
             if vocab_cache is not None:
                 if value not in vocab_cache:
@@ -816,10 +829,10 @@ def prune_cells(
                 ok = vocab_cache[value]
             else:
                 ok = _has_vocab_evidence(value, lower, text)
-        elif col == "associatedReferences" and value.casefold() in _OWN_STUDY:
+        elif col == "associatedReferences" and is_own_study(value):
             ok = True
         else:
-            ok = _text_share(value, words, numbers) >= MIN_TEXT_SHARE
+            ok = text_share(value, words, numbers) >= MIN_TEXT_SHARE
         if not ok:
             out[col] = ""
             removed.append(col)
@@ -829,10 +842,14 @@ def prune_cells(
     return out, removed
 
 
-def _text_share(value: str, words: set[str] | frozenset[str], numbers: set[str] | frozenset[str]) -> float:
-    found = [w in words for w in _TEXT_WORD.findall(value.casefold())]
+def text_share(value: str, words: set[str] | frozenset[str], numbers: set[str] | frozenset[str]) -> float:
+    """Fraction of words and numbers in ``value`` that occur in the block's ``words`` and ``numbers``."""
+    found = [w in words for w in TEXT_WORD.findall(value.casefold())]
     found += [n in numbers for n in numbers_in(value, min_value=0)]
     return sum(found) / len(found) if found else 1.0
+
+
+_text_share = text_share  # Backwards-compatible alias
 
 
 @dataclass
@@ -856,21 +873,27 @@ def label_blocks(
     *,
     keep_unsupported_rows: bool = False,
     keep_all_cells: bool = False,
+    assigner: Callable[[Sequence[str], Sequence[Mapping[str, str]], str], list[int]] | None = None,
+    prune_when_keeping_unsupported: bool = False,
 ) -> LabelledBlocks:
     """Split the text into blocks, and give each block its label rows (build_dataset step 5).
 
     A row that its block does not support (no value, or a value without the name of the taxon)
     teaches the model to write a row that is not in its input: it is removed. Then prune_cells
     empties the cells that are not in the block, and the rows that became equal are removed.
-    keep_unsupported_rows keeps all rows and cells; keep_all_cells keeps all cells.
+    ``keep_unsupported_rows`` keeps all rows (and cells unless ``prune_when_keeping_unsupported``
+    is True); ``keep_all_cells`` keeps all cells. ``assigner`` overrides ``assign_rows`` when custom
+    block assignment (e.g. PDF evidence-based assignment) is needed.
     """
     blocks = split_blocks(markdown, block_chars)
     head = article_head(markdown) if len(blocks) > 1 else ""
     kept = [dict(r) for r in records]
-    block_of_row = assign_rows(blocks, kept, head)
+    block_of_row = (assigner or assign_rows)(blocks, kept, head)
     out = LabelledBlocks(blocks, head, [], kept)
+    run_prune = (not keep_all_cells) and (not keep_unsupported_rows or prune_when_keeping_unsupported)
+    need_indices = (not keep_unsupported_rows) or run_prune
+    block_indices = [index_block(b, head) for b in blocks] if need_indices else []
     if not keep_unsupported_rows:
-        block_indices = [index_block(b, head) for b in blocks]
         keep = [
             in_block(r, blocks[b], head, _index=block_indices[b])
             for r, b in zip(kept, block_of_row, strict=True)
@@ -878,26 +901,24 @@ def label_blocks(
         out.not_in_block = keep.count(False)
         kept = [r for r, k in zip(kept, keep, strict=True) if k]
         block_of_row = [b for b, k in zip(block_of_row, keep, strict=True) if k]
-        if not keep_all_cells:
-            seen: set[tuple[int, tuple[str, ...]]] = set()
-            pruned_records, pruned_blocks = [], []
-            for original, b in zip(kept, block_of_row, strict=True):
-                rec, removed = prune_cells(original, blocks[b], head, _index=block_indices[b])
-                out.cells_removed.update(removed)
-                if any(original.get(c) for c in SUPPORT_COLUMNS) and not any(
-                    rec.get(c) for c in SUPPORT_COLUMNS
-                ):
-                    # A row with a taxon and a trait but no value teaches the model to write such rows
-                    out.no_values_left += 1
-                    continue
-                key = (b, tuple(rec.get(c, "") for c in MODEL_COLUMNS))
-                if key in seen:
-                    out.pruned_duplicates += 1
-                    continue
-                seen.add(key)
-                pruned_records.append(rec)
-                pruned_blocks.append(b)
-            kept, block_of_row = pruned_records, pruned_blocks
+    if run_prune:
+        seen: set[tuple[int, tuple[str, ...]]] = set()
+        pruned_records, pruned_blocks = [], []
+        for original, b in zip(kept, block_of_row, strict=True):
+            rec, removed = prune_cells(original, blocks[b], head, _index=block_indices[b])
+            out.cells_removed.update(removed)
+            if any(original.get(c) for c in SUPPORT_COLUMNS) and not any(rec.get(c) for c in SUPPORT_COLUMNS):
+                # A row with a taxon and a trait but no value teaches the model to write such rows
+                out.no_values_left += 1
+                continue
+            key = (b, tuple(rec.get(c, "") for c in MODEL_COLUMNS))
+            if key in seen:
+                out.pruned_duplicates += 1
+                continue
+            seen.add(key)
+            pruned_records.append(rec)
+            pruned_blocks.append(b)
+        kept, block_of_row = pruned_records, pruned_blocks
     out.records = kept
     out.rows = [[r for r, b in zip(kept, block_of_row, strict=True) if b == i] for i in range(len(blocks))]
     return out

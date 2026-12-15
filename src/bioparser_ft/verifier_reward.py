@@ -27,7 +27,8 @@ from .evaluate import SCORED_COLUMNS, _field, _taxon, aggregate, score_document
 from .rowformat import parse_model_text
 from .schema import MODEL_COLUMNS, NO_RECORDS
 
-_WORD_RE = re.compile(r"[A-Za-z]{3,}")
+WORD_RE = re.compile(r"[A-Za-z]{3,}")
+_WORD_RE = WORD_RE  # Backwards-compatible alias
 _THINK_PREFIX_RE = re.compile(r"^\s*<think>.*?</think>\s*", re.DOTALL)
 _TAXON_QUALIFIERS = frozenset({"cf", "aff", "sp", "spp", "nov", "nr", "var", "ssp", "subsp"})
 

@@ -90,13 +90,16 @@ def align_rows(pred: Sequence[Record], gold: Sequence[Record]) -> list[tuple[int
     return sorted(pairs)
 
 
-def _f1_from_counts(tp: int, n_pred: int, n_gold: int) -> float:
+def f1_from_counts(tp: int, n_pred: int, n_gold: int) -> float:
     precision = tp / n_pred if n_pred else float(n_gold == 0)
     recall = tp / n_gold if n_gold else float(n_pred == 0)
     return 2.0 * precision * recall / (precision + recall) if (precision + recall) else 0.0
 
 
-def _article_metric_counts(
+_f1_from_counts = f1_from_counts  # Backwards-compatible alias
+
+
+def article_metric_counts(
     doc_scores: Mapping[str, dict[str, Any]],
     articles: Sequence[list[str]],
     metrics: Sequence[str],
@@ -115,7 +118,10 @@ def _article_metric_counts(
     return out
 
 
-def _f1s(doc_scores: Sequence[dict[str, Any]], metrics: Sequence[str] = INTERVAL_METRICS) -> dict[str, float]:
+_article_metric_counts = article_metric_counts  # Backwards-compatible alias
+
+
+def f1s(doc_scores: Sequence[dict[str, Any]], metrics: Sequence[str] = INTERVAL_METRICS) -> dict[str, float]:
     out: dict[str, float] = {}
     for m in metrics:
         tp = np_ = ng = 0
@@ -124,8 +130,11 @@ def _f1s(doc_scores: Sequence[dict[str, Any]], metrics: Sequence[str] = INTERVAL
             tp += t
             np_ += p
             ng += g
-        out[m] = _f1_from_counts(tp, np_, ng)
+        out[m] = f1_from_counts(tp, np_, ng)
     return out
+
+
+_f1s = f1s  # Backwards-compatible alias
 
 
 def article_of(block_id: str) -> str:
@@ -133,12 +142,15 @@ def article_of(block_id: str) -> str:
     return block_id.split("#", 1)[0]
 
 
-def _articles(block_ids: Iterable[str]) -> list[list[str]]:
+def group_by_article(block_ids: Iterable[str]) -> list[list[str]]:
     """The block ids grouped by article, in a fixed sequence."""
     groups: dict[str, list[str]] = defaultdict(list)
     for block_id in sorted(block_ids):
         groups[article_of(block_id)].append(block_id)
     return [groups[k] for k in sorted(groups)]
+
+
+_articles = group_by_article  # Backwards-compatible alias
 
 
 def _resample(rng: random.Random, articles: Sequence[list[str]]) -> list[str]:
@@ -172,9 +184,12 @@ def bootstrap(doc_scores: Mapping[str, dict[str, Any]]) -> dict[str, list[float]
     return {m: _interval(v) for m, v in samples.items()}
 
 
-def _interval(values: list[float]) -> list[float]:
+def percentile_interval(values: list[float]) -> list[float]:
     values = sorted(values)
     return [values[int(0.025 * (len(values) - 1))], values[int(0.975 * (len(values) - 1))]]
+
+
+_interval = percentile_interval  # Backwards-compatible alias
 
 
 def paired_bootstrap(

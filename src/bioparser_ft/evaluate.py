@@ -48,15 +48,14 @@ import json
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from .coverage import VALUE_COLUMNS, invented_numbers
+from .coverage import VALUE_COLUMNS, invented_numbers, normalize_number
+from .records import canonical_field
 from .rowformat import parse_model_text
-from .schema import DOCUMENT_COLUMNS, MODEL_COLUMNS, ORIGINAL_STUDY
-from .tables import canonical_field
+from .schema import DOCUMENT_COLUMNS, MODEL_COLUMNS, NEW_SPECIES_SUFFIX, ORIGINAL_STUDY
 
 SCORED_COLUMNS = tuple(c for c in MODEL_COLUMNS if c not in DOCUMENT_COLUMNS)
 # The names of the ETS form (docs/annotation.md section 6). The gold set has them, the client rows not.
@@ -67,28 +66,11 @@ KEY_COLUMNS = (TAXON, TRAIT)
 METRICS = ("row", "record_lenient", "cell", "value", "numbers", "value_lenient")
 CLIENT_METRICS = ("numbers", "value_lenient")  # The levels to use against the client rows
 
-_THOUSANDS = re.compile(r"[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?")
-_DECIMAL_COMMA = re.compile(r"^[+-]?\d+,\d+$")
-
 
 def _norm(value: str) -> str:
     v = " ".join(value.split()).casefold()
-    num = v.replace("−", "-")
-    if _THOUSANDS.fullmatch(num.lstrip("+-")):
-        num = num.replace(",", "")
-    elif _DECIMAL_COMMA.fullmatch(num):
-        num = num.replace(",", ".")
-    if len(num) > 64 or "_" in num:
-        return v
-    try:
-        d = Decimal(num)
-        # Model output can contain "1e1000000". Then normalize() raises Overflow, which is not an
-        # InvalidOperation, and "f" can write one million digits. Compare these values as text.
-        if not d.is_finite() or abs(d.adjusted()) > 100:
-            return v
-        return format(d.normalize(), "f")
-    except ArithmeticError:  # The base class of all decimal errors
-        return v
+    normalized = normalize_number(v)
+    return normalized if normalized is not None else v
 
 
 def _str_value(value: Any) -> str:
@@ -152,14 +134,11 @@ def _field(record: Mapping[str, Any], column: str) -> str:
     return _norm(canonical_field(column, _str_value(record.get(column, ""))))
 
 
-_NEW_NAME_SUFFIX = re.compile(r"\s+(?:sp\.?\s*nov\.?|n\.\s*sp\.?|sp\.\s*n\.?)$", re.IGNORECASE)
-
-
 def _taxon(record: Mapping[str, Any]) -> str:
     """The taxon of the levels numbers and value_lenient: the accepted name, else the name as written.
     Strips trailing open-nomenclature markers ("sp. nov.", "sp. nov") so punctuation variants agree."""
     name = _str_value(record.get("scientificName", "")) or _str_value(record.get(TAXON, ""))
-    return _norm(_NEW_NAME_SUFFIX.sub("", " ".join(name.split())))
+    return _norm(NEW_SPECIES_SUFFIX.sub("", " ".join(name.split())))
 
 
 def _scores(tp: int, n_pred: int, n_gold: int) -> dict[str, float]:

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -18,7 +19,9 @@ from typing import Any
 
 from .coverage import numbers_in
 from .rowformat import parse_model_text
-from .verifier_reward import _WORD_RE, BlockReward, score_block_full
+from .verifier_reward import WORD_RE, BlockReward, score_block_full
+
+log = logging.getLogger(__name__)
 
 
 def _user_message(messages: Sequence[Mapping[str, str]]) -> str:
@@ -77,7 +80,7 @@ def build_rft_examples(
         seen_texts: set[str] = {target.strip()} if require_distinct_from_gold else set()
         want_records = parse_model_text(target).records
         block_numbers = frozenset(numbers_in(block, min_value=0))
-        block_words = frozenset(_WORD_RE.findall(block.casefold()))
+        block_words = frozenset(WORD_RE.findall(block.casefold()))
 
         scored: list[tuple[float, str, str, BlockReward]] = []
         for src, text, comp in cands:
@@ -132,6 +135,7 @@ def rft_main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--max-per-block", type=int, default=2)
     ap.add_argument("--no-gold", action="store_true", help="keep only verified RFT trajectories (omit gold)")
     args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     with (args.dataset_dir / "train.jsonl").open(encoding="utf-8") as fh:
         train_rows = [json.loads(line) for line in fh if line.strip()]
@@ -165,17 +169,17 @@ def rft_main(argv: Sequence[str] | None = None) -> None:
         max_per_block=args.max_per_block,
         include_gold=not args.no_gold,
     )
-    from .infer import _write_atomic
+    from .io_utils import write_atomic
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    _write_atomic(
+    write_atomic(
         args.out_dir / "train.jsonl",
         "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in out_rows),
     )
     val_path = args.dataset_dir / "val.jsonl"
     if val_path.is_file():
-        _write_atomic(args.out_dir / "val.jsonl", val_path.read_text(encoding="utf-8"))
+        write_atomic(args.out_dir / "val.jsonl", val_path.read_text(encoding="utf-8"))
     if test_path.is_file():
-        _write_atomic(args.out_dir / "test.jsonl", test_path.read_text(encoding="utf-8"))
-    _write_atomic(args.out_dir / "rft_report.json", json.dumps(counts, indent=2))
-    print(f"{args.out_dir}: {counts}")
+        write_atomic(args.out_dir / "test.jsonl", test_path.read_text(encoding="utf-8"))
+    write_atomic(args.out_dir / "rft_report.json", json.dumps(counts, indent=2))
+    log.info("%s: %s", args.out_dir, counts)

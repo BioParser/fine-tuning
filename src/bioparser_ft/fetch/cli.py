@@ -61,13 +61,12 @@ MISSING = ("not_found", "unverified", "unresolved")
 # Landing pages are smaller than 2 MB. html.parser needs approximately 2 s and 50 MB of memory for
 # each MB. For this reason, a 150 MB page can stop a worker for 5 minutes and use 7 GB of memory.
 MAX_HTML_BYTES = 5 * 1024 * 1024
-_PRINT_LOCK = threading.Lock()
+log = logging.getLogger(__name__)
 
 
 def _say(text: str) -> None:
-    """Print one message. The lock keeps the lines of different threads apart."""
-    with _PRINT_LOCK:
-        print(text, flush=True)
+    """Log one progress line (Python logging handlers are thread-safe)."""
+    log.info("%s", text)
 
 
 @dataclass
@@ -369,14 +368,14 @@ def write_report_rows(path: Path, rows: Iterable[Mapping[str, object]]) -> None:
     """Write pdf_sources.tsv atomically: one row for each paper, in the columns of REPORT_COLUMNS."""
     import io
 
-    from ..infer import _write_atomic
+    from ..io_utils import write_atomic
 
     buf = io.StringIO()
     w = csv.writer(buf, delimiter="\t", lineterminator="\n", quoting=csv.QUOTE_NONE, escapechar="\\")
     w.writerow(REPORT_COLUMNS)
     for row in rows:
         w.writerow([_cell(row.get(c, "")) for c in REPORT_COLUMNS])
-    _write_atomic(path, buf.getvalue())
+    write_atomic(path, buf.getvalue())
 
 
 def update_manifest(path: Path, papers: list[Paper]) -> int:
@@ -397,36 +396,39 @@ def update_manifest(path: Path, papers: list[Paper]) -> int:
             rows[tsv] = target
             added += 1
     if added:
-        from ..infer import _write_atomic
+        from ..io_utils import write_atomic
 
         lines = ["tsv\tmarkdown\n", *(f"{tsv}\t{md}\n" for tsv, md in sorted(rows.items()))]
-        _write_atomic(path, "".join(lines))
+        write_atomic(path, "".join(lines))
     return added
 
 
 def summarise(outcomes: list[Outcome], report: Path) -> None:
     counts = Counter(o.status for o in outcomes)
-    print(f"\n{len(outcomes)} papers: " + ", ".join(f"{k} {v}" for k, v in counts.most_common()))
+    log.info("\n%d papers: %s", len(outcomes), ", ".join(f"{k} {v}" for k, v in counts.most_common()))
     by_source = Counter(o.got.source for o in outcomes if o.got and o.status == "downloaded")
     if by_source:
-        print("downloaded from: " + ", ".join(f"{k} {v}" for k, v in by_source.most_common()))
+        log.info("downloaded from: %s", ", ".join(f"{k} {v}" for k, v in by_source.most_common()))
     missing = [o for o in outcomes if o.status in MISSING]
     if missing:
         closed = sum(o.oa_status == "closed" for o in missing)
         free = sum(o.oa_status not in ("", "closed") for o in missing)
-        print(
-            f"not found: {closed} closed access (only --manual with --proxy-prefix can get them), "
-            f"{free} open access (a free copy exists, but the download failed), "
-            f"{len(missing) - closed - free} unknown (no DOI, or no answer from Unpaywall and OpenAlex)"
+        log.info(
+            "not found: %d closed access (only --manual with --proxy-prefix can get them), "
+            "%d open access (a free copy exists, but the download failed), "
+            "%d unknown (no DOI, or no answer from Unpaywall and OpenAlex)",
+            closed,
+            free,
+            len(missing) - closed - free,
         )
     for o in missing[:20]:
         where = f"https://doi.org/{quote(o.resolution.doi, safe='/')}" if o.resolution.doi else "no DOI found"
-        print(f"  {o.status:10} oa:{o.oa_status or '-':7} {o.paper.key[:55]:55} {where}")
+        log.info("  %-10s oa:%-7s %-55s %s", o.status, o.oa_status or "-", o.paper.key[:55], where)
     if len(missing) > 20:
-        print(f"  ... and {len(missing) - 20} more")
-    print(f"report: {report}")
+        log.info("  ... and %d more", len(missing) - 20)
+    log.info("report: %s", report)
     if missing:
-        print(
+        log.info(
             "next steps: use --browser, then --manual with --proxy-prefix for library access. "
             "For files that you downloaded yourself, use bioparser-link-pdfs. "
             "Add incorrect or unresolved matches to doi_overrides.tsv. Ask the client for the other PDF files."
@@ -494,7 +496,7 @@ def run(args: argparse.Namespace, client: PoliteClient | None = None) -> list[Ou
         papers = papers[: args.limit]
     email = args.email or os.environ.get("BIOPARSER_CONTACT_EMAIL")
     if not email:
-        print(
+        log.warning(
             "NOTE: there is no --email. The code does not use Unpaywall, the largest open-access index. "
             "Crossref and OpenAlex use their slower common pool."
         )
@@ -531,8 +533,10 @@ def run(args: argparse.Namespace, client: PoliteClient | None = None) -> list[Ou
         outcomes = [results[i] for i in sorted(results)]
         write_report(args.report, outcomes)
         if (added := update_manifest(args.manifest, papers)) and not args.resolve_only:
-            print(
-                f"manifest: the code added {added} rows for papers with more than one TSV file to {args.manifest}"
+            log.info(
+                "manifest: the code added %d rows for papers with more than one TSV file to %s",
+                added,
+                args.manifest,
             )
     summarise(outcomes, args.report)
     return outcomes
@@ -623,6 +627,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     logging.getLogger("pypdf").setLevel(logging.ERROR)
     run(build_parser().parse_args(argv))
 

@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from bioparser_ft.chat import render_prompt, text_tokenizer
-from bioparser_ft.infer import _write_atomic
+from bioparser_ft.io_utils import write_atomic
 from bioparser_ft.verifier_reward import score_block_full
 from bioparser_ft.vllm_client import Sample, VllmServer
 
@@ -82,7 +82,7 @@ def main() -> None:
                 "new_tokens": len(sample.tokens),
             }
             out_lines.append(json.dumps(item, ensure_ascii=False) + "\n")
-        _write_atomic(args.out, "".join(out_lines))
+        write_atomic(args.out, "".join(out_lines))
         start = time.perf_counter()
         with ThreadPoolExecutor(args.workers) as pool:
             groups = list(pool.map(sampled, prompts[: args.sample_blocks]))

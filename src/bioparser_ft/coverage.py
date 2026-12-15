@@ -29,6 +29,43 @@ _NAME_STOPWORDS = frozenset({"cf", "aff", "sp", "spp", "nov", "nr", "n", "var", 
 
 
 _THOUSANDS = re.compile(r"[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?")
+_DECIMAL_COMMA = re.compile(r"^[+-]?\d+,\d+$")
+_PLAIN_DECIMAL = re.compile(r"^-?\d+(?:\.\d+)?$")
+MAX_DECIMAL_CHARS = 64
+
+
+def parse_decimal(text: str, *, allow_scientific: bool = False) -> Decimal | None:
+    """Parse a numeric string ("1,234.5", "12,5", "−0.3") into a finite ``Decimal``, or ``None``.
+
+    Preserves trailing decimal places (no ``normalize()``), so callers such as ``pool_records`` can
+    inspect ``exponent``. Rejects strings over ``MAX_DECIMAL_CHARS``, underscores (Python numeric
+    separators), non-finite values, and huge exponents (``abs(adjusted()) > 100``).
+    When ``allow_scientific`` is False (default), only plain signed decimals are accepted.
+    """
+    num = text.strip().replace("−", "-")
+    if not num or len(num) > MAX_DECIMAL_CHARS or "_" in num:
+        return None
+    if _THOUSANDS.fullmatch(num.lstrip("+-")):
+        num = num.replace(",", "")
+    elif _DECIMAL_COMMA.fullmatch(num):
+        num = num.replace(",", ".")
+    if not allow_scientific and not _PLAIN_DECIMAL.fullmatch(num):
+        return None
+    try:
+        d = Decimal(num)
+        if not d.is_finite() or abs(d.adjusted()) > 100:
+            return None
+        return d
+    except (InvalidOperation, ArithmeticError):
+        return None
+
+
+def normalize_number(text: str) -> str | None:
+    """Return canonical decimal string ("5.20" -> "5.2", "5.0" -> "5", "1,234.5" -> "1234.5"), or None."""
+    d = parse_decimal(text, allow_scientific=True)
+    if d is None:
+        return None
+    return format(d.normalize(), "f")
 
 
 def _canonical_numbers(token: str) -> set[tuple[str, bool]]:

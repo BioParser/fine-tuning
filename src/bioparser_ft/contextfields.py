@@ -23,17 +23,18 @@ from collections.abc import Sequence
 from typing import Any
 
 from .document import Document, Table
-from .tables import CELL_CODES
+from .names import article_text
+from .schema import CELL_CODES
 from .traitnames import cell_lines, value_cells
 
 # The words of a sex or a life stage in a text, and their field value. The order counts: "subadult" before
 # "adult", "both sexes" before "males"
-_SEX_WORDS = (
+SEX_WORDS = (
     (re.compile(r"\b(?:both sexes|sexes (?:combined|pooled)|(?:combined|pooled) sexes)\b", re.I), "Mixed"),
     (re.compile(r"\bfemales?\b|♀", re.I), "Female"),
     (re.compile(r"\bmales?\b|♂", re.I), "Male"),
 )
-_STAGE_WORDS = (
+STAGE_WORDS = (
     (re.compile(r"\bsub-?adults?\b|\bsubad\.", re.I), "Subadult"),
     (re.compile(r"\bjuveniles?\b|\bjuv\.", re.I), "Juvenile"),
     (re.compile(r"(?<!sub-)(?<!sub)\badults?\b|\bad\.", re.I), "Adult"),
@@ -45,7 +46,10 @@ _STATISTIC_STRONG = re.compile(
 _STATISTIC_SE = re.compile(
     r"(?<!\w)(?<!in\s)(?<!from\s)(?<!near\s)(?<!of\s)(?<!to\s)(?<!NW/)(?<!NE/)(?<!SW/)SE(?!\w)(?!\s+[A-Z])"
 )
-_STATISTIC = re.compile(rf"(?:{_STATISTIC_STRONG.pattern}|{_STATISTIC_SE.pattern})")
+STATISTIC_PATTERN = re.compile(rf"(?:{_STATISTIC_STRONG.pattern}|{_STATISTIC_SE.pattern})")
+_SEX_WORDS = SEX_WORDS  # Backwards-compatible aliases
+_STAGE_WORDS = STAGE_WORDS
+_STATISTIC = STATISTIC_PATTERN
 _CONTINUED_CAPTION = re.compile(
     r"^\s*(?:table|tab\.|tabla|tabela|tableau)\s*([A-Z]?\d+)\b.*?(?:continued|cont\.|contd\.?)",
     re.IGNORECASE,
@@ -75,7 +79,7 @@ def _find_parent_table(table: Table, doc: Document) -> Table | None:
     return None
 
 
-def _effective_captions(table: Table, doc: Document) -> list[str]:
+def effective_captions(table: Table, doc: Document) -> list[str]:
     """Return [captions..., *footnotes...] for table, walking multi-hop continued-table chains."""
     cache_key = f"effective_captions:{id(doc)}:{len(doc.tables)}"
     cached: list[str] | None = table._cache.get(cache_key)
@@ -95,7 +99,10 @@ def _effective_captions(table: Table, doc: Document) -> list[str]:
     return result
 
 
-def _found(
+_effective_captions = effective_captions  # Backwards-compatible alias
+
+
+def find_context_values(
     texts: Sequence[str], words: Sequence[tuple[re.Pattern[str], str]], column: str, labels: bool
 ) -> list[str]:
     """The field values that the texts state, each one time. A whole label can also be a code ("F", "♂♂")."""
@@ -115,6 +122,9 @@ def _found(
             if v not in out:
                 out.append(v)
     return out
+
+
+_found = find_context_values  # Backwards-compatible alias
 
 
 def _places(item: dict[str, Any], doc: Document) -> tuple[list[list[str]], Table | None]:
@@ -241,8 +251,6 @@ def article_context_fields(items: Sequence[dict[str, Any]], doc: Document, *, te
                 changed += 1
     if any(item["record"].get("verbatimLocality", "").strip() for item in items):
         if text is None:
-            from .maptask import article_text
-
             text = article_text(doc)
         changed += ground_locality_fields(items, text)
     return changed

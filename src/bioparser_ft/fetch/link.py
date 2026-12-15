@@ -19,7 +19,6 @@ from __future__ import annotations
 import argparse
 import difflib
 import hashlib
-import io
 import logging
 import re
 import shutil
@@ -33,7 +32,9 @@ from .citations import Paper, clean_doi, group_papers
 from .cli import read_report, write_report_rows
 from .matching import norm, tokens
 from .net import MAX_PDF_BYTES
-from .pdfcheck import is_pdf
+from .pdfcheck import extract_pdf_pages, is_pdf
+
+log = logging.getLogger(__name__)
 
 TEXT_PAGES = 3  # The title, the authors and the DOI are on the first pages
 MIN_TEXT_CHARS = 200  # A file with less text is a scanned document without a text layer
@@ -138,16 +139,9 @@ class Decision:
 def read_pages(data: bytes) -> tuple[list[str], int]:
     """Return the text of each of the first pages and the number of pages. A damaged file gives ([], 0)."""
     try:
-        from pypdf import PdfReader
-
-        reader = PdfReader(io.BytesIO(data))
-        if reader.is_encrypted:
-            reader.decrypt("")  # Many publisher PDF files use an empty user password
-        pages = len(reader.pages)
-        texts = [reader.pages[i].extract_text() or "" for i in range(min(TEXT_PAGES, pages))]
+        return extract_pdf_pages(data, max_pages=TEXT_PAGES)
     except Exception:  # A damaged or unusual PDF file
         return [], 0
-    return texts, pages
 
 
 def _alnum(text: str) -> str:
@@ -353,21 +347,26 @@ def parse_links(values: Sequence[str]) -> dict[str, str]:
 # ------------------------------------------------------------------------ output
 def _print_decisions(decisions: Sequence[Decision]) -> None:
     for d in decisions:
-        print(f"{d.action.upper():10}{d.path.name}")
+        log.info("%-10s%s", d.action.upper(), d.path.name)
         if d.action == "skip":
-            print(f"          {d.reason}")
+            log.info("          %s", d.reason)
         elif d.action == "review":
             if d.target is None:
-                print(f"          {d.reason}. Examine the file. Then use --link FILE=PAPER.")
+                log.info("          %s. Examine the file. Then use --link FILE=PAPER.", d.reason)
             else:
-                print(
-                    f"          best guess: {d.target.paper.key} ({d.evidence.describe()}). {d.reason}.\n"
-                    f'          If the file is correct, use: --link "{d.path.name}={d.target.paper.key}"'
+                log.info(
+                    '          best guess: %s (%s). %s.\n          If the file is correct, use: --link "%s=%s"',
+                    d.target.paper.key,
+                    d.evidence.describe(),
+                    d.reason,
+                    d.path.name,
+                    d.target.paper.key,
                 )
         elif d.target is not None:
             arrow = f"-> pdfs/{d.target.paper.pdf_name}"
             why = "--link" if d.forced else d.evidence.describe()
-            print(f"          {arrow} ({why})" + (f". {d.reason}" if d.reason else ""))
+            suffix = f". {d.reason}" if d.reason else ""
+            log.info("          %s (%s)%s", arrow, why, suffix)
 
 
 def _apply(decisions: Sequence[Decision], pdf_dir: Path, report: Path) -> int:
@@ -379,7 +378,7 @@ def _apply(decisions: Sequence[Decision], pdf_dir: Path, report: Path) -> int:
         paper = d.target.paper
         dest = pdf_dir / paper.pdf_name
         if dest.exists():  # The file came after the start of the command: do not replace it
-            print(f"not moved: {dest} exists")
+            log.warning("not moved: %s exists", dest)
             continue
         shutil.move(str(d.path), dest)
         moved += 1
@@ -436,23 +435,27 @@ def run(args: argparse.Namespace) -> list[Decision]:
     _one_file_per_paper(decisions)
 
     if not sources:
-        print("There are no PDF files to link.")
+        log.info("There are no PDF files to link.")
     _print_decisions(decisions)
     counts = {a: sum(d.action == a for d in decisions) for a in ("move", "review", "duplicate", "skip")}
-    print(
-        f"\nFiles: {len(decisions)}. Move: {counts['move']}. Review: {counts['review']}. "
-        f"Duplicate: {counts['duplicate']}. Not usable: {counts['skip']}."
+    log.info(
+        "\nFiles: %d. Move: %d. Review: %d. Duplicate: %d. Not usable: %d.",
+        len(decisions),
+        counts["move"],
+        counts["review"],
+        counts["duplicate"],
+        counts["skip"],
     )
     moving = {d.target.paper.key for d in decisions if d.action == "move" and d.target is not None}
     if args.apply:
         moved = _apply(decisions, args.pdf_dir, args.report)
-        print(f"Moved {moved} files to {args.pdf_dir}/. The report is {args.report}.")
+        log.info("Moved %d files to %s/. The report is %s.", moved, args.pdf_dir, args.report)
     elif counts["move"]:
-        print("This was a dry run: no file moved. To move the files, add --apply.")
+        log.info("This was a dry run: no file moved. To move the files, add --apply.")
     missing = [t.paper.key for t in targets if not t.has_pdf and t.paper.key not in moving]
-    print(f"Papers without a PDF file after this step: {len(missing)}. For example: {missing[:8]}")
+    log.info("Papers without a PDF file after this step: %d. For example: %s", len(missing), missing[:8])
     if args.apply and counts["move"]:
-        print("Next steps: scripts/parse_pdfs.sh, then uv run bioparser-build-dataset.")
+        log.info("Next steps: scripts/parse_pdfs.sh, then uv run bioparser-build-dataset.")
     return decisions
 
 
@@ -486,6 +489,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     logging.getLogger("pypdf").setLevel(logging.ERROR)
     run(build_parser().parse_args(argv))
 

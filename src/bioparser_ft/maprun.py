@@ -27,7 +27,6 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import re
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict
@@ -35,31 +34,14 @@ from pathlib import Path
 from typing import Any
 
 from .document import load_document
+from .evidence import load_article_paths
+from .gold import GOLD_ARTICLES as GOLD_ARTICLES
+from .io_utils import safe_child_path, write_atomic
 from .maptask import MAPPING_PROMPT_VERSION, map_article
+from .names import article_text, derive_fields
 
 log = logging.getLogger(__name__)
-# The gold set of plan v2 (Phase 1.4): never in a model run before the gold is made
-GOLD_ARTICLES = frozenset(
-    {"073", "014", "001", "043", "094", "117", "162", "165", "136", "040", "047", "128", "034", "112", "179"}
-)
-_SAFE_ARTICLE_ID = re.compile(r"^[^/\\\x00]+$")
-
-
-def _safe_child_path(base_dir: Path, name: str, suffix: str = "") -> Path:
-    """Validate an article ID and verify the resulting path stays strictly inside base_dir."""
-    if (
-        not name
-        or name in (".", "..")
-        or ".." in name
-        or not _SAFE_ARTICLE_ID.fullmatch(name)
-        or Path(name).name != name
-    ):
-        raise ValueError(f"unsafe article identifier: {name!r}")
-    root = base_dir.resolve()
-    target = (root / f"{name}{suffix}").resolve()
-    if target == root or not target.is_relative_to(root):
-        raise ValueError(f"path escapes output directory: {target}")
-    return target
+_safe_child_path = safe_child_path
 
 
 def cv_articles(report_path: Path = Path("outputs/evidence/report.json")) -> list[str]:
@@ -71,31 +53,21 @@ def cv_articles(report_path: Path = Path("outputs/evidence/report.json")) -> lis
 
 
 def article_paths(links_path: Path = Path("outputs/evidence/links.jsonl")) -> dict[str, Path]:
-    paths: dict[str, Path] = {}
-    with links_path.open(encoding="utf-8") as fh:
-        for line in fh:
-            item = json.loads(line)
-            paths.setdefault(item["article"], Path(item["path"]))
-    return paths
+    return load_article_paths(links_path)
 
 
 def load_model(name: str, revision: str | None, max_seq_length: int, load_in_4bit: bool) -> tuple[Any, Any]:
     """A base model of the Hub (zero-shot), or a LoRA adapter of bioparser-train."""
-    if (Path(name) / "adapter_config.json").is_file():
-        from .infer import load_for_inference
+    from .infer import load_for_inference
 
-        return load_for_inference(name, max_seq_length=max_seq_length)
-    from unsloth import FastLanguageModel  # Import before transformers so that the patches apply
-
-    model, processor = FastLanguageModel.from_pretrained(
-        model_name=name,
-        revision=revision,
+    is_adapter = (Path(name) / "adapter_config.json").is_file()
+    return load_for_inference(
+        name,
         max_seq_length=max_seq_length,
-        load_in_4bit=load_in_4bit,
-        use_exact_model_name=load_in_4bit,  # The pinned weights, as in train.load_model
+        revision=None if is_adapter else revision,
+        load_in_4bit=None if is_adapter else load_in_4bit,
+        check_version=is_adapter,
     )
-    FastLanguageModel.for_inference(model)
-    return model, processor
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -129,9 +101,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     from .train import MODEL_REVISIONS  # The same base weights as the training
 
     revision = args.revision or MODEL_REVISIONS.get(args.model)
-    from .infer import _write_atomic
 
-    _write_atomic(
+    write_atomic(
         args.out_dir / "run.json",
         json.dumps(
             {
@@ -159,7 +130,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         results = map_article(
             doc, generate, args.max_new_tokens, examples=not args.no_examples, retry=not args.no_retry
         )
-        _write_atomic(out, json.dumps([asdict(r) for r in results], ensure_ascii=False))
+        write_atomic(out, json.dumps([asdict(r) for r in results], ensure_ascii=False))
         errors = sum(bool(r.error) for r in results)
         records = sum(len(r.records) for r in results)
         log.info("%s: %d tables, %d errors, %d records", article, len(results), errors, records)
@@ -211,7 +182,7 @@ def silver_set(
     """The records of the targets of bioparser-induce (the words of the article) for each article,
     with the derived fields of the pipeline, and the tables with a target. Only the tables whose
     induced mapping gives min_reproduced or more of its label rows again (as in data/map/v3)."""
-    from .maptask import article_text, derive_fields, read_mapping, result_records
+    from .maptask import read_mapping, result_records
 
     wanted = set(articles)
     targets: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
@@ -247,11 +218,9 @@ def silver_scores_of_predictions(
     the same names as the target (verbatimScientificName, scientificName, verbatimTraitName and
     traitName)."""
     from .analysis import align_rows
+    from .ensemble import enrich_article_items
     from .evaluate import ETS_SCORED_COLUMNS, _field, score_document
     from .evidence import index_document, link_records
-    from .maptask import article_text, derive_fields
-    from .taxonnames import article_taxon_names
-    from .traitnames import article_trait_names
 
     runs = {a: r for a, r in baseline_records(predictions, name).items() if a not in GOLD_ARTICLES}
     silver, tables = silver_set(mappings, runs, links_path=links_path)
@@ -267,10 +236,7 @@ def silver_scores_of_predictions(
             for r, e in zip(records, link_records(records, index_document(doc)), strict=True)
             if e.kind == "table" and e.table in tables[article]
         ]
-        text = article_text(doc)
-        article_trait_names(items, doc, text)
-        taxon_hints = article_taxon_names(items, doc)
-        derive_fields(items, text, hints=taxon_hints)
+        items = enrich_article_items(items, doc, dedupe=False, warnings=False)
         got = [item["record"] for item in items]
         scores[article] = score_document(got, want, ETS_SCORED_COLUMNS)
         for i, j in align_rows(got, want):

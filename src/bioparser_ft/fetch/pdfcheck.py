@@ -26,6 +26,21 @@ class PdfCheck:
     reason: str = ""
 
 
+def extract_pdf_pages(data: bytes, *, max_pages: int = 3) -> tuple[list[str], int]:
+    """Extract text from up to ``max_pages`` leading pages of PDF bytes and return ``(texts, total_pages)``.
+
+    Decrypts PDFs using an empty user password (common on publisher PDFs). Raises on corrupt files.
+    """
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(data))
+    if reader.is_encrypted:
+        reader.decrypt("")  # Many publisher PDF files use an empty user password
+    pages = len(reader.pages)
+    texts = [reader.pages[i].extract_text() or "" for i in range(min(max_pages, pages))]
+    return texts, pages
+
+
 def check_pdf(data: bytes, title: str, doi: str | None, *, min_bytes: int = MIN_PDF_BYTES) -> PdfCheck:
     """Examine a downloaded file and return a PdfCheck.
 
@@ -37,13 +52,8 @@ def check_pdf(data: bytes, title: str, doi: str | None, *, min_bytes: int = MIN_
     if len(data) < min_bytes:
         return PdfCheck(False, False, reason=f"only {len(data)} bytes")
     try:
-        from pypdf import PdfReader
-
-        reader = PdfReader(io.BytesIO(data))
-        if reader.is_encrypted:
-            reader.decrypt("")  # Many publisher PDF files use an empty user password
-        pages = len(reader.pages)
-        text = " ".join((reader.pages[i].extract_text() or "") for i in range(min(3, pages)))
+        page_texts, pages = extract_pdf_pages(data, max_pages=3)
+        text = " ".join(page_texts)
     except Exception as exc:  # A damaged or unusual PDF file: keep it, but not as verified
         return PdfCheck(True, False, reason=f"pypdf cannot read the file: {type(exc).__name__}")
     doi_found = bool(doi and re.sub(r"\s+", "", doi.lower()) in re.sub(r"\s+", "", text.lower()))

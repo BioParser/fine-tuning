@@ -36,34 +36,31 @@ import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
-from decimal import Decimal
 from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from .abbreviations import is_abbreviation
-from .coverage import _NUMBER, _canonical_numbers, _name_key
+from .coverage import _NUMBER, _canonical_numbers, _name_key, normalize_number
 from .document import Document, Table, load_document
 from .evaluate import SCORED_COLUMNS
 from .evidence import Evidence, trait_in
-from .maptask import NEW_NAME, article_text, defined_trait_name, table_message
-from .schema import CANONICAL_VALUES, ORIGINAL_STUDY
+from .maptask import table_message
+from .names import NEW_NAME, article_text, defined_trait_name
+from .records import canonical_field, plain_label, qualifies_values
+from .schema import CANONICAL_VALUES, CELL_CODES, is_own_study
 from .tables import (
-    CELL_CODES,
     FIELD_COLUMNS,
     SLOT_FIELDS,
     GroupLine,
     MappingError,
     TableMapping,
     TraitLine,
-    canonical_field,
     clean_cell,
     compile_template,
     expand,
     mapping_to_json,
-    plain_label,
-    qualifies_values,
     trait_label,
 )
 from .tsv import Record
@@ -382,17 +379,9 @@ def _same(column: str, a: str, b: str) -> bool:
     a, b = canonical_field(column, a), canonical_field(column, b)
     if a == b:
         return True
-    if column in NUMBER_COLUMNS and a and b and len(a) <= 64 and len(b) <= 64:
-        try:
-            da = Decimal(a.replace(",", "."))
-            db = Decimal(b.replace(",", "."))
-            if not (da.is_finite() and db.is_finite()):
-                return False
-            if abs(da.adjusted()) > 100 or abs(db.adjusted()) > 100:
-                return False
-            return da.normalize() == db.normalize()
-        except ArithmeticError:
-            return False
+    if column in NUMBER_COLUMNS and a and b:
+        na, nb = normalize_number(a), normalize_number(b)
+        return na is not None and nb is not None and na == nb
     return False
 
 
@@ -657,7 +646,7 @@ def article_form(
         for key, value in fields.items():
             if key in ("by", "trait"):
                 continue
-            if key == "source" and value == ORIGINAL_STUDY:
+            if key == "source" and is_own_study(value):
                 out[key] = value
             elif key == "taxon":
                 line = [t for texts, _ in own for t in texts]

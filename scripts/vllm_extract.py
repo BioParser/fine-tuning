@@ -23,15 +23,15 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
 from bioparser_ft.chat import render_prompt, text_tokenizer
-from bioparser_ft.decision import RECORDS_START, calibrated_threshold, records_start_tokens
+from bioparser_ft.decision import RECORDS_START, calibrate_adapter, records_start_tokens
 from bioparser_ft.infer import (
-    _write_atomic,
     article_markdown,
     extract_cache_key,
     extract_cache_path,
@@ -39,9 +39,12 @@ from bioparser_ft.infer import (
     read_training_metadata,
     stop_loop,
 )
+from bioparser_ft.io_utils import write_atomic
 from bioparser_ft.schema import NO_RECORDS, PROMPT_VERSION, article_blocks, block_messages
 from bioparser_ft.selection import select_text
 from bioparser_ft.vllm_client import VllmServer
+
+log = logging.getLogger(__name__)
 
 
 def calibrate(
@@ -50,33 +53,22 @@ def calibrate(
     """Fit the decision threshold on the training blocks of the adapter through the server, and write it
     into the bioparser_ft.json of the adapter."""
     dataset_dir = Path(meta["config"]["dataset_dir"])
-    with (dataset_dir / "train.jsonl").open(encoding="utf-8") as fh:
-        rows = [json.loads(line) for line in fh]
-    rows = [r for r in rows if not r.get("augment") and r.get("task", "records") == "records"]
-    prompts = [
-        tok(render_prompt(processor, r["messages"]), add_special_tokens=False)["input_ids"] for r in rows
-    ]
-    with ThreadPoolExecutor(8) as pool:
-        p_no = list(pool.map(lambda q: server.first_token_probability(name, q, "no"), prompts))
-    empty = [r["messages"][-1]["content"].strip() == NO_RECORDS for r in rows]
-    threshold, fitted, accuracy = calibrated_threshold(p_no, empty)
-    meta["decision"] = {
-        "threshold": threshold,
-        "fitted_threshold": fitted,
-        "accuracy": round(accuracy, 4),
-        "accuracy_at_0.5": round(
-            sum((p > 0.5) == e for p, e in zip(p_no, empty, strict=True)) / len(rows), 4
-        ),
-        "blocks": len(rows),
-        "empty_blocks": sum(empty),
-        "dataset_dir": str(dataset_dir),
-        "engine": "vllm",
-        "method": "platt",
-        "probe": {"p_no": [round(p, 6) for p in p_no], "empty": empty},
-    }
-    _write_atomic(adapter / "bioparser_ft.json", json.dumps(meta, indent=2, ensure_ascii=False))
-    print(
-        f"{adapter}: threshold {threshold:.4f} (fitted {fitted:.4f}; {accuracy:.3f} right on {len(rows)} blocks)"
+
+    def probe(rows: Any) -> list[float]:
+        prompts = [
+            tok(render_prompt(processor, r["messages"]), add_special_tokens=False)["input_ids"] for r in rows
+        ]
+        with ThreadPoolExecutor(8) as pool:
+            return list(pool.map(lambda q: server.first_token_probability(name, q, "no"), prompts))
+
+    threshold, decision = calibrate_adapter(adapter, dataset_dir, probe, engine="vllm", meta=meta)
+    log.info(
+        "%s: threshold %.4f (fitted %.4f; %.3f right on %d blocks)",
+        adapter,
+        threshold,
+        decision["fitted_threshold"],
+        decision["accuracy"],
+        decision["blocks"],
     )
     return threshold
 
@@ -118,6 +110,7 @@ def main() -> None:
     ap.add_argument("--max-seq-length", type=int, default=32768)
     ap.add_argument("--workers", type=int, default=6)
     args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     if args.no_greedy and args.samples < 1:
         ap.error("--no-greedy requires --samples >= 1")
     max_members = args.samples if args.no_greedy else args.samples + 1
@@ -150,7 +143,7 @@ def main() -> None:
             )
         else:
             threshold = float(args.decision_threshold)
-            print(f"{args.adapter}: using explicit decision threshold {threshold:.4f}", flush=True)
+            log.info("%s: using explicit decision threshold %.4f", args.adapter, threshold)
         base_key = extract_cache_key(
             args.adapter,
             threshold,
@@ -218,7 +211,7 @@ def main() -> None:
             markdown = article_markdown(path)
             cache = extract_cache_path(args.cache_dir, args.adapter, path, markdown, key)
             if cache.is_file():
-                print(f"{path.name}: in the cache", flush=True)
+                log.info("%s: in the cache", path.name)
                 continue
             blocks = [
                 block_messages(**where, prompt=settings["prompt"], output_format=settings["output_format"])
@@ -231,8 +224,8 @@ def main() -> None:
                 )
             ]
             if not blocks:
-                _write_atomic(cache, "[]")
-                print(f"{path.name}: 0 blocks (cached empty)", flush=True)
+                write_atomic(cache, "[]")
+                log.info("%s: 0 blocks (cached empty)", path.name)
                 continue
             jobs.append((path, cache, blocks))
         start = time.perf_counter()
@@ -251,12 +244,14 @@ def main() -> None:
                 if left[j]:
                     continue
                 path, cache, blocks = jobs[j]
-                _write_atomic(cache, json.dumps(results[j], ensure_ascii=False))
+                write_atomic(cache, json.dumps(results[j], ensure_ascii=False))
                 empty = sum(o[0].strip() == NO_RECORDS for o in results[j])
-                print(
-                    f"{path.name}: {len(blocks)} blocks ({empty} NO_RECORDS); "
-                    f"{time.perf_counter() - start:.0f} s from the start",
-                    flush=True,
+                log.info(
+                    "%s: %d blocks (%d NO_RECORDS); %.0f s from the start",
+                    path.name,
+                    len(blocks),
+                    empty,
+                    time.perf_counter() - start,
                 )
     finally:
         if not args.no_adapter:

@@ -38,11 +38,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from .io_utils import write_atomic
+
+log = logging.getLogger(__name__)
 
 IGNORE = -100  # The label of a token without loss
 DECISION_FLOOR = 0.5  # The lowest decision threshold (see the module text)
@@ -397,6 +402,70 @@ def first_token_p_no(model: Any, processor: Any, messages: Sequence[dict[str, st
     return float(torch.softmax(last_logits, dim=-1)[no_id])
 
 
+def load_calibration_rows(dataset_dir: Path) -> list[dict[str, Any]]:
+    """Read real, non-augmented ``records`` training blocks from ``dataset_dir / 'train.jsonl'``."""
+    with (dataset_dir / "train.jsonl").open(encoding="utf-8") as fh:
+        rows = [json.loads(line) for line in fh]
+    return [r for r in rows if not r.get("augment") and r.get("task", "records") == "records"]
+
+
+def calibrate_from_probs(
+    p_no: Sequence[float],
+    rows: Sequence[dict[str, Any]],
+    dataset_dir: Path,
+    *,
+    engine: str = "transformers",
+) -> dict[str, Any]:
+    """Fit Platt calibration from probed ``P('no')`` values and return the ``decision`` metadata dict."""
+    from .schema import NO_RECORDS
+
+    empty = [r["messages"][-1]["content"].strip() == NO_RECORDS for r in rows]
+    threshold, fitted, accuracy = calibrated_threshold(p_no, empty)
+    argmax = sum((p > 0.5) == e for p, e in zip(p_no, empty, strict=True)) / len(rows)
+    return {
+        "threshold": threshold,
+        "fitted_threshold": fitted,
+        "accuracy": round(accuracy, 4),
+        "accuracy_at_0.5": round(argmax, 4),
+        "blocks": len(rows),
+        "empty_blocks": sum(empty),
+        "dataset_dir": str(dataset_dir),
+        "engine": engine,
+        "method": "platt",
+        # The probe, to fit the threshold again without the GPU
+        "probe": {"p_no": [round(p, 6) for p in p_no], "empty": empty},
+    }
+
+
+def calibrate_adapter(
+    adapter: Path,
+    dataset_dir: Path,
+    probe_fn: Callable[[Sequence[dict[str, Any]]], Sequence[float]],
+    *,
+    engine: str = "transformers",
+    meta: dict[str, Any] | None = None,
+) -> tuple[float, dict[str, Any]]:
+    """Fit the Platt decision threshold on ``dataset_dir`` using ``probe_fn(rows) -> p_no`` and
+    persist ``meta['decision']`` atomically to ``adapter / 'bioparser_ft.json'``.
+
+    Returns ``(threshold, decision_dict)``.
+    """
+    from .infer import read_training_metadata
+
+    resolved_meta = meta if meta is not None else read_training_metadata(adapter)
+    if resolved_meta is None:
+        raise ValueError(f"{adapter} has no bioparser_ft.json")
+    rows = load_calibration_rows(dataset_dir)
+    p_no = probe_fn(rows)
+    decision = calibrate_from_probs(p_no, rows, dataset_dir, engine=engine)
+    resolved_meta["decision"] = decision
+    write_atomic(
+        adapter / "bioparser_ft.json",
+        json.dumps(resolved_meta, indent=2, ensure_ascii=False),
+    )
+    return float(decision["threshold"]), decision
+
+
 def calibrate_main(argv: Sequence[str] | None = None) -> None:
     """bioparser-calibrate: the decision threshold of an adapter, from its training blocks.
 
@@ -405,46 +474,32 @@ def calibrate_main(argv: Sequence[str] | None = None) -> None:
     bioparser-extract then use the threshold (--decision-threshold auto).
     """
     from .infer import load_for_inference, read_training_metadata
-    from .schema import NO_RECORDS, PROMPT_VERSION
+    from .schema import PROMPT_VERSION
 
     ap = argparse.ArgumentParser(prog="bioparser-calibrate", description=calibrate_main.__doc__)
     ap.add_argument("--adapter", type=Path, required=True, help="the lora_adapter of bioparser-train")
     ap.add_argument("--dataset-dir", type=Path, required=True, help="the training data (its train.jsonl)")
     ap.add_argument("--max-seq-length", type=int, default=32768)
     args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     meta = read_training_metadata(args.adapter)
     if meta is None:
         raise SystemExit(f"{args.adapter} has no bioparser_ft.json")
-    with (args.dataset_dir / "train.jsonl").open(encoding="utf-8") as fh:
-        rows = [json.loads(line) for line in fh]
-    rows = [r for r in rows if not r.get("augment") and r.get("task", "records") == "records"]
     model, processor = load_for_inference(
         args.adapter, max_seq_length=args.max_seq_length, prompt_version=PROMPT_VERSION
     )
-    p_no = [first_token_p_no(model, processor, r["messages"]) for r in rows]
-    empty = [r["messages"][-1]["content"].strip() == NO_RECORDS for r in rows]
-    threshold, fitted, accuracy = calibrated_threshold(p_no, empty)
-    argmax = sum((p > 0.5) == e for p, e in zip(p_no, empty, strict=True)) / len(rows)
-    meta["decision"] = {
-        "threshold": threshold,
-        "fitted_threshold": fitted,
-        "accuracy": round(accuracy, 4),
-        "accuracy_at_0.5": round(argmax, 4),
-        "blocks": len(rows),
-        "empty_blocks": sum(empty),
-        "dataset_dir": str(args.dataset_dir),
-        "engine": "transformers",
-        "method": "platt",
-        # The probe, to fit the threshold again without the GPU
-        "probe": {"p_no": [round(p, 6) for p in p_no], "empty": empty},
-    }
-    from .infer import _write_atomic
-
-    _write_atomic(
-        args.adapter / "bioparser_ft.json",
-        json.dumps(meta, indent=2, ensure_ascii=False),
+    threshold, decision = calibrate_adapter(
+        args.adapter,
+        args.dataset_dir,
+        lambda rows: [first_token_p_no(model, processor, r["messages"]) for r in rows],
+        engine="transformers",
+        meta=meta,
     )
-    print(
-        f"{args.adapter}: threshold {threshold:.4f}; right decisions on {len(rows)} training blocks "
-        f"{accuracy:.3f} (at 0.5: {argmax:.3f})"
+    log.info(
+        "%s: threshold %.4f; right decisions on %d training blocks %.3f (at 0.5: %.3f)",
+        args.adapter,
+        threshold,
+        decision["blocks"],
+        decision["accuracy"],
+        decision["accuracy_at_0.5"],
     )

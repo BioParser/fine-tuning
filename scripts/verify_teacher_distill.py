@@ -22,7 +22,7 @@ from bioparser_ft.coverage import invented_numbers
 from bioparser_ft.document import load_document
 from bioparser_ft.ets_targets import purify_article_records
 from bioparser_ft.evidence import index_document, link_records
-from bioparser_ft.maprun import GOLD_ARTICLES
+from bioparser_ft.gold import GOLD_ARTICLES
 from bioparser_ft.rowformat import parse_model_text, to_model_text
 from bioparser_ft.schema import NO_RECORDS, PROMPT_VERSION, block_messages
 
